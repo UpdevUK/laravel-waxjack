@@ -32,11 +32,15 @@ impl Registration {
         }
     }
 
-    /// Whether the index rows of the two models can't be told apart, although they belong to different tables.
+    /// Whether the index rows of the two models can't be told apart, although they belong to different tables. The rows
+    /// are on the model's own connection. MySQL doesn't tell `User` from `user`.
     fn collides_with(&self, other: &Self, default_connection: &str) -> bool {
-        let table = |model: &Self| (model.connection.unwrap_or(default_connection), model.table);
+        let connection = |model: &Self| model.connection.unwrap_or(default_connection);
 
-        (self.index_table, self.morph) == (other.index_table, other.morph) && table(self) != table(other)
+        connection(self) == connection(other)
+            && self.index_table == other.index_table
+            && self.morph.eq_ignore_ascii_case(other.morph)
+            && self.table != other.table
     }
 }
 
@@ -45,9 +49,9 @@ inventory::collect!(Registration);
 /// Two models would find, replace and delete each other's index rows.
 #[derive(Debug, Error)]
 #[error(
-    "`{}` (table `{}`) and `{}` (table `{}`) would share their rows in `{}`, because both are called `{}` there: give \
-     one of them another name with `#[model(morph = \"..\")]`",
-    .0.model, .0.table, .1.model, .1.table, .0.index_table, .0.morph
+    "`{}` (table `{}`) and `{}` (table `{}`) would share their rows in `{}`, because they are called `{}` and `{}` \
+     there: give one of them another name with `#[model(morph = \"..\")]`",
+    .0.model, .0.table, .1.model, .1.table, .0.index_table, .0.morph, .1.morph
 )]
 struct SharedIndexRows(&'static Registration, &'static Registration);
 
@@ -93,4 +97,74 @@ encrypted! {
     [T: crate::Plaintext, S] Option<crate::Ciphered<T, S>>;
     [T, S] crate::Sealed<T, S>;
     [T, S] Option<crate::Sealed<T, S>>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Registration;
+
+    const USER: Registration = Registration {
+        model: "User",
+        table: "users",
+        connection: None,
+        morph: "user",
+        index_table: "blind_indexes",
+    };
+
+    #[test]
+    fn models_collide_only_if_nothing_tells_their_rows_apart() {
+        let member = Registration {
+            table: "members",
+            ..USER
+        };
+        for (other, collides) in [
+            (Registration { ..member }, true),
+            (
+                Registration {
+                    morph: "User",
+                    ..member
+                },
+                true,
+            ),
+            (
+                Registration {
+                    connection: Some("app"),
+                    ..member
+                },
+                true,
+            ),
+            (Registration { ..USER }, false),
+            (
+                Registration {
+                    connection: Some("app"),
+                    ..USER
+                },
+                false,
+            ),
+            (
+                Registration {
+                    morph: "member",
+                    ..member
+                },
+                false,
+            ),
+            (
+                Registration {
+                    connection: Some("landlord"),
+                    ..member
+                },
+                false,
+            ),
+            (
+                Registration {
+                    index_table: "member_indexes",
+                    ..member
+                },
+                false,
+            ),
+        ] {
+            assert_eq!(USER.collides_with(&other, "app"), collides, "{other:?}");
+            assert_eq!(other.collides_with(&USER, "app"), collides, "{other:?}");
+        }
+    }
 }

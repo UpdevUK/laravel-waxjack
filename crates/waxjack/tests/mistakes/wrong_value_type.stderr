@@ -1,0 +1,25 @@
+error[E0271]: type mismatch resolving `<UserAge as ColumnSpec>::Value == f64`
+  --> tests/mistakes/wrong_value_type.rs:15:14
+   |
+15 |     pub age: Ciphered<f64, UserAge>,
+   |              ^^^^^^^^ type mismatch resolving `<UserAge as ColumnSpec>::Value == f64`
+   |
+note: expected this to be `f64`
+  --> tests/mistakes/wrong_value_type.rs:10:23
+   |
+10 |     pub age: Ciphered<i64, UserAge>,
+   |                       ^^^
+   = note: required for `Ciphered<f64, UserAge>` to implement `laravel::db::Decode`
+
+error[E0271]: type mismatch resolving `<UserAge as ColumnSpec>::Value == String`
+  --> tests/mistakes/wrong_value_type.rs:20:14
+   |
+20 |     pub age: Sealed<String, UserAge>,
+   |              ^^^^^^ type mismatch resolving `<UserAge as ColumnSpec>::Value == String`
+   |
+note: expected this to be `std::string::String`
+  --> tests/mistakes/wrong_value_type.rs:10:23
+   |
+10 |     pub age: Ciphered<i64, UserAge>,
+   |                       ^^^
+   = note: required for `Sealed<std::string::String, UserAge>` to implement `laravel::db::Decode`

@@ -25,6 +25,8 @@ pub(crate) struct ModelOptions {
 /// An encrypted column: `Ciphered<T, Marker>` or `Sealed<T, Marker>`, alone or in an `Option`.
 pub(crate) struct Column<'a> {
     pub(crate) ident: &'a Ident,
+    /// The type of the value.
+    pub(crate) value: &'a Type,
     pub(crate) marker: Ident,
     pub(crate) options: ColumnOptions,
 }
@@ -113,7 +115,7 @@ impl<'a> Column<'a> {
             };
         };
 
-        let [_, Type::Path(marker)] = arguments[..] else {
+        let [value, Type::Path(marker)] = arguments[..] else {
             let message = "name the type of the value and the column, as in `Ciphered<String, UserEmail>`";
             return Err(Error::new_spanned(&field.ty, message));
         };
@@ -131,6 +133,7 @@ impl<'a> Column<'a> {
 
         Ok(Some(Self {
             ident,
+            value,
             marker: marker.clone(),
             options: ColumnOptions::parse(&field.attrs)?,
         }))

@@ -1,3 +1,4 @@
+use laravel::db::{Decode, Row};
 use thiserror::Error;
 
 use crate::engine::{OpenError, Place};
@@ -5,6 +6,9 @@ use crate::{Plaintext, key_ring, plaintext};
 
 /// One encrypted column of a model. `#[derive(Waxjack)]` declares a type for each, such as `UserEmail`.
 pub trait ColumnSpec: Send + Sync + 'static {
+    /// The type of the column's values.
+    type Value: Plaintext;
+
     #[doc(hidden)]
     const FIELD: Field;
 }
@@ -47,18 +51,32 @@ impl Field {
         Ok(key_ring()?.seal(self.place, b"", &value.to_bytes()?)?)
     }
 
+    /// Reads what a row holds for this column.
+    pub(crate) fn text(&self, row: &Row, index: usize) -> laravel::Result<String> {
+        String::decode(row, index).map_err(|error| {
+            error.context(format!(
+                "can't read `{}.{}`: an encrypted column must be a text column",
+                self.model, self.column
+            ))
+        })
+    }
+
+    /// The value of a column that isn't encrypted yet, if `WAXJACK_PLAINTEXT_COLUMNS` lists it.
+    pub(crate) fn plaintext<T: Plaintext>(&self, text: &str) -> laravel::Result<Option<T>> {
+        let is_plaintext = !key_ring()?.is_ciphertext(text) && plaintext::is_allowed(self);
+
+        Ok(is_plaintext.then(|| T::from_text(text)).flatten())
+    }
+
     pub(crate) fn open<T: Plaintext>(&self, text: &str) -> laravel::Result<Opened<T>> {
         let opened = match key_ring()?.open(self.place, b"", text) {
             Ok(opened) => T::from_bytes(&opened.bytes).map(|value| Opened {
                 value,
                 is_current: opened.current,
             }),
-            Err(OpenError::NotCiphertext) if plaintext::is_allowed(self) => T::from_text(text)
-                .map(|value| Opened {
-                    value,
-                    is_current: false,
-                })
-                .ok_or(OpenError::WrongType { expected: T::NAME }),
+            Err(OpenError::NotCiphertext) if plaintext::is_allowed(self) => {
+                Err(OpenError::WrongType { expected: T::NAME })
+            }
             Err(error) => Err(error),
         };
 

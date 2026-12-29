@@ -1,7 +1,9 @@
+use std::borrow::Cow;
 use std::fmt;
 
 use laravel::model::FillValue;
 
+use crate::plaintext::Closed;
 use crate::{Ciphered, ColumnSpec, Plaintext, Sealed};
 
 /// A plain value on its way into an encrypted column.
@@ -28,6 +30,32 @@ use crate::{Ciphered, ColumnSpec, Plaintext, Sealed};
 /// # Ok(())
 /// # }
 /// ```
+///
+/// So a form or another struct that fills the model leaves a nullable encrypted column out, and the handler adds it:
+///
+/// ```
+/// # use laravel::model::{Fill, create, model};
+/// # use laravel_waxjack::{Ciphered, Waxjack, secret};
+/// # #[model]
+/// # #[derive(Waxjack)]
+/// # pub struct User {
+/// #     pub id: i64,
+/// #     #[serde(skip)] pub email: Ciphered<String, UserEmail>,
+/// #     #[serde(skip)] pub phone: Option<Ciphered<String, UserPhone>>,
+/// # }
+/// #[derive(Fill)]
+/// #[fills(User)]
+/// struct Register {
+///     email: String,
+///     #[fill(skip)]
+///     phone: Option<String>,
+/// }
+///
+/// # async fn register(input: Register) -> laravel::Result<()> {
+/// create!(User { phone: secret(&input.phone), ..&input }).await?;
+/// # Ok(())
+/// # }
+/// ```
 pub fn secret<V>(value: V) -> Secret<V> {
     Secret(value)
 }
@@ -42,16 +70,22 @@ impl<V> fmt::Debug for Secret<V> {
     }
 }
 
-/// A value that [`secret`] accepts for a column that holds a `T`: a `T`, a reference to one, or a `&str` for a `String`.
-/// For a nullable column, `T` is an `Option` and the value can be one too.
+/// A value that [`secret`] accepts for a column that holds a `T`: a `T`, a reference to one, a `&str` or `Cow<str>` for a
+/// `String`, or a `&[u8]` for a `Vec<u8>`. For a nullable column, `T` is an `Option` and the value can be one too.
+///
+/// Only this crate implements it.
 #[diagnostic::on_unimplemented(
     message = "`secret` can't make a `{T}` of a `{Self}`",
     label = "expected a value of the column's type, a reference to one, or an `Option` of these if it's nullable"
 )]
-pub trait IntoPlain<T> {
+pub trait IntoPlain<T>: Closed {
     #[doc(hidden)]
     fn into_plain(self) -> T;
 }
+
+impl<V: Closed> Closed for Option<V> {}
+
+impl<'a, V> Closed for &'a Option<V> where &'a V: Closed {}
 
 impl<T, V: IntoPlain<T>> IntoPlain<Option<T>> for Option<V> {
     fn into_plain(self) -> Option<T> {
@@ -70,7 +104,7 @@ where
 
 macro_rules! fill {
     ($($column:ident)+) => {$(
-        impl<V: IntoPlain<T> + Send, T: Plaintext, S: ColumnSpec> FillValue<$column<T, S>> for Secret<V> {
+        impl<V: IntoPlain<T> + Send, T: Plaintext, S: ColumnSpec<Value = T>> FillValue<$column<T, S>> for Secret<V> {
             fn fill(self) -> impl Future<Output = laravel::Result<$column<T, S>>> + Send + 'static {
                 let value = self.0.into_plain();
 
@@ -78,7 +112,7 @@ macro_rules! fill {
             }
         }
 
-        impl<V, T: Plaintext, S: ColumnSpec> FillValue<Option<$column<T, S>>> for Secret<V>
+        impl<V, T: Plaintext, S: ColumnSpec<Value = T>> FillValue<Option<$column<T, S>>> for Secret<V>
         where
             V: IntoPlain<Option<T>> + Send,
         {
@@ -97,6 +131,8 @@ fill!(Ciphered Sealed);
 // framework already lets every type fill itself.
 macro_rules! plain_values {
     ($($given:ty => $plain:ty, |$value:ident| $convert:expr;)+) => {$(
+        impl Closed for $given {}
+
         impl IntoPlain<$plain> for $given {
             fn into_plain(self) -> $plain {
                 let $value = self;
@@ -114,7 +150,7 @@ macro_rules! plain_values {
         plain_values!(@fill Sealed, $given => $plain);
     )+};
     (@fill $column:ident, $given:ty => $plain:ty) => {
-        impl<S: ColumnSpec> FillValue<$column<$plain, S>> for $given {
+        impl<S: ColumnSpec<Value = $plain>> FillValue<$column<$plain, S>> for $given {
             fn fill(self) -> impl Future<Output = laravel::Result<$column<$plain, S>>> + Send + 'static {
                 let value: $plain = self.into_plain();
 
@@ -133,4 +169,6 @@ macro_rules! plain_values {
 plain_values!(String Vec<u8> f64 bool i8 i16 i32 i64 u8 u16 u32);
 plain_values! {
     &str => String, |value| value.to_owned();
+    Cow<'_, str> => String, |value| value.into_owned();
+    &[u8] => Vec<u8>, |value| value.to_owned();
 }

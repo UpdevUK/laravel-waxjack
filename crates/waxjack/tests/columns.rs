@@ -4,9 +4,12 @@
 
 mod support;
 
+use std::borrow::Cow;
+use std::sync::Arc;
+
 use laravel::db::{self, FromRow, col};
 use laravel::model::{Faker, Fill, IntoCreate, create, factory, model, row, update};
-use laravel_waxjack::engine::{OpenError, Place};
+use laravel_waxjack::engine::{Boring, KeyRing, OpenError, Place, RootKey, Suite};
 use laravel_waxjack::{Ciphered, Sealed, Waxjack, key_ring, secret};
 
 support::on_each_database! {
@@ -16,6 +19,8 @@ support::on_each_database! {
     a_nullable_column_takes_a_secret
     every_way_to_write_encrypts
     an_unreadable_column_is_named
+    a_column_that_is_not_text_is_named
+    a_value_of_a_previous_key_is_replaced_when_it_is_set
     a_renamed_table_and_column_keep_their_keys
 }
 
@@ -57,6 +62,8 @@ struct Registration {
     name: String,
     email: String,
     token: Vec<u8>,
+    #[fill(skip)]
+    note: Option<String>,
 }
 
 /// The table and the column had other names when their values were encrypted.
@@ -205,6 +212,17 @@ async fn a_nullable_column_takes_a_secret() -> laravel::Result<()> {
     .await?;
     assert_eq!(opened(user.id, "note").await?, b"owned");
     assert!(user.email.starts_with("a column"));
+
+    let (text, bytes): (Cow<'_, str>, &[u8]) = (Cow::Borrowed("text"), &[1, 2]);
+    update!(user {
+        email: text.clone(),
+        note: secret(text),
+        token: bytes
+    })
+    .await?;
+    assert_eq!(opened(user.id, "email").await?, b"text");
+    assert_eq!(opened(user.id, "note").await?, b"text");
+    assert_eq!(opened(user.id, "token").await?, [1, 2]);
     Ok(())
 }
 
@@ -222,8 +240,14 @@ async fn every_way_to_write_encrypts() -> laravel::Result<()> {
         name: "filled".into(),
         email: "filled@example.com".into(),
         token: vec![9],
+        note: Some("a form can't fill it by itself".into()),
     };
-    let mut filled = create!(User { ..input }).await?;
+    let mut filled = create!(User {
+        note: secret(&input.note),
+        ..&input
+    })
+    .await?;
+    assert_eq!(opened(filled.id, "note").await?, b"a form can't fill it by itself");
     assert_eq!(opened(filled.id, "email").await?, b"filled@example.com");
     assert_eq!(opened(filled.id, "token").await?, [9]);
 
@@ -272,6 +296,22 @@ async fn every_way_to_write_encrypts() -> laravel::Result<()> {
     assert_eq!(opened(id("one").await?, "email").await?, b"changed@example.com");
     assert_eq!(opened(id("three").await?, "email").await?, b"three@example.com");
 
+    let read = User::find(made.id).await?.unwrap();
+    let copy = create!(User {
+        name: "copy",
+        ..read.replicate()
+    })
+    .await?;
+    assert_eq!(opened(copy.id, "email").await?, b"factory@example.com");
+    assert_eq!(opened(copy.id, "token").await?, [1, 2, 3]);
+    update!(User::query().filter(User::name.eq("copy")) { email: &filled.email, token: &filled.token }).await?;
+    assert_eq!(opened(copy.id, "email").await?, b"quiet@example.com");
+    assert_eq!(opened(copy.id, "token").await?, [9]);
+    let filled = User::find(filled.id).await?.unwrap();
+    update!(User::query().filter(User::name.eq("copy")) { email: read.email }).await?;
+    assert_eq!(opened(copy.id, "email").await?, b"factory@example.com");
+    assert_eq!(*filled.email, "quiet@example.com");
+
     update!(User::query().filter(User::name.eq("two")) { email: "query@example.com", age: secret(7) }).await?;
     assert_eq!(opened(id("two").await?, "email").await?, b"query@example.com");
     assert_eq!(opened(id("two").await?, "age").await?, 7_i64.to_le_bytes());
@@ -300,6 +340,46 @@ async fn an_unreadable_column_is_named() -> laravel::Result<()> {
         );
         assert!(!format!("{error:?} {error:#}").contains("plain@example.com"));
     }
+    Ok(())
+}
+
+async fn a_column_that_is_not_text_is_named() -> laravel::Result<()> {
+    db::default_connection()?
+        .schema()
+        .create("users", |table| {
+            table.id();
+            table.big_integer("email");
+        })
+        .await?;
+    db::table("users").insert(db::values! { email: 42 }).await?;
+
+    let error = Member::query().first().await.unwrap_err();
+    let message = format!("{error:#}");
+    assert!(
+        message.contains("can't read `Member.email`: an encrypted column must be a text column"),
+        "{message}"
+    );
+    Ok(())
+}
+
+async fn a_value_of_a_previous_key_is_replaced_when_it_is_set() -> laravel::Result<()> {
+    create_users().await?;
+    let old = KeyRing::new(Suite::new(Arc::new(Boring), RootKey::parse(support::PREVIOUS_KEY)?), []);
+    let seal = |column, value: &[u8]| old.seal(Place { table: "users", column }, b"", value);
+    let row = db::values! { name: "Old", email: seal("email", b"old@example.com")?, token: seal("token", b"")? };
+    db::table("users").insert(row).await?;
+
+    let mut user = User::query().first().await?.unwrap();
+    assert_eq!(*user.email, "old@example.com");
+    assert!(user.email.uses_previous_key());
+    assert!(user.email.clone().uses_previous_key());
+
+    update!(user {
+        email: "new@example.com"
+    })
+    .await?;
+    assert!(!user.email.uses_previous_key());
+    assert_eq!(opened(user.id, "email").await?, b"new@example.com");
     Ok(())
 }
 

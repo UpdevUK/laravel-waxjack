@@ -45,8 +45,14 @@ pub use laravel_waxjack_engine as engine;
 /// }
 /// ```
 ///
-/// It declares a type for each encrypted column, here `UserEmail` and `UserPhone`. You choose the names. Every
-/// encrypted column needs `#[serde(skip)]`, because its value must not get into a page by accident.
+/// It declares a type for each encrypted column, here `UserEmail` and `UserPhone`. You choose the names. Write
+/// [`Ciphered`] or [`Sealed`] out in the model, not another name for them, so that the derive sees it.
+///
+/// Every encrypted column needs `#[serde(skip)]`, because its value must not get into a page by accident. In the
+/// database it's a text column. A nullable one is set with [`secret`](secret()).
+///
+/// Whatever is written through the model is encrypted: `create!`, `update!`, `insert`, `upsert`, factories and fill
+/// structs. The untyped query builder writes what it's given. [`is_ciphertext`] lets the database refuse plaintext.
 ///
 /// # Options of the model
 ///

@@ -39,7 +39,10 @@ fn column(model: &Model<'_>, column: &Column<'_>) -> TokenStream {
         ident, vis, options, ..
     } = model;
     let Column {
-        ident: field, marker, ..
+        ident: field,
+        value,
+        marker,
+        ..
     } = column;
     let meta = quote!(<#ident as ::laravel::model::Model>::META);
     let key_table = options
@@ -60,6 +63,8 @@ fn column(model: &Model<'_>, column: &Column<'_>) -> TokenStream {
 
         #[automatically_derived]
         impl ::laravel_waxjack::ColumnSpec for #marker {
+            type Value = #value;
+
             const FIELD: ::laravel_waxjack::__private::Field = ::laravel_waxjack::__private::Field {
                 model: #meta.name,
                 table: #meta.table,

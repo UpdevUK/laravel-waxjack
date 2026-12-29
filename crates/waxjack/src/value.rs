@@ -5,13 +5,18 @@ use std::{fmt, mem};
 
 use laravel::db::{Decode, Nullable, Row, Value};
 
+use crate::engine::Plaintext as _;
 use crate::{ColumnSpec, Plaintext};
 
 /// The value of an encrypted column. It is decrypted when its row is read, and encrypted when it's set.
 ///
-/// It can be used like the plain value: `user.email.len()`, `*user.age + 1`. An `Option` of it is a nullable column.
+/// It can be used like the plain value: `user.email.len()`, `*user.age + 1`. An `Option` of it is a nullable column, which
+/// is set with [`secret`](crate::secret()).
 ///
 /// The second parameter is a name of your choice, one for each column. [`derive@crate::Waxjack`] declares it.
+///
+/// The database column must be a text column, such as `table.text("email")`, whatever the type of the value is. The
+/// ciphertext is longer than the value.
 ///
 /// A row with a value that can't be decrypted isn't read. The error names the column, and an
 /// [`OpenError`](crate::engine::OpenError) in its chain has the reason. Use [`Sealed`] where the other rows and columns
@@ -26,7 +31,7 @@ pub struct Ciphered<T: Plaintext, S> {
     column: PhantomData<fn() -> S>,
 }
 
-impl<T: Plaintext, S: ColumnSpec> Ciphered<T, S> {
+impl<T: Plaintext, S: ColumnSpec<Value = T>> Ciphered<T, S> {
     pub(crate) fn new(value: T) -> laravel::Result<Self> {
         // It wipes the value when it's dropped, also if encrypting fails.
         let mut ciphered = Self {
@@ -47,9 +52,17 @@ impl<T: Plaintext, S: ColumnSpec> Ciphered<T, S> {
     }
 }
 
-impl<T: Plaintext, S: ColumnSpec> Decode for Ciphered<T, S> {
+impl<T: Plaintext, S: ColumnSpec<Value = T>> Decode for Ciphered<T, S> {
     fn decode(row: &Row, index: usize) -> laravel::Result<Self> {
-        let ciphertext = String::decode(row, index)?;
+        let mut ciphertext = S::FIELD.text(row, index)?;
+        // It's encrypted here, so that a copy of the value can't bring the plaintext to another row.
+        if let Some(value) = S::FIELD.plaintext(&ciphertext)? {
+            ciphertext.wipe();
+            let mut ciphered = Self::new(value)?;
+            ciphered.is_current = false;
+
+            return Ok(ciphered);
+        }
         let opened = S::FIELD.open(&ciphertext)?;
 
         Ok(Self {
@@ -103,6 +116,8 @@ impl<T: Plaintext, S> Drop for Ciphered<T, S> {
 
 /// The value of an encrypted column that stays encrypted until [`Self::open`] is called.
 ///
+/// It can't be compared, because that takes the plain values.
+///
 /// Use it instead of [`Ciphered`] where most rows are read without this value, such as in a list, or where it should be
 /// in memory only while it's needed. A model can have it, and so can a struct that reads a few columns:
 ///
@@ -132,7 +147,7 @@ pub struct Sealed<T, S> {
     column: PhantomData<fn() -> (T, S)>,
 }
 
-impl<T: Plaintext, S: ColumnSpec> Sealed<T, S> {
+impl<T: Plaintext, S: ColumnSpec<Value = T>> Sealed<T, S> {
     pub(crate) fn new(mut value: T) -> laravel::Result<Self> {
         let ciphertext = S::FIELD.seal(&value);
         value.wipe();
@@ -154,10 +169,18 @@ impl<T: Plaintext, S: ColumnSpec> Sealed<T, S> {
     }
 }
 
-impl<T, S> Decode for Sealed<T, S> {
+impl<T: Plaintext, S: ColumnSpec<Value = T>> Decode for Sealed<T, S> {
     fn decode(row: &Row, index: usize) -> laravel::Result<Self> {
+        let mut ciphertext = S::FIELD.text(row, index)?;
+        // As in `Ciphered`.
+        if let Some(value) = S::FIELD.plaintext(&ciphertext)? {
+            ciphertext.wipe();
+
+            return Self::new(value);
+        }
+
         Ok(Self {
-            ciphertext: String::decode(row, index)?,
+            ciphertext,
             column: PhantomData,
         })
     }
@@ -209,3 +232,103 @@ macro_rules! encrypted_column {
 
 encrypted_column!(Ciphered<T: Plaintext, S>);
 encrypted_column!(Sealed<T, S>);
+
+#[cfg(all(test, feature = "database-sqlite"))]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use zeroize::Zeroizing;
+
+    use super::*;
+    use crate::column::Field;
+    use crate::engine::{self, OpenError, Place, SealError};
+    use crate::plaintext::Closed;
+    use crate::support;
+
+    /// A value that counts how many values were wiped, and that can't be encrypted if it's `false`.
+    #[derive(Clone, PartialEq)]
+    struct Counted(bool);
+
+    static WIPED: AtomicUsize = AtomicUsize::new(0);
+
+    impl engine::Plaintext for Counted {
+        const NAME: &'static str = "value";
+
+        fn to_bytes(&self) -> Result<Zeroizing<Vec<u8>>, SealError> {
+            self.0.then(Zeroizing::default).ok_or(SealError::Unrepresentable)
+        }
+
+        fn from_bytes(_: &[u8]) -> Result<Self, OpenError> {
+            Ok(Self(true))
+        }
+
+        fn wipe(&mut self) {
+            WIPED.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    impl Closed for Counted {}
+
+    impl Plaintext for Counted {
+        fn from_text(_: &str) -> Option<Self> {
+            None
+        }
+    }
+
+    struct Column<T>(PhantomData<fn() -> T>);
+
+    impl<T: Plaintext> ColumnSpec for Column<T> {
+        type Value = T;
+
+        const FIELD: Field = Field {
+            model: "User",
+            table: "users",
+            column: "email",
+            place: Place {
+                table: "users",
+                column: "email",
+            },
+        };
+    }
+
+    #[tokio::test]
+    async fn plain_values_are_wiped() -> laravel::Result<()> {
+        support::app(support::sqlite())
+            .scope(async || {
+                let wiped = || WIPED.swap(0, Ordering::Relaxed);
+
+                let value = Ciphered::<_, Column<_>>::new(Counted(true))?;
+                assert_eq!(wiped(), 0);
+                let copy = value.clone();
+                drop(value);
+                assert_eq!(wiped(), 1);
+                drop::<Value<'_>>(copy.into());
+                assert_eq!(wiped(), 1);
+                assert!(Ciphered::<_, Column<_>>::new(Counted(false)).is_err());
+                assert_eq!(wiped(), 1);
+
+                Sealed::<_, Column<_>>::new(Counted(true))?;
+                assert_eq!(wiped(), 1);
+                assert!(Sealed::<_, Column<_>>::new(Counted(false)).is_err());
+                assert_eq!(wiped(), 1);
+                Ok(())
+            })
+            .await
+    }
+
+    #[tokio::test]
+    async fn values_are_compared_and_not_ciphertexts() -> laravel::Result<()> {
+        support::app(support::sqlite())
+            .scope(async || {
+                let new = |value: &str| Ciphered::<_, Column<_>>::new(value.to_owned());
+
+                assert_ne!(new("rob")?.ciphertext, new("rob")?.ciphertext);
+                assert!(new("rob")? == new("rob")?);
+                assert!(new("rob")? != new("ann")?);
+                assert_eq!(AsRef::<str>::as_ref(&new("rob")?), "rob");
+                assert!(!new("rob")?.uses_previous_key());
+                Ok(())
+            })
+            .await
+    }
+}

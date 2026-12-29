@@ -7,8 +7,10 @@ mod support;
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 
-use laravel::db;
-use laravel::model::{model, update};
+use laravel::Application;
+use laravel::config::database::ConnectionConfig;
+use laravel::db::{self, col};
+use laravel::model::{create, model, row, update};
 use laravel_waxjack::engine::OpenError;
 use laravel_waxjack::{Ciphered, Sealed, Waxjack};
 use tracing_subscriber::util::SubscriberInitExt;
@@ -27,6 +29,83 @@ pub struct User {
     pub is_vip: Option<Ciphered<bool, UserIsVip>>,
     #[serde(skip)]
     pub note: Option<Sealed<String, UserNote>>,
+}
+
+support::on_each_database! {
+    with crate::application_with_readings;
+    a_column_that_became_text_is_read
+}
+
+#[model]
+#[derive(Waxjack)]
+pub struct Reading {
+    pub id: i64,
+    #[serde(skip)]
+    pub place: Ciphered<String, ReadingPlace>,
+    #[serde(skip)]
+    pub steps: Ciphered<i64, ReadingSteps>,
+    #[serde(skip)]
+    pub level: Sealed<f64, ReadingLevel>,
+    #[serde(skip)]
+    pub is_valid: Ciphered<bool, ReadingIsValid>,
+    #[serde(skip)]
+    pub token: Sealed<Vec<u8>, ReadingToken>,
+}
+
+fn application_with_readings(connection: ConnectionConfig) -> Application {
+    let columns = "readings.place,readings.steps,readings.level,readings.is_valid,readings.token";
+
+    support::configure(connection)
+        .with_env("WAXJACK_PLAINTEXT_COLUMNS", columns)
+        .create()
+}
+
+/// The way to encryption: a migration turns the columns into text, then the values are encrypted one by one.
+async fn a_column_that_became_text_is_read() -> laravel::Result<()> {
+    let connection = db::default_connection()?;
+    connection
+        .schema()
+        .create("readings", |table| {
+            table.id();
+            table.string("place");
+            table.big_integer("steps");
+            table.double("level");
+            table.boolean("is_valid");
+            table.text("token");
+        })
+        .await?;
+    for (steps, level, is_valid) in [(i64::MIN, -0.125, true), (42, 1e300, false)] {
+        let row = db::values! { place: "Rób", steps: steps, level: level, is_valid: is_valid, token: "\\x00ff" };
+        db::table("readings").insert(row).await?;
+    }
+    connection
+        .schema()
+        .alter("readings", |table| {
+            for column in ["place", "steps", "level", "is_valid"] {
+                table.text(column).change();
+            }
+        })
+        .await?;
+
+    let readings = Reading::query().order_by(Reading::id.asc()).get().await?;
+    for (reading, (steps, level, is_valid)) in readings.iter().zip([(i64::MIN, -0.125, true), (42, 1e300, false)]) {
+        assert_eq!(*reading.place, "Rób");
+        assert_eq!(*reading.steps, steps);
+        assert_eq!(reading.level.open()?.to_bits(), f64::to_bits(level));
+        assert_eq!(*reading.is_valid, is_valid);
+        // It could be six characters, or the two bytes that PostgreSQL writes in this way.
+        let error = reading.token.open().unwrap_err();
+        assert!(
+            has(
+                &error,
+                &OpenError::WrongType {
+                    expected: "byte string"
+                }
+            ),
+            "{error:?}"
+        );
+    }
+    Ok(())
 }
 
 #[derive(Clone, Default)]
@@ -127,6 +206,59 @@ async fn a_listed_column_is_still_written_encrypted() -> laravel::Result<()> {
     .map(drop)
 }
 
+/// A copy of a value that was read as plaintext must not bring the plaintext to another row.
+#[tokio::test]
+async fn a_copy_of_a_listed_value_is_encrypted() -> laravel::Result<()> {
+    with_plaintext(
+        "users.email,users.age,users.weight,users.is_vip,users.note",
+        async || {
+            let user = User::query().first().await?.unwrap();
+            create!(User { ..user.replicate() }).await?;
+            create!(User {
+                email: user.email.clone(),
+                note: user.note.clone()
+            })
+            .await?;
+            User::insert(row!([User {
+                email: user.email.clone(),
+                note: user.note.clone()
+            }]))
+            .await?;
+            let mut other = create!(User { email: "other" }).await?;
+            update!(other {
+                email: user.email.clone(),
+                age: user.age.clone(),
+                note: user.note.clone()
+            })
+            .await?;
+            create!(User { email: "last" }).await?;
+            update!(User::query().filter(User::id.eq(6)) { email: &user.email, note: user.note.clone() }).await?;
+
+            for column in ["email", "age", "weight", "is_vip", "note"] {
+                let texts: Vec<Option<String>> = db::table("users").filter(col("id").gt(1)).pluck(column).await?;
+                assert_eq!(texts.len(), 5);
+                for text in texts.into_iter().flatten() {
+                    assert!(text.starts_with("nacl:"), "{column}: {text}");
+                }
+            }
+            for copy in User::query().get().await? {
+                assert_eq!(*copy.email, "a@example.com");
+                assert_eq!(copy.note.unwrap().open()?, "plain");
+                assert_eq!(copy.email.uses_previous_key(), copy.id == 1);
+            }
+
+            // Saving another column leaves the plaintext to the encrypt command.
+            let mut user = user;
+            update!(user { age: None }).await?;
+            let stored: Option<String> = db::table("users").value("email").await?;
+            assert_eq!(stored.as_deref(), Some("a@example.com"));
+            Ok(())
+        },
+    )
+    .await
+    .map(drop)
+}
+
 #[tokio::test]
 async fn a_column_that_is_not_listed_must_be_encrypted() -> laravel::Result<()> {
     let log = with_plaintext("users.email", async || {
@@ -155,6 +287,11 @@ async fn damage_stays_an_error_in_a_listed_column() -> laravel::Result<()> {
                     .await?;
                 let error = User::query().first().await.unwrap_err();
                 assert!(!has(&error, &OpenError::NotCiphertext), "{length}: {error:?}");
+            }
+            for text in [format!("\"{sealed}\""), sealed.to_uppercase()] {
+                db::table("users").update(db::values! { email: text }).await?;
+                let error = User::query().first().await.unwrap_err();
+                assert!(has(&error, &OpenError::Damaged), "{error:?}");
             }
             db::table("users")
                 .update(db::values! { email: sealed, age: "forty-two" })

@@ -9,10 +9,12 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+inventory = "0.3"
 laravel = { package = "laravel-rust", version = "0.7", default-features = false, features = ["database"] }
 laravel-waxjack-engine.workspace = true
 laravel-waxjack-macros.workspace = true
 thiserror.workspace = true
+tracing = { version = "0.1", default-features = false }
 zeroize.workspace = true
 
 [dev-dependencies]

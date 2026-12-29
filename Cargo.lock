@@ -2405,11 +2405,13 @@ dependencies = [
 name = "laravel-waxjack"
 version = "0.1.0"
 dependencies = [
+ "inventory",
  "laravel-rust",
  "laravel-waxjack-engine",
  "laravel-waxjack-macros",
  "thiserror",
  "tokio",
+ "tracing",
  "zeroize",
 ]
 
@@ -2441,6 +2443,11 @@ dependencies = [
 [[package]]
 name = "laravel-waxjack-macros"
 version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
 
 [[package]]
 name = "lazy_static"

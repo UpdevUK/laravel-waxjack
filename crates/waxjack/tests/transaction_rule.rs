@@ -1,0 +1,256 @@
+//! When an indexed value can only be saved inside a transaction.
+#![allow(clippy::unwrap_used, reason = "a failed unwrap fails the test")]
+#![allow(missing_docs, reason = "the models are examples")]
+
+mod support;
+
+use laravel::config::app::Environment;
+use laravel::db::{self, Connection};
+use laravel::foundation::ApplicationBuilder;
+use laravel::model::{HasMany, create, model, update};
+use laravel::testing::MakesHttpRequests;
+use laravel_waxjack::{Ciphered, KeyType, Waxjack, WaxjackConfig, blind_indexes};
+
+#[model(hooks)]
+#[derive(Waxjack)]
+pub struct User {
+    pub id: i64,
+    pub name: String,
+    #[serde(skip)]
+    #[blind_index(email_index, fast)]
+    pub email: Ciphered<String, UserEmail>,
+    #[serde(skip)]
+    pub phone: Ciphered<String, UserPhone>,
+    #[has_many]
+    pub notes: HasMany<Note>,
+}
+
+#[model(hooks)]
+#[derive(Waxjack)]
+pub struct Note {
+    pub id: i64,
+    pub user_id: i64,
+    #[serde(skip)]
+    #[blind_index(text_index, fast)]
+    pub text: Ciphered<String, NoteText>,
+}
+
+/// It has an encrypted column, but no blind index.
+#[model(hooks)]
+#[derive(Waxjack)]
+pub struct Visit {
+    pub id: i64,
+    #[serde(skip)]
+    pub address: Ciphered<String, VisitAddress>,
+}
+
+fn configure(environment: Environment) -> ApplicationBuilder {
+    support::configure(support::sqlite()).with_config(move |config, _| {
+        config.app.env = environment.clone();
+        config.database.add_connection("archive", support::sqlite());
+    })
+}
+
+async fn create_tables(connection: &Connection) -> laravel::Result<()> {
+    connection
+        .schema()
+        .create("users", |table| {
+            table.id();
+            table.string("name");
+            table.text("email");
+            table.text("phone");
+        })
+        .await?;
+    connection
+        .schema()
+        .create("notes", |table| {
+            table.id();
+            table.foreign_id("user_id");
+            table.text("text");
+        })
+        .await?;
+    connection
+        .schema()
+        .create("visits", |table| {
+            table.id();
+            table.text("address");
+        })
+        .await?;
+    connection
+        .schema()
+        .create("blind_indexes", |table| blind_indexes(table, KeyType::Integer))
+        .await
+}
+
+async fn create_user() -> laravel::Result<User> {
+    create!(User {
+        name: "Rob",
+        email: "rob@example.com",
+        phone: "01632 960001"
+    })
+    .await
+}
+
+fn count(connection: &Connection, table: &'static str) -> impl Future<Output = laravel::Result<u64>> + use<> {
+    connection.table(table).count()
+}
+
+/// A command and a job run in the same way as this scope: in the application, outside a request.
+#[tokio::test]
+async fn nothing_is_saved_outside_a_transaction() -> laravel::Result<()> {
+    let app = configure(Environment::Production).create();
+    app.scope(async || {
+        let connection = db::default_connection()?;
+        create_tables(&connection).await?;
+
+        let message = create_user().await.unwrap_err().to_string();
+        assert!(message.contains("`User.email` has a blind index"), "{message}");
+        assert!(message.contains("Nothing was saved"), "{message}");
+        assert!(
+            message.contains("db::transaction(async |_| create!(User { .. }).await).await?"),
+            "{message}"
+        );
+        assert_eq!(count(&connection, "users").await?, 0);
+
+        let mut user = db::transaction(async |_| create_user().await).await?;
+        assert_eq!(count(&connection, "blind_indexes").await?, 1);
+
+        let message = update!(user {
+            email: "robert@example.com"
+        })
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(message.contains("update!(user { .. })"), "{message}");
+        user.refresh().await?;
+        assert_eq!(*user.email, "rob@example.com");
+
+        db::transaction(async |_| {
+            update!(user {
+                email: "robert@example.com"
+            })
+            .await
+        })
+        .await?;
+        assert_eq!(*user.email, "robert@example.com");
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn only_indexed_values_need_a_transaction() -> laravel::Result<()> {
+    let app = configure(Environment::Local).create();
+    app.scope(async || {
+        create_tables(&db::default_connection()?).await?;
+        create!(Visit { address: "192.0.2.1" }).await?;
+
+        let mut user = db::transaction(async |_| create_user().await).await?;
+        update!(user {
+            name: "Robert",
+            phone: "01632 960002"
+        })
+        .await?;
+        assert_eq!(*user.phone, "01632 960002");
+
+        // The row goes first, so what a dropped request leaves is an index row that finds nothing.
+        user.delete().await
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_setting_turns_the_rule_off() -> laravel::Result<()> {
+    let app = configure(Environment::Production)
+        .with_config(|config, _| {
+            config.section_mut::<WaxjackConfig>().require_transaction = false;
+        })
+        .create();
+    app.scope(async || {
+        let connection = db::default_connection()?;
+        create_tables(&connection).await?;
+
+        let mut user = create_user().await?;
+        update!(user {
+            email: "robert@example.com"
+        })
+        .await?;
+        assert_eq!(count(&connection, "blind_indexes").await?, 1);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_test_needs_no_transaction_but_its_requests_do() -> laravel::Result<()> {
+    let app = configure(Environment::Testing)
+        .with_routing(|routing, _| {
+            routing.api(|route| {
+                route.post("/without", async || create_user().await.map(|_| "saved"));
+                route.post("/within", async || {
+                    db::transaction(async |_| create_user().await).await.map(|_| "saved")
+                });
+            });
+        })
+        .create();
+
+    app.scope(async || {
+        create_tables(&db::default_connection()?).await?;
+        create_user().await
+    })
+    .await?;
+
+    assert_eq!(app.post("/api/without").await.status().as_u16(), 500);
+    app.post("/api/within").await.assert_ok();
+    app.scope(async || {
+        assert_eq!(count(&db::default_connection()?, "users").await?, 2);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn the_transaction_must_be_on_the_connection_of_the_row() -> laravel::Result<()> {
+    let app = configure(Environment::Local).create();
+    app.scope(async || {
+        let (default, archive) = (db::default_connection()?, db::connection("archive")?);
+        create_tables(&default).await?;
+        create_tables(&archive).await?;
+        db::using_connection("archive", async {
+            db::transaction(async |_| create_user().await).await
+        })
+        .await?;
+        let mut user = User::query().connection("archive").first().await?.unwrap();
+
+        let message = db::transaction(async |_| {
+            update!(user {
+                email: "robert@example.com"
+            })
+            .await
+        })
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(
+            message.contains("db::connection(\"archive\")?.transaction("),
+            "{message}"
+        );
+
+        // A create through a relation goes to the connection of the user.
+        archive
+            .transaction(async |_| create!(user.notes() { text: "Hello" }).await)
+            .await?;
+        assert_eq!(count(&archive, "blind_indexes").await?, 2);
+
+        // Only the row itself tells that this one did too.
+        let message = db::transaction(async |_| create!(user.notes() { text: "Hello again" }).await)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(message.contains("The row was saved without one"), "{message}");
+        assert_eq!(count(&archive, "notes").await?, 2);
+        assert_eq!(count(&archive, "blind_indexes").await?, 3);
+        Ok(())
+    })
+    .await
+}

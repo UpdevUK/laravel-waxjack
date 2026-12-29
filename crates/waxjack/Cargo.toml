@@ -37,6 +37,10 @@ name = "derive"
 required-features = ["database-sqlite"]
 
 [[test]]
+name = "index_rows"
+required-features = ["database-sqlite"]
+
+[[test]]
 name = "mistakes"
 required-features = ["database-sqlite"]
 
@@ -50,6 +54,10 @@ required-features = ["database-sqlite"]
 
 [[test]]
 name = "shared_morph_name"
+required-features = ["database-sqlite"]
+
+[[test]]
+name = "transaction_rule"
 required-features = ["database-sqlite"]
 
 # The application picks its database. A default here would be forced on every application, because Cargo unifies

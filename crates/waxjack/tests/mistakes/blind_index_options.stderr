@@ -1,0 +1,35 @@
+error: only a `Ciphered` or `Sealed` column takes this attribute
+ --> tests/mistakes/blind_index_options.rs:8:5
+  |
+8 |     #[blind_index(name_index)]
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: name the index first, as in `#[blind_index(email_index, lowercase)]`
+  --> tests/mistakes/blind_index_options.rs:11:19
+   |
+11 |     #[blind_index(lowercase)]
+   |                   ^^^^^^^^^
+
+error: expected `lowercase`, `alpha`, `alphanumeric`, `digits_only`, `first_character`, `last_four_digits`, `with = function`, `bits = 256`, `fast`, `cost(..)` or `name = ".."`
+  --> tests/mistakes/blind_index_options.rs:14:32
+   |
+14 |     #[blind_index(phone_index, digits)]
+   |                                ^^^^^^
+
+error: an index has 1 to 512 bits
+  --> tests/mistakes/blind_index_options.rs:17:37
+   |
+17 |     #[blind_index(ssn_index, bits = 0)]
+   |                                     ^
+
+error: an index has one hash: `fast`, or the slow one with an optional `cost(..)`
+  --> tests/mistakes/blind_index_options.rs:20:38
+   |
+20 |     #[blind_index(token_index, fast, cost(opslimit = 5))]
+   |                                      ^^^^
+
+error: expected `opslimit = 4`, `memlimit = 33554432` or `iterations = 50000`
+  --> tests/mistakes/blind_index_options.rs:23:36
+   |
+23 |     #[blind_index(note_index, cost(memory = 5))]
+   |                                    ^^^^^^

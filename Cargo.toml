@@ -1,0 +1,9 @@
+[package]
+name = "laravel-waxjack"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+description = "Searchable field-level encryption for Laravel for Rust models"
+publish = false
+
+[dependencies]

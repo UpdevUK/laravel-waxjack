@@ -28,7 +28,7 @@ impl ServiceProvider for WaxjackServiceProvider {
 
         config
             .section::<Keys>()
-            .load(config.section::<WaxjackConfig>(), &config.app.env)
+            .load(config.section::<WaxjackConfig>(), &config.app)
             .await
     }
 }

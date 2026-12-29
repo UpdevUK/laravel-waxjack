@@ -25,9 +25,21 @@ use crate::keys::CustomProvider;
 ///         config.section_mut::<WaxjackConfig>().require_transaction = false;
 ///     });
 /// ```
+///
+/// # For users of the PHP package
+///
+/// The environment variables of the PHP package start with `WAXJACK_` here, so `CIPHERSWEET_KEY` becomes `WAXJACK_KEY`.
+/// The old names have no effect. The meaning is the same, except for these differences:
+///
+/// - Nothing takes the place of `CIPHERSWEET_PERMIT_EMPTY`. In PHP it decides whether a query may leave out an encrypted
+///   column of a model. Here a query that selects some columns gives another type than the model.
+/// - A backend or provider that doesn't exist stops the application. PHP takes the default one instead.
+/// - `WAXJACK_PROVIDER=random` makes one key when the application starts. PHP makes a new one for each request.
+/// - A current key file needs at least 32 bytes. To read what a shorter one encrypted, make a new key and put the old
+///   file in `WAXJACK_PREVIOUS_FILE_PATHS`.
 #[derive(Clone, Section)]
 pub struct WaxjackConfig {
-    /// The key for new values: 64 hex digits, 44 base64url characters or 32 raw bytes.
+    /// The key for new values: 64 hex digits, 44 base64url characters or 32 characters of text.
     ///
     /// A missing or malformed key doesn't stop the application from starting, because the command that generates one
     /// has to run. It's reported, and reading or writing an encrypted column fails.
@@ -36,7 +48,7 @@ pub struct WaxjackConfig {
     /// Earlier keys, newest first. Values under them can be read and found until they are encrypted again.
     ///
     /// A key belongs to the current backend, unless the name of another one comes first, as in `fips:<key>`. A comma
-    /// separates the keys, so write a raw key that contains one as hex.
+    /// separates the keys, so write a key of 32 characters that contains one as hex.
     #[env("WAXJACK_PREVIOUS_KEYS", separator = ",")]
     pub previous_keys: Vec<String>,
     /// The cipher for new values.
@@ -45,10 +57,15 @@ pub struct WaxjackConfig {
     /// Where the current key comes from.
     #[env("WAXJACK_PROVIDER", default = ProviderName::String)]
     pub provider: ProviderName,
-    /// The key file of [`ProviderName::File`].
+    /// The key file of [`ProviderName::File`], with at least 32 bytes.
+    ///
+    /// A relative path starts at the application's base path (`APP_BASE_PATH`).
     #[env("WAXJACK_FILE_PATH")]
     pub file_path: Option<PathBuf>,
-    /// Earlier key files, newest first. They come after [`Self::previous_keys`] and are written like them.
+    /// The paths of earlier key files, newest first. Unlike the current one they may be short.
+    ///
+    /// They come after [`Self::previous_keys`]. The key in a file belongs to the current backend, unless the name of
+    /// another one comes first, as in `fips:/run/secrets/old-key`.
     #[env("WAXJACK_PREVIOUS_FILE_PATHS", separator = ",")]
     pub previous_file_paths: Vec<String>,
     /// How to read key files. It may be left out for files of exactly 32 bytes.

@@ -34,9 +34,12 @@ impl Transform {
             Self::DigitsOnly => keep(value, u8::is_ascii_digit),
             Self::FirstCharacter => value.iter().take(1).copied().collect(),
             Self::LastFourDigits => {
-                let mut digits = vec![b'0'; 4];
-                digits.extend(value.iter().filter(|byte| byte.is_ascii_digit()));
-                digits.split_off(digits.len() - 4)
+                let mut last = vec![b'0'; 4];
+                let digits = value.iter().rev().filter(|byte| byte.is_ascii_digit());
+                for (place, digit) in last.iter_mut().rev().zip(digits) {
+                    *place = *digit;
+                }
+                last
             }
             Self::Custom(function) => function(value),
         })
@@ -68,5 +71,9 @@ impl fmt::Debug for Transform {
 }
 
 fn keep(value: &[u8], is_kept: impl Fn(&u8) -> bool) -> Vec<u8> {
-    value.iter().filter(|byte| is_kept(byte)).copied().collect()
+    // A buffer that grows leaves copies of its content behind.
+    let mut kept = Vec::with_capacity(value.len());
+    kept.extend(value.iter().filter(|byte| is_kept(byte)));
+
+    kept
 }

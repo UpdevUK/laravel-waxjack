@@ -129,7 +129,22 @@ pub enum BackendFault {
     /// A ciphertext with a changed character opens, or fails with the wrong error.
     #[error("a ciphertext with a changed character must give `OpenError::Damaged` or `OpenError::NotAuthentic`")]
     Altered,
-    /// A blind index fails, changes between calls, or doesn't depend on the key and the value.
-    #[error("a blind index must depend on the key and the value, and be the same each time")]
-    BlindIndex,
+    /// The backend can't compute a blind index.
+    #[error("the backend couldn't compute a blind index: {0}")]
+    Index(#[source] IndexError),
+    /// A hash for a blind index doesn't have the bytes that the index needs.
+    #[error("the hash for an index of {bits} bits must have at least `bits / 8` bytes, and at least one")]
+    IndexTooShort {
+        /// The size of the index.
+        bits: u16,
+    },
+    /// A blind index is another one each time.
+    #[error("a value must always have the same blind index")]
+    IndexChanges,
+    /// Two keys or two values have the same blind index.
+    #[error("the first bits of a blind index must depend on the key and on every byte of the value")]
+    IndexRepeats,
+    /// The slow hash is the fast one.
+    #[error("the slow hash must differ from the fast one")]
+    SameHashes,
 }

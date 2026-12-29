@@ -51,10 +51,10 @@ pub(super) fn seal_with(
     encode(&[salt, nonce, &tag, &sealed])
 }
 
-fn index_hash(key: &IndexKey, input: &[u8], bits: u16, iterations: u32) -> Vec<u8> {
+fn index_hash(key: &IndexKey, input: &[u8], bits: u16, iterations: u32) -> Zeroizing<Vec<u8>> {
     // For an index of under 8 bits PHP asks for 0 bytes, which gives a whole block instead of none.
     let length = if bits < 8 { 48 } else { usize::from(bits / 8) };
-    let mut hash = vec![0; length];
+    let mut hash = Zeroizing::new(vec![0; length]);
     pbkdf2_hmac::<Sha384>(input, key.expose(), iterations, &mut hash);
 
     hash
@@ -84,11 +84,17 @@ impl Backend for FipsAlgorithms {
         Ok(plaintext)
     }
 
-    fn index_fast(&self, key: &IndexKey, input: &[u8], bits: u16) -> Result<Vec<u8>, IndexError> {
+    fn index_fast(&self, key: &IndexKey, input: &[u8], bits: u16) -> Result<Zeroizing<Vec<u8>>, IndexError> {
         Ok(index_hash(key, input, bits, 1))
     }
 
-    fn index_slow(&self, key: &IndexKey, input: &[u8], bits: u16, cost: SlowCost) -> Result<Vec<u8>, IndexError> {
+    fn index_slow(
+        &self,
+        key: &IndexKey,
+        input: &[u8],
+        bits: u16,
+        cost: SlowCost,
+    ) -> Result<Zeroizing<Vec<u8>>, IndexError> {
         Ok(index_hash(key, input, bits, cost.iterations))
     }
 

@@ -43,19 +43,26 @@ pub trait Backend: Send + Sync + 'static {
 
     /// Hashes a value for a fast blind index.
     ///
-    /// The caller keeps the first `bits` bits, from 1 to 512, and fills up with zeros if the hash is shorter.
+    /// The caller keeps the first `bits` bits, from 1 to 512. The hash needs at least `bits / 8` bytes, and at least one.
     ///
     /// # Errors
     ///
     /// If the hash can't be computed.
-    fn index_fast(&self, key: &IndexKey, input: &[u8], bits: u16) -> Result<Vec<u8>, IndexError>;
+    fn index_fast(&self, key: &IndexKey, input: &[u8], bits: u16) -> Result<Zeroizing<Vec<u8>>, IndexError>;
 
-    /// Hashes a value for a slow blind index. `cost` is never under the default.
+    /// Hashes a value for a slow blind index, in the same way as [`Self::index_fast`] but with another result. `cost` is
+    /// never under the default.
     ///
     /// # Errors
     ///
     /// If the hash can't be computed at this cost.
-    fn index_slow(&self, key: &IndexKey, input: &[u8], bits: u16, cost: SlowCost) -> Result<Vec<u8>, IndexError>;
+    fn index_slow(
+        &self,
+        key: &IndexKey,
+        input: &[u8],
+        bits: u16,
+        cost: SlowCost,
+    ) -> Result<Zeroizing<Vec<u8>>, IndexError>;
 
     /// Whether a ciphertext can open under one key only.
     ///

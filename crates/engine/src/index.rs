@@ -1,3 +1,5 @@
+use zeroize::Zeroizing;
+
 use crate::IndexError;
 
 /// How the value of a blind index is computed.
@@ -7,8 +9,14 @@ use crate::IndexError;
 pub struct IndexSpec<'a> {
     /// The name of the index, which is part of its key.
     pub name: &'a str,
-    /// The size of the value, from 1 to 512 bits. A small index makes different values share an index value, which
-    /// hides equal values but returns false matches.
+    /// The size of the value, from 1 to 512 bits.
+    ///
+    /// Equal values always share an index value. In a small index some different values share one too. A match then
+    /// doesn't prove that two values are equal, and a search returns false matches, which have to be compared after
+    /// decryption. No size protects a column that has only a few possible values, such as a diagnosis.
+    ///
+    /// Use a multiple of 8. Otherwise the bits after the last whole byte can be zero, as in CipherSweet: with `fips`
+    /// from 9 bits on, and with the other backends from 257 bits on, or from 129 if the hash is slow.
     pub bits: u16,
     /// The hash function.
     pub hash: IndexHash,
@@ -24,7 +32,7 @@ pub enum IndexHash {
     Fast,
 }
 
-/// What the slow hash costs. `Default` is CipherSweet's cost, which is also the least: anything lower is raised to it.
+/// What the slow hash costs. [`Self::DEFAULT`] is also the least: anything lower is raised to it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SlowCost {
     /// Passes of Argon2id, for the `nacl` and `boring` backends.
@@ -37,19 +45,22 @@ pub struct SlowCost {
 
 impl Default for SlowCost {
     fn default() -> Self {
-        // The first two are the constants of paragonie/sodium_compat. Those of libsodium itself are 2 and 64 MiB.
-        Self {
-            opslimit: 4,
-            memlimit: 32 * 1024 * 1024,
-            iterations: 50_000,
-        }
+        Self::DEFAULT
     }
 }
 
 impl SlowCost {
+    /// CipherSweet's cost.
+    pub const DEFAULT: Self = Self {
+        // These two are the constants of paragonie/sodium_compat. Those of libsodium itself are 2 and 64 MiB.
+        opslimit: 4,
+        memlimit: 32 * 1024 * 1024,
+        iterations: 50_000,
+    };
+
     /// This cost, with anything under the default raised to it.
     pub(crate) fn at_least_default(self) -> Self {
-        let least = Self::default();
+        let least = Self::DEFAULT;
 
         Self {
             opslimit: self.opslimit.max(least.opslimit),
@@ -70,7 +81,7 @@ impl IndexSpec<'_> {
 }
 
 /// Keeps the first bits of a hash. CipherSweet fills a hash that is too short with zeros.
-pub(crate) fn first_bits(mut hash: Vec<u8>, bits: u16) -> Vec<u8> {
+pub(crate) fn first_bits(mut hash: Zeroizing<Vec<u8>>, bits: u16) -> Zeroizing<Vec<u8>> {
     let whole_bytes = usize::from(bits / 8);
     let rest = bits % 8;
     hash.resize(whole_bytes + usize::from(rest > 0), 0);

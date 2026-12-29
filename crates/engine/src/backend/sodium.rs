@@ -1,22 +1,23 @@
 //! The blind index hashes that `nacl` and `boring` share.
 
-use argon2::{Algorithm, Argon2, Params, Version};
+use argon2::{Algorithm, Argon2, Block, Params, Version};
 use blake2::digest::consts::*;
 use blake2::digest::{KeyInit, Mac};
 use blake2::{Blake2b128, Blake2bMac, Digest};
+use zeroize::Zeroizing;
 
 use crate::{IndexError, IndexKey, SlowCost};
 
-/// Keyed BLAKE2b. Up to 256 bits it is one hash that the caller shortens. A larger index has a hash of its own size,
-/// so it doesn't start with the bytes of a smaller one.
-pub(super) fn fast_hash(key: &IndexKey, input: &[u8], bits: u16) -> Vec<u8> {
+/// Keyed BLAKE2b. For an index of up to 263 bits it has 32 bytes, which the caller cuts or fills up. A larger one has
+/// `bits / 8` bytes, and a hash of another length has nothing in common with it.
+pub(super) fn fast_hash(key: &IndexKey, input: &[u8], bits: u16) -> Zeroizing<Vec<u8>> {
     // The size is part of the hash function's type.
     macro_rules! hash {
         ($size:ty) => {{
             let mut mac = <Blake2bMac<$size> as KeyInit>::new_from_slice(key.expose())
                 .expect("BLAKE2b takes keys of up to 64 bytes");
             mac.update(input);
-            mac.finalize().into_bytes().to_vec()
+            Zeroizing::new(mac.finalize().into_bytes().to_vec())
         }};
     }
     macro_rules! hash_with_size {
@@ -34,11 +35,22 @@ pub(super) fn fast_hash(key: &IndexKey, input: &[u8], bits: u16) -> Vec<u8> {
 }
 
 /// Argon2id with a salt made from the key, so equal values of two indexes have different hashes.
-pub(super) fn slow_hash(key: &IndexKey, input: &[u8], bits: u16, cost: SlowCost) -> Result<Vec<u8>, IndexError> {
-    let mut hash = vec![0; usize::from(bits / 8).max(16)];
+pub(super) fn slow_hash(
+    key: &IndexKey,
+    input: &[u8],
+    bits: u16,
+    cost: SlowCost,
+) -> Result<Zeroizing<Vec<u8>>, IndexError> {
+    let mut hash = Zeroizing::new(vec![0; usize::from(bits / 8).max(16)]);
     let params = Params::new(cost.memlimit / 1024, cost.opslimit, 1, Some(hash.len())).map_err(|_| IndexError::Cost)?;
+
+    // The crate's own buffer isn't wiped. This one is, and too little memory is an error instead of an abort.
+    let blocks = params.block_count();
+    let mut memory = Zeroizing::new(Vec::new());
+    memory.try_reserve_exact(blocks).map_err(|_| IndexError::Failed)?;
+    memory.resize(blocks, Block::default());
     Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
-        .hash_password_into(input, &Blake2b128::digest(key.expose()), &mut hash)
+        .hash_password_into_with_memory(input, &Blake2b128::digest(key.expose()), &mut hash, &mut memory[..])
         .map_err(|_| IndexError::Failed)?;
 
     Ok(hash)

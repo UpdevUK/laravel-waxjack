@@ -2,7 +2,8 @@ use std::sync::Arc;
 
 use super::{EMAIL, backends, ring};
 use crate::{
-    Boring, FipsAlgorithms, IndexError, IndexHash, IndexSpec, KeyRing, Nacl, Place, RootKey, SlowCost, Suite, Transform,
+    Backend, Boring, FipsAlgorithms, IndexError, IndexHash, IndexSpec, KeyRing, Nacl, Piece, Place, RootKey, SlowCost,
+    Suite, Transform,
 };
 
 const FAST: IndexSpec<'static> = IndexSpec {
@@ -51,7 +52,7 @@ fn an_index_depends_on_the_value_the_key_and_every_name() {
                 &own,
                 EMAIL,
                 IndexSpec {
-                    hash: IndexHash::Slow(SlowCost::default()),
+                    hash: IndexHash::Slow(SlowCost::DEFAULT),
                     ..FAST
                 },
                 b"rob@example.com",
@@ -81,6 +82,50 @@ fn an_impossible_size_or_cost_is_an_error() {
             Err(IndexError::Size(bits))
         );
     }
+
+    let cost = SlowCost {
+        opslimit: 0,
+        ..SlowCost::DEFAULT
+    };
+    let key = ring.current().key().index(EMAIL, "email_index");
+    assert_eq!(Nacl.index_slow(&key, b"x", 256, cost), Err(IndexError::Cost));
+    // A ring raises the cost before that.
+    let spec = |cost| IndexSpec {
+        hash: IndexHash::Slow(cost),
+        ..FAST
+    };
+    assert_eq!(
+        ring.index(EMAIL, spec(cost), b"x"),
+        ring.index(EMAIL, spec(SlowCost::DEFAULT), b"x")
+    );
+}
+
+#[test]
+fn a_new_index_uses_the_current_key() {
+    let suite = || Suite::new(Arc::new(Nacl), RootKey::generate().unwrap());
+    let (current, old) = (suite(), suite());
+
+    assert_eq!(
+        KeyRing::new(current.clone(), [old]).index(EMAIL, FAST, b"x"),
+        KeyRing::new(current, []).index(EMAIL, FAST, b"x")
+    );
+}
+
+#[test]
+fn printing_a_value_or_a_step_shows_no_value() {
+    assert_eq!(format!("{:?}", Piece::Text(b"Ann".to_vec().into())), "Piece(..)");
+    assert_eq!(format!("{:?}", Piece::Integer(42)), "Piece(..)");
+    assert_eq!(
+        format!(
+            "{:?}",
+            [
+                Transform::AlphaCharactersOnly,
+                Transform::DigitsOnly,
+                Transform::Custom(<[u8]>::to_vec)
+            ]
+        ),
+        "[AlphaCharactersOnly, DigitsOnly, Custom]"
+    );
 }
 
 #[test]

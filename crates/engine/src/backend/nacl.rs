@@ -59,11 +59,17 @@ impl Backend for Nacl {
             .map_err(|_| OpenError::NotAuthentic)
     }
 
-    fn index_fast(&self, key: &IndexKey, input: &[u8], bits: u16) -> Result<Vec<u8>, IndexError> {
+    fn index_fast(&self, key: &IndexKey, input: &[u8], bits: u16) -> Result<Zeroizing<Vec<u8>>, IndexError> {
         Ok(sodium::fast_hash(key, input, bits))
     }
 
-    fn index_slow(&self, key: &IndexKey, input: &[u8], bits: u16, cost: SlowCost) -> Result<Vec<u8>, IndexError> {
+    fn index_slow(
+        &self,
+        key: &IndexKey,
+        input: &[u8],
+        bits: u16,
+        cost: SlowCost,
+    ) -> Result<Zeroizing<Vec<u8>>, IndexError> {
         sodium::slow_hash(key, input, bits, cost)
     }
 }

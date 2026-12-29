@@ -1,0 +1,24 @@
+[package]
+name = "laravel-waxjack"
+description = "Searchable encrypted columns for Laravel for Rust models, a Rust alternative to CipherSweet"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+laravel = { package = "laravel-rust", version = "0.7", default-features = false, features = ["database"] }
+laravel-waxjack-engine.workspace = true
+laravel-waxjack-macros.workspace = true
+
+# The application picks its database. A default here would be forced on every application, because Cargo unifies
+# features.
+[features]
+database-sqlite = ["laravel/database-sqlite"]
+database-postgres = ["laravel/database-postgres"]
+database-mysql = ["laravel/database-mysql"]
+
+[lints]
+workspace = true

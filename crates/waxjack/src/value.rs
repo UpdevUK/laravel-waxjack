@@ -34,7 +34,13 @@ pub struct Ciphered<T: Plaintext, S> {
 }
 
 impl<T: Plaintext, S: ColumnSpec<Value = T>> Ciphered<T, S> {
-    pub(crate) fn new(value: T) -> laravel::Result<Self> {
+    /// Encrypts a value. The macros such as `create!` do that by themselves, so this is for hooks and other code that has
+    /// to set the column of a model or a draft.
+    ///
+    /// # Errors
+    ///
+    /// If there is no key.
+    pub fn new(value: T) -> laravel::Result<Self> {
         // It wipes the value when it's dropped, also if encrypting fails.
         let mut ciphered = Self {
             value,
@@ -71,6 +77,23 @@ impl<T: Plaintext, S: ColumnSpec<Value = T>> Ciphered<T, S> {
 
     /// Whether the stored value isn't encrypted with the current key and backend: a previous key made it, or the column
     /// hasn't been encrypted yet.
+    ///
+    /// Setting the column to its plain value encrypts it again. A clone would bring its ciphertext along, and nothing
+    /// would change:
+    ///
+    /// ```
+    /// # use laravel::model::{model, update};
+    /// # use laravel_waxjack::{Ciphered, Waxjack};
+    /// # #[model(hooks)]
+    /// # #[derive(Waxjack)]
+    /// # pub struct User { pub id: i64, #[serde(skip)] pub email: Ciphered<String, UserEmail> }
+    /// # async fn move_to_the_current_key(mut user: User) -> laravel::Result<()> {
+    /// if user.email.uses_previous_key() {
+    ///     update!(user { email: user.email.to_string() }).await?;
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
     pub fn uses_previous_key(&self) -> bool {
         !self.is_current
     }
@@ -169,7 +192,12 @@ pub struct Sealed<T, S> {
 }
 
 impl<T: Plaintext, S: ColumnSpec<Value = T>> Sealed<T, S> {
-    pub(crate) fn new(mut value: T) -> laravel::Result<Self> {
+    /// Encrypts a value. See [`Ciphered::new`].
+    ///
+    /// # Errors
+    ///
+    /// If there is no key.
+    pub fn new(mut value: T) -> laravel::Result<Self> {
         let ciphertext = S::FIELD.seal(&value);
         value.wipe();
 

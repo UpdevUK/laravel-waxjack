@@ -51,18 +51,11 @@ impl Hooks for User {
 
     async fn updating(&mut self, changes: &Changes<Self>) -> laravel::Result<()> {
         if changes.has(Self::name) {
-            self.copy = Some(renamed(self).await?);
+            self.copy = Some(Ciphered::new(format!("{} was {}", self.name, self.email.as_str()))?);
         }
 
         before_update(self, changes)
     }
-}
-
-/// A value for the other column, from a user that isn't saved.
-async fn renamed(user: &User) -> laravel::Result<Ciphered<String, UserCopy>> {
-    use laravel::model::FillValue;
-
-    FillValue::<Ciphered<String, UserCopy>>::fill(format!("{} was {}", user.name, user.email.as_str())).await
 }
 
 #[model(hooks)]

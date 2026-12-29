@@ -120,14 +120,26 @@ impl KeyRing {
 
     /// Every prefix that marks a value as ciphertext.
     pub fn prefixes(&self) -> Vec<&str> {
-        let mut prefixes = BUILT_IN.to_vec();
-        for prefix in self.suites().map(|suite| suite.backend.prefix()).chain(self.retired()) {
+        let mut prefixes = Vec::new();
+        for prefix in self.known_prefixes() {
             if !prefixes.contains(&prefix) {
                 prefixes.push(prefix);
             }
         }
 
         prefixes
+    }
+
+    /// Whether anything marks a stored value as ciphertext, also one that can't be opened.
+    ///
+    /// Only a value without such a mark may be taken for plaintext. [`Self::open`] calls it
+    /// [`OpenError::NotCiphertext`].
+    pub fn is_ciphertext(&self, text: &str) -> bool {
+        let trimmed = trim(text);
+
+        self.known_prefixes().any(|prefix| trimmed.starts_with(prefix))
+            || unknown_prefix(trimmed).is_some()
+            || self.has_damaged_prefix(trimmed)
     }
 
     /// Encrypts a value of a column with the current suite. `aad` comes from [`Binding::encode`](crate::Binding).
@@ -241,8 +253,7 @@ impl KeyRing {
     }
 
     fn open_with(&self, aad: &[u8], text: &str, key: impl Fn(&RootKey) -> FieldKey) -> Result<Opened, OpenError> {
-        // A `char` column or an export can add blanks around a ciphertext. It's still no plaintext.
-        let trimmed = text.trim_matches(|character: char| character.is_ascii_whitespace() || character == '\u{feff}');
+        let trimmed = trim(text);
         let is_trimmed = trimmed.len() < text.len();
 
         let mut has_known_prefix = false;
@@ -281,9 +292,42 @@ impl KeyRing {
 
         Err(match unknown_prefix(trimmed) {
             Some(prefix) => OpenError::UnknownPrefix { found: prefix.into() },
+            None if self.has_damaged_prefix(trimmed) => OpenError::Damaged,
             None => OpenError::NotCiphertext,
         })
     }
+
+    /// Whether a ciphertext is in the text, but not at its start or with its prefix in another spelling: an import can
+    /// leave quotes around a value, change its case or encode its colon.
+    fn has_damaged_prefix(&self, text: &str) -> bool {
+        let colons = [":", "%3a", "%3A"].map(|colon| text.match_indices(colon));
+
+        colons.into_iter().flatten().any(|(position, colon)| {
+            let (before, body) = text.as_bytes().split_at(position);
+            let is_sealed = body[colon.len()..]
+                .get(..MINIMUM_BODY)
+                .is_some_and(|start| start.iter().copied().all(is_base64url));
+
+            is_sealed
+                && self.known_prefixes().any(|prefix| {
+                    let name = prefix.trim_end_matches(':').as_bytes();
+                    let start = before.len().checked_sub(name.len());
+                    start.is_some_and(|start| before[start..].eq_ignore_ascii_case(name))
+                })
+        })
+    }
+
+    /// Every prefix, some of them twice.
+    fn known_prefixes(&self) -> impl Iterator<Item = &str> {
+        let configured = self.suites().map(|suite| suite.backend.prefix());
+
+        BUILT_IN.into_iter().chain(configured).chain(self.retired())
+    }
+}
+
+/// Removes the blanks that a `char` column or an export can add around a ciphertext. With them it's still no plaintext.
+fn trim(text: &str) -> &str {
+    text.trim_matches(|character: char| character.is_ascii_whitespace() || character == '\u{feff}')
 }
 
 /// The prefix of a value that a backend we don't know could have written.

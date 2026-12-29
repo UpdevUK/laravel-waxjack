@@ -40,12 +40,12 @@ pub struct Note {
 
 /// It has a connection of its own.
 #[model(hooks, connection = "archive")]
-#[derive(Waxjack)]
+#[derive(Waxjack, serde::Deserialize)]
 pub struct Letter {
     pub id: i64,
     #[serde(skip)]
     #[blind_index(body_index, fast)]
-    pub body: Ciphered<String, LetterBody>,
+    pub body: Option<Ciphered<String, LetterBody>>,
 }
 
 /// It has an encrypted column, but no blind index.
@@ -87,7 +87,7 @@ async fn create_tables(connection: &Connection) -> laravel::Result<()> {
         .schema()
         .create("letters", |table| {
             table.id();
-            table.text("body");
+            table.text("body").nullable();
         })
         .await?;
     connection
@@ -299,7 +299,7 @@ async fn a_model_with_its_own_connection_needs_a_transaction_there() -> laravel:
     app.scope(async || {
         let archive = db::connection("archive")?;
         create_tables(&archive).await?;
-        let create = async || create!(Letter { body: "Hello" }).await;
+        let create = async || create!(Letter { body: secret("Hello") }).await;
         let expected = "db::connection(\"archive\")?.transaction(";
 
         let message = create().await.unwrap_err().to_string();
@@ -311,12 +311,22 @@ async fn a_model_with_its_own_connection_needs_a_transaction_there() -> laravel:
         assert_eq!(count(&archive, "blind_indexes").await?, 0);
 
         let mut letter = archive.transaction(async |_| create().await).await?;
-        let update = db::transaction(async |_| update!(letter { body: "Goodbye" }).await);
+        let update = db::transaction(async |_| {
+            update!(letter {
+                body: secret("Goodbye")
+            })
+            .await
+        });
         let message = update.await.unwrap_err().to_string();
         assert!(message.contains(expected), "{message}");
         letter.refresh().await?;
-        assert_eq!(*letter.body, "Hello");
+        assert_eq!(**letter.body.as_ref().unwrap(), "Hello");
         assert_eq!(count(&archive, "blind_indexes").await?, 1);
+
+        // In JSON, as in the payload of a job, a model doesn't say where it's from.
+        let letter: Letter = serde_json::from_value(serde_json::to_value(&letter)?)?;
+        letter.delete().await?;
+        assert_eq!(count(&archive, "blind_indexes").await?, 0);
         Ok(())
     })
     .await

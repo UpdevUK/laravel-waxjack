@@ -1,0 +1,82 @@
+use crate::IndexError;
+
+/// How the value of a blind index is computed.
+///
+/// Everything here changes the value, so existing index rows have to be computed again after a change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IndexSpec<'a> {
+    /// The name of the index, which is part of its key.
+    pub name: &'a str,
+    /// The size of the value, from 1 to 512 bits. A small index makes different values share an index value, which
+    /// hides equal values but returns false matches.
+    pub bits: u16,
+    /// The hash function.
+    pub hash: IndexHash,
+}
+
+/// The hash function of a blind index. Both use a secret key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IndexHash {
+    /// A slow hash, so that someone who gets hold of the key and the database can't try every possible value quickly.
+    /// CipherSweet's default.
+    Slow(SlowCost),
+    /// A fast hash, for values that are hard to guess.
+    Fast,
+}
+
+/// What the slow hash costs. `Default` is CipherSweet's cost, which is also the least: anything lower is raised to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SlowCost {
+    /// Passes of Argon2id, for the `nacl` and `boring` backends.
+    pub opslimit: u32,
+    /// Memory of Argon2id in bytes, for the `nacl` and `boring` backends.
+    pub memlimit: u32,
+    /// Rounds of PBKDF2, for the `fips` backend.
+    pub iterations: u32,
+}
+
+impl Default for SlowCost {
+    fn default() -> Self {
+        // The first two are the constants of paragonie/sodium_compat. Those of libsodium itself are 2 and 64 MiB.
+        Self {
+            opslimit: 4,
+            memlimit: 32 * 1024 * 1024,
+            iterations: 50_000,
+        }
+    }
+}
+
+impl SlowCost {
+    /// This cost, with anything under the default raised to it.
+    pub(crate) fn at_least_default(self) -> Self {
+        let least = Self::default();
+
+        Self {
+            opslimit: self.opslimit.max(least.opslimit),
+            memlimit: self.memlimit.max(least.memlimit),
+            iterations: self.iterations.max(least.iterations),
+        }
+    }
+}
+
+impl IndexSpec<'_> {
+    pub(crate) fn check(&self) -> Result<(), IndexError> {
+        if (1..=512).contains(&self.bits) {
+            Ok(())
+        } else {
+            Err(IndexError::Size(self.bits))
+        }
+    }
+}
+
+/// Keeps the first bits of a hash. CipherSweet fills a hash that is too short with zeros.
+pub(crate) fn first_bits(mut hash: Vec<u8>, bits: u16) -> Vec<u8> {
+    let whole_bytes = usize::from(bits / 8);
+    let rest = bits % 8;
+    hash.resize(whole_bytes + usize::from(rest > 0), 0);
+    if rest > 0 {
+        hash[whole_bytes] &= 0xff << (8 - rest);
+    }
+
+    hash
+}

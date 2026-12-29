@@ -5,8 +5,8 @@ use chacha20::XChaCha20;
 use chacha20::cipher::{KeyIvInit, StreamCipher};
 use zeroize::Zeroizing;
 
-use super::{Backend, decode, encode, random, take};
-use crate::{FieldKey, OpenError, SealError};
+use super::{Backend, decode, encode, random, sodium, take};
+use crate::{FieldKey, IndexError, IndexKey, OpenError, SealError, SlowCost};
 
 const PREFIX: &str = "brng:";
 const NONCE: usize = 24;
@@ -81,6 +81,14 @@ impl Backend for Boring {
         apply_stream(key, nonce, &mut plaintext);
 
         Ok(plaintext)
+    }
+
+    fn index_fast(&self, key: &IndexKey, input: &[u8], bits: u16) -> Result<Vec<u8>, IndexError> {
+        Ok(sodium::fast_hash(key, input, bits))
+    }
+
+    fn index_slow(&self, key: &IndexKey, input: &[u8], bits: u16, cost: SlowCost) -> Result<Vec<u8>, IndexError> {
+        sodium::slow_hash(key, input, bits, cost)
     }
 
     fn commits_to_key(&self) -> bool {

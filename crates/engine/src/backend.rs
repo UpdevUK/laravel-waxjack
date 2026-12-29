@@ -2,17 +2,18 @@ use base64::Engine;
 use base64::engine::general_purpose::{URL_SAFE, URL_SAFE_PAD_INDIFFERENT};
 use zeroize::Zeroizing;
 
-use crate::{FieldKey, OpenError, SealError};
+use crate::{FieldKey, IndexError, IndexKey, OpenError, SealError, SlowCost};
 
 mod boring;
 mod fips;
 mod nacl;
+mod sodium;
 
 pub use boring::Boring;
 pub use fips::FipsAlgorithms;
 pub use nacl::Nacl;
 
-/// An authenticated cipher and the way it writes its ciphertext as text.
+/// An authenticated cipher, the way it writes its ciphertext as text, and the hashes of blind indexes.
 ///
 /// [`check_backend`](crate::check_backend) tests what is required here.
 pub trait Backend: Send + Sync + 'static {
@@ -39,6 +40,22 @@ pub trait Backend: Send + Sync + 'static {
     /// [`OpenError::Damaged`] if the text can't be a ciphertext of this backend, and [`OpenError::NotAuthentic`] if
     /// the key and `aad` aren't those it was made with.
     fn open(&self, key: &FieldKey, aad: &[u8], body: &str) -> Result<Zeroizing<Vec<u8>>, OpenError>;
+
+    /// Hashes a value for a fast blind index.
+    ///
+    /// The caller keeps the first `bits` bits, from 1 to 512, and fills up with zeros if the hash is shorter.
+    ///
+    /// # Errors
+    ///
+    /// If the hash can't be computed.
+    fn index_fast(&self, key: &IndexKey, input: &[u8], bits: u16) -> Result<Vec<u8>, IndexError>;
+
+    /// Hashes a value for a slow blind index. `cost` is never under the default.
+    ///
+    /// # Errors
+    ///
+    /// If the hash can't be computed at this cost.
+    fn index_slow(&self, key: &IndexKey, input: &[u8], bits: u16, cost: SlowCost) -> Result<Vec<u8>, IndexError>;
 
     /// Whether a ciphertext can open under one key only.
     ///

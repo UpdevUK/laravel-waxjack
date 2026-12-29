@@ -2,8 +2,8 @@ use chacha20poly1305::XChaCha20Poly1305;
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use zeroize::Zeroizing;
 
-use super::{Backend, decode, encode, random, take};
-use crate::{FieldKey, OpenError, SealError};
+use super::{Backend, decode, encode, random, sodium, take};
+use crate::{FieldKey, IndexError, IndexKey, OpenError, SealError, SlowCost};
 
 const NONCE: usize = 24;
 const TAG: usize = 16;
@@ -57,5 +57,13 @@ impl Backend for Nacl {
             )
             .map(Zeroizing::new)
             .map_err(|_| OpenError::NotAuthentic)
+    }
+
+    fn index_fast(&self, key: &IndexKey, input: &[u8], bits: u16) -> Result<Vec<u8>, IndexError> {
+        Ok(sodium::fast_hash(key, input, bits))
+    }
+
+    fn index_slow(&self, key: &IndexKey, input: &[u8], bits: u16, cost: SlowCost) -> Result<Vec<u8>, IndexError> {
+        sodium::slow_hash(key, input, bits, cost)
     }
 }

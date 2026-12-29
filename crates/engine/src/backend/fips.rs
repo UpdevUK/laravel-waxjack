@@ -2,19 +2,20 @@ use aes::Aes256;
 use ctr::Ctr128BE;
 use ctr::cipher::{KeyIvInit, StreamCipher};
 use hmac::{Hmac, KeyInit, Mac};
+use pbkdf2::pbkdf2_hmac;
 use sha2::Sha384;
 use zeroize::Zeroizing;
 
 use super::{Backend, decode, encode, random, take};
 use crate::key::{derive, pack};
-use crate::{FieldKey, OpenError, SealError};
+use crate::{FieldKey, IndexError, IndexKey, OpenError, SealError, SlowCost};
 
 const PREFIX: &str = "fips:";
 const SALT: usize = 32;
 const NONCE: usize = 16;
 const TAG: usize = 48;
 
-/// AES-256-CTR with an HMAC-SHA384 tag. CipherSweet's `FIPSCrypto`.
+/// AES-256-CTR with an HMAC-SHA384 tag, and PBKDF2 for blind indexes. CipherSweet's `FIPSCrypto`.
 ///
 /// This reads and writes that format. It isn't a validated FIPS 140 module, and using it doesn't make an application
 /// meet that standard.
@@ -50,6 +51,15 @@ pub(super) fn seal_with(
     encode(&[salt, nonce, &tag, &sealed])
 }
 
+fn index_hash(key: &IndexKey, input: &[u8], bits: u16, iterations: u32) -> Vec<u8> {
+    // For an index of under 8 bits PHP asks for 0 bytes, which gives a whole block instead of none.
+    let length = if bits < 8 { 48 } else { usize::from(bits / 8) };
+    let mut hash = vec![0; length];
+    pbkdf2_hmac::<Sha384>(input, key.expose(), iterations, &mut hash);
+
+    hash
+}
+
 impl Backend for FipsAlgorithms {
     fn prefix(&self) -> &'static str {
         PREFIX
@@ -72,6 +82,14 @@ impl Backend for FipsAlgorithms {
         apply_stream(key, salt, nonce, &mut plaintext);
 
         Ok(plaintext)
+    }
+
+    fn index_fast(&self, key: &IndexKey, input: &[u8], bits: u16) -> Result<Vec<u8>, IndexError> {
+        Ok(index_hash(key, input, bits, 1))
+    }
+
+    fn index_slow(&self, key: &IndexKey, input: &[u8], bits: u16, cost: SlowCost) -> Result<Vec<u8>, IndexError> {
+        Ok(index_hash(key, input, bits, cost.iterations))
     }
 
     fn commits_to_key(&self) -> bool {

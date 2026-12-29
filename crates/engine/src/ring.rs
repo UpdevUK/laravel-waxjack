@@ -3,7 +3,10 @@ use std::sync::Arc;
 
 use zeroize::Zeroizing;
 
-use crate::{Backend, BackendFault, FieldKey, JsonPath, OpenError, Place, RootKey, SealError};
+use crate::index::first_bits;
+use crate::{
+    Backend, BackendFault, FieldKey, IndexError, IndexHash, IndexSpec, JsonPath, OpenError, Place, RootKey, SealError,
+};
 
 /// The prefixes of the backends in this crate.
 const BUILT_IN: [&str; 3] = ["nacl:", "brng:", "fips:"];
@@ -157,6 +160,54 @@ impl KeyRing {
         text: &str,
     ) -> Result<Opened, OpenError> {
         self.open_with(aad, text, |key| key.field(place).json_leaf(path))
+    }
+
+    /// Computes the value of a blind index with the current suite. This is what an index row stores.
+    ///
+    /// `input` is the value after its transformations, or the result of [`compound_input`](crate::compound_input) with
+    /// [`COMPOUND_INDEXES`](crate::COMPOUND_INDEXES) as the column.
+    ///
+    /// # Errors
+    ///
+    /// If the size or cost isn't possible.
+    pub fn index(&self, place: Place<'_>, spec: IndexSpec<'_>, input: &[u8]) -> Result<String, IndexError> {
+        Self::index_with(&self.current, place, spec, input)
+    }
+
+    /// Computes the values that a search has to look for: one per suite, without duplicates. So a search also finds
+    /// rows whose index was made with a previous key.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::index`].
+    pub fn index_candidates(
+        &self,
+        place: Place<'_>,
+        spec: IndexSpec<'_>,
+        input: &[u8],
+    ) -> Result<Vec<String>, IndexError> {
+        let mut candidates = Vec::new();
+        for suite in self.suites() {
+            let candidate = Self::index_with(suite, place, spec, input)?;
+            if !candidates.contains(&candidate) {
+                candidates.push(candidate);
+            }
+        }
+
+        Ok(candidates)
+    }
+
+    fn index_with(suite: &Suite, place: Place<'_>, spec: IndexSpec<'_>, input: &[u8]) -> Result<String, IndexError> {
+        spec.check()?;
+        let key = suite.key.index(place, spec.name);
+        let hash = match spec.hash {
+            IndexHash::Fast => suite.backend.index_fast(&key, input, spec.bits)?,
+            IndexHash::Slow(cost) => suite
+                .backend
+                .index_slow(&key, input, spec.bits, cost.at_least_default())?,
+        };
+
+        Ok(base16ct::lower::encode_string(&first_bits(hash, spec.bits)))
     }
 
     fn suites(&self) -> impl Iterator<Item = &Suite> {

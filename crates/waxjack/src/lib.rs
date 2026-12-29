@@ -2,6 +2,7 @@
 
 mod column;
 mod config;
+mod covered;
 mod fill;
 mod index;
 mod keys;
@@ -105,8 +106,8 @@ pub use laravel_waxjack_engine as engine;
 /// - `name = "email_index"`: the name in the index table. The hash depends on it, so set it when you rename the index.
 ///
 /// An index row says what the index looked like when it was made. If you change its steps or options, the rows from
-/// before don't match any more and have to be computed again. The same goes for what a function in `with` does, but
-/// that can't be seen from the row unless the function gets another name.
+/// before don't match any more and have to be computed again. The same goes for what a
+/// function in `with` or `pack` does, but that can't be seen from the row unless the function gets another name.
 ///
 /// The index rows follow `create!`, `update!` and `delete` of a model. `insert`, `upsert`, an update or a delete with a
 /// query and everything that is saved `quietly` or `without_events`, as seeders often do, encrypt the columns but leave
@@ -131,12 +132,38 @@ pub use laravel_waxjack_engine as engine;
 /// Outside one it fails, and nothing is saved. Otherwise a browser that disconnects could leave a row that no
 /// search finds. See [`WaxjackConfig::require_transaction`].
 ///
+/// # Blind indexes over several columns
+///
+/// On the model, `columns(..)` makes one index of several columns. A search for all the values together finds less than
+/// a search for each of them would, and tells less about the rows. The columns can have steps of their own, and one of
+/// them must be encrypted:
+///
+/// ```
+/// # use laravel::model::model;
+/// # use laravel_waxjack::{Ciphered, Waxjack};
+/// #[model(hooks)]
+/// #[derive(Waxjack)]
+/// #[blind_index(name_and_town, columns(last_name(lowercase), town), bits = 64)]
+/// pub struct Patient {
+///     pub id: i64,
+///     #[serde(skip)]
+///     pub last_name: Option<Ciphered<String, PatientLastName>>,
+///     pub town: String,
+/// }
+/// ```
+///
+/// Every row has such an index, because NULL is one of the values. It can cover text, bytes, integers, booleans, UUIDs
+/// and ULIDs, but no floats. The columns are joined as in PHP. For another way there is `pack = path::to::function`, a
+/// [`Pack`](engine::Pack) function that takes them all.
+///
 /// # Options of the model
 ///
 /// - `#[waxjack(table = "members")]`: the table's name when its values were encrypted. Keys depend on it, so set
 ///   this when you rename the table.
 /// - `#[waxjack(blind_indexes = "patient_indexes")]`: the table with the blind indexes, if it isn't
 ///   `blind_indexes`. Models with another type of key need another table.
+/// - `#[waxjack(own_hooks)]`: the model implements `Hooks` itself, and calls [`before_create`] and
+///   [`before_update`] there.
 ///
 /// # Options of an encrypted column
 ///
@@ -152,6 +179,7 @@ pub use model::Waxjack;
 pub use plaintext::Plaintext;
 pub use provider::WaxjackServiceProvider;
 pub use schema::{KeyType, add_source, blind_indexes, is_ciphertext, is_ciphertext_of};
+pub use upkeep::{before_create, before_update};
 pub use value::{Ciphered, Sealed};
 
 /// What the derive's code uses.
@@ -160,8 +188,8 @@ pub mod __private {
     pub use inventory;
 
     pub use crate::column::Field;
+    pub use crate::covered::{Covered, Part, alone, is_changed, part};
     pub use crate::index::{Index, IndexColumn, on_text};
     pub use crate::model::{NotEncrypted, Probe, Registration};
-    pub use crate::stored::{Stored, seal_again};
-    pub use crate::upkeep::{before_create, before_update};
+    pub use crate::stored::{Stored, seal_again, settle};
 }

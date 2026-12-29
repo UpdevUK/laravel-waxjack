@@ -17,11 +17,11 @@ pub(crate) struct Lookup<'a> {
     pub(crate) values: Vec<String>,
     /// The encrypted columns that the index covers, in the order of the `source` column. It is empty if the table has
     /// no such column.
-    pub(crate) columns: Vec<Covered>,
+    pub(crate) columns: Vec<EncryptedColumn>,
 }
 
 /// An encrypted column under a blind index.
-pub(crate) struct Covered {
+pub(crate) struct EncryptedColumn {
     pub(crate) column: Expr,
     /// Whether the search is for rows where the column is NULL.
     pub(crate) is_null: bool,
@@ -74,7 +74,7 @@ impl Lookup<'_> {
     }
 
     /// Whether the `source` of an index row names the ciphertext that the model's row holds now.
-    fn is_made_from(&self, position: usize, covered: &Covered, driver: Driver) -> Condition {
+    fn is_made_from(&self, position: usize, covered: &EncryptedColumn, driver: Driver) -> Condition {
         // Not bound: the framework binds integers as `bigint`, which PostgreSQL's `substr` doesn't take.
         let from = number(source::LABEL + 1 + position * source::START);
         let length = number(source::START);

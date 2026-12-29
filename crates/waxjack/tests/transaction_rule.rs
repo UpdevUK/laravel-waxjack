@@ -48,6 +48,18 @@ pub struct Letter {
     pub body: Option<Ciphered<String, LetterBody>>,
 }
 
+/// Its index covers a column that isn't encrypted.
+#[model(hooks)]
+#[derive(Waxjack)]
+#[blind_index(name_and_town, columns(name, town), fast)]
+pub struct Guest {
+    pub id: i64,
+    #[serde(skip)]
+    pub name: Ciphered<String, GuestName>,
+    pub town: String,
+    pub note: Option<String>,
+}
+
 /// It has an encrypted column, but no blind index.
 #[model(hooks)]
 #[derive(Waxjack)]
@@ -125,7 +137,7 @@ async fn nothing_is_saved_outside_a_transaction() -> laravel::Result<()> {
         create_tables(&connection).await?;
 
         let message = create_user().await.unwrap_err().to_string();
-        assert!(message.contains("`User.email` has a blind index"), "{message}");
+        assert!(message.contains("a blind index depends on `User.email`"), "{message}");
         assert!(message.contains("Nothing was saved"), "{message}");
         assert!(
             message.contains("db::transaction(async |_| create!(User { .. }).await).await?"),
@@ -151,7 +163,10 @@ async fn nothing_is_saved_outside_a_transaction() -> laravel::Result<()> {
         .await
         .unwrap_err()
         .to_string();
-        assert!(message.contains("`User.nickname` has a blind index"), "{message}");
+        assert!(
+            message.contains("a blind index depends on `User.nickname`"),
+            "{message}"
+        );
         user.refresh().await?;
 
         db::transaction(async |_| {
@@ -184,6 +199,60 @@ async fn only_indexed_values_need_a_transaction() -> laravel::Result<()> {
 
         // The row goes first, so what a dropped request leaves is an index row that finds nothing.
         user.delete().await
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_plain_column_of_a_compound_index_needs_a_transaction_too() -> laravel::Result<()> {
+    let app = configure(Environment::Local).create();
+    app.scope(async || {
+        let connection = db::default_connection()?;
+        create_tables(&connection).await?;
+        connection
+            .schema()
+            .create("guests", |table| {
+                table.id();
+                table.text("name");
+                table.string("town");
+                table.string("note").nullable();
+            })
+            .await?;
+        let create = async || {
+            create!(Guest {
+                name: "Rob",
+                town: "York"
+            })
+            .await
+        };
+        assert!(create().await.is_err());
+        let mut guest = db::transaction(async |_| create().await).await?;
+
+        let message = update!(guest { town: "Leeds" }).await.unwrap_err().to_string();
+        assert!(
+            message.starts_with("a blind index depends on `Guest.town`"),
+            "{message}"
+        );
+        assert!(message.contains("Nothing was saved"), "{message}");
+        assert_eq!(count(&connection, "blind_indexes").await?, 1);
+
+        update!(guest { note: "Hello" }).await?;
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_new_key_needs_a_transaction_too() -> laravel::Result<()> {
+    let app = configure(Environment::Local).create();
+    app.scope(async || {
+        create_tables(&db::default_connection()?).await?;
+        let mut user = db::transaction(async |_| create_user().await).await?;
+
+        let message = update!(user { id: 9 }).await.unwrap_err().to_string();
+        assert!(message.starts_with("a blind index depends on `User.id`"), "{message}");
+        db::transaction(async |_| update!(user { id: 9 }).await).await?;
+        Ok(())
     })
     .await
 }

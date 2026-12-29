@@ -1,4 +1,4 @@
-error: expected `table = ".."` or `blind_indexes = ".."`
+error: expected `table = ".."`, `blind_indexes = ".."` or `own_hooks`
  --> tests/mistakes/unknown_options.rs:6:11
   |
 6 | #[waxjack(tabel = "members")]

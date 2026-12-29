@@ -19,17 +19,20 @@ pub(crate) struct Model<'a> {
     pub(crate) columns: Vec<Column<'a>>,
     /// The fields that aren't encrypted, as far as the macro can see.
     pub(crate) others: Vec<&'a Field>,
+    pub(crate) compound_indexes: Vec<Index>,
 }
 
 #[derive(Default)]
 pub(crate) struct ModelOptions {
     pub(crate) table: Option<LitStr>,
     pub(crate) blind_indexes: Option<LitStr>,
+    pub(crate) own_hooks: bool,
 }
 
 /// An encrypted column: `Ciphered<T, Marker>` or `Sealed<T, Marker>`, alone or in an `Option`.
 pub(crate) struct Column<'a> {
     pub(crate) ident: &'a Ident,
+    pub(crate) ty: &'a Type,
     /// The type of the value.
     pub(crate) value: &'a Type,
     pub(crate) marker: Ident,
@@ -67,7 +70,14 @@ impl<'a> Model<'a> {
             }),
             columns: Vec::new(),
             others: Vec::new(),
+            compound_indexes: Vec::new(),
         };
+        for index in Index::of_model(&input.attrs) {
+            match index {
+                Ok(index) => model.compound_indexes.push(index),
+                Err(error) => errors.push(error),
+            }
+        }
         for field in &fields.named {
             match Column::parse(field) {
                 Ok(Some(column)) => model.columns.push(column),
@@ -85,6 +95,7 @@ impl<'a> Model<'a> {
             }
         }
         model.check_index_names(&mut errors);
+        model.check_compound_indexes(&mut errors);
 
         errors.finish(model)
     }
@@ -93,7 +104,8 @@ impl<'a> Model<'a> {
 impl Model<'_> {
     fn check_index_names(&self, errors: &mut Errors) {
         let mut names: Vec<String> = Vec::new();
-        for index in self.columns.iter().flat_map(|column| &column.indexes) {
+        let indexes = self.columns.iter().flat_map(|column| &column.indexes);
+        for index in indexes.chain(&self.compound_indexes) {
             let name = index.stored_name();
             // MySQL also takes `resume` and `résumé` for the same name.
             if name.len() > 255 || !name.bytes().all(|byte| byte == b' ' || byte.is_ascii_graphic()) {
@@ -107,22 +119,68 @@ impl Model<'_> {
             names.push(name);
         }
     }
+
+    fn check_compound_indexes(&self, errors: &mut Errors) {
+        for index in &self.compound_indexes {
+            let parts = index.parts();
+            for (position, part) in parts.iter().enumerate() {
+                let is_known = self.column(&part.column).is_some()
+                    || self
+                        .others
+                        .iter()
+                        .any(|field| field.ident.as_ref() == Some(&part.column));
+                if !is_known {
+                    errors.push(Error::new(part.column.span(), "the model has no such column"));
+                } else if parts[..position].iter().any(|other| other.column == part.column) {
+                    errors.push(Error::new(part.column.span(), "the index covers this column already"));
+                }
+            }
+            if parts.is_empty() {
+                let message = "name the columns that it covers, as in `columns(name(lowercase), town)`, or put the \
+                               attribute on a column";
+                errors.push(Error::new(index.name.span(), message));
+            } else if parts.iter().all(|part| self.column(&part.column).is_none()) {
+                let message = "none of its columns is encrypted, so an ordinary database index does the same";
+                errors.push(Error::new(index.name.span(), message));
+            }
+        }
+    }
+
+    /// The type of a field that the model has.
+    pub(crate) fn type_of(&self, field: &Ident) -> &Type {
+        self.column(field).map_or_else(
+            || {
+                let field = self.others.iter().find(|other| other.ident.as_ref() == Some(field));
+                &field.expect("the fields of indexes are checked").ty
+            },
+            |column| column.ty,
+        )
+    }
+
+    /// The encrypted column of a field.
+    pub(crate) fn column(&self, field: &Ident) -> Option<&Column<'_>> {
+        self.columns.iter().find(|column| column.ident == field)
+    }
 }
 
 impl ModelOptions {
     fn parse(attributes: &[Attribute]) -> Result<Self> {
         let mut options = Self::default();
-        for name in ["encrypted", "blind_index"] {
-            let message = "this belongs on a column; a model takes `#[waxjack(..)]`";
-            refuse(attributes, name, message)?;
-        }
+        refuse(
+            attributes,
+            "encrypted",
+            "this belongs on a column; a model takes `#[waxjack(..)]`",
+        )?;
         each_option(attributes, "waxjack", |meta| {
             if meta.path.is_ident("table") {
                 set_text(&mut options.table, &meta)
             } else if meta.path.is_ident("blind_indexes") {
                 set_text(&mut options.blind_indexes, &meta)
+            } else if meta.path.is_ident("own_hooks") {
+                options.own_hooks = true;
+                Ok(())
             } else {
-                Err(meta.error("expected `table = \"..\"` or `blind_indexes = \"..\"`"))
+                Err(meta.error("expected `table = \"..\"`, `blind_indexes = \"..\"` or `own_hooks`"))
             }
         })?;
 
@@ -170,10 +228,11 @@ impl<'a> Column<'a> {
 
         Ok(Some(Self {
             ident,
+            ty: &field.ty,
             value,
             marker: marker.clone(),
             options: ColumnOptions::parse(&field.attrs)?,
-            indexes: Index::parse_all(&field.attrs)?,
+            indexes: Index::of_column(&field.attrs)?,
         }))
     }
 }
@@ -225,6 +284,22 @@ fn names_encrypted_type(ty: TokenStream) -> bool {
         TokenTree::Group(group) => names_encrypted_type(group.stream()),
         _ => false,
     })
+}
+
+/// Whether the model says that it implements `Hooks` itself, even if the derive can't read the rest.
+pub(crate) fn has_own_hooks(attributes: &[Attribute]) -> bool {
+    attributes
+        .iter()
+        .filter(|attribute| attribute.path().is_ident("waxjack"))
+        .any(|attribute| {
+            let tokens = attribute.meta.to_token_stream().into_iter();
+            tokens
+                .flat_map(|token| match token {
+                    TokenTree::Group(group) => group.stream(),
+                    token => token.into(),
+                })
+                .any(|token| matches!(token, TokenTree::Ident(ident) if ident == "own_hooks"))
+        })
 }
 
 /// Calls a function for each option in the attributes with this name.

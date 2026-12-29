@@ -1,0 +1,16 @@
+error: expected `table = ".."`, `blind_indexes = ".."` or `own_hooks`
+  --> tests/mistakes/own_hooks.rs:18:22
+   |
+18 | #[waxjack(own_hooks, tables = "visitors")]
+   |                      ^^^^^^
+
+error[E0119]: conflicting implementations of trait `Hooks` for type `Guest`
+  --> tests/mistakes/own_hooks.rs:6:10
+   |
+ 6 | #[derive(Waxjack)]
+   |          ^^^^^^^ conflicting implementation for `Guest`
+...
+13 | impl Hooks for Guest {}
+   | -------------------- first implementation here
+   |
+   = note: this error originates in the derive macro `Waxjack` (in Nightly builds, run with -Z macro-backtrace for more info)

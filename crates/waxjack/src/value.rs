@@ -5,6 +5,7 @@ use std::{fmt, mem};
 
 use laravel::db::{Decode, Nullable, Row, Value};
 
+use crate::column::Opened;
 use crate::engine::Plaintext as _;
 use crate::{ColumnSpec, Plaintext};
 
@@ -28,6 +29,7 @@ pub struct Ciphered<T: Plaintext, S> {
     value: T,
     ciphertext: String,
     is_current: bool,
+    is_plaintext: bool,
     column: PhantomData<fn() -> S>,
 }
 
@@ -38,6 +40,7 @@ impl<T: Plaintext, S: ColumnSpec<Value = T>> Ciphered<T, S> {
             value,
             ciphertext: String::new(),
             is_current: true,
+            is_plaintext: false,
             column: PhantomData,
         };
         ciphered.ciphertext = S::FIELD.seal(&ciphered.value)?;
@@ -45,8 +48,25 @@ impl<T: Plaintext, S: ColumnSpec<Value = T>> Ciphered<T, S> {
         Ok(ciphered)
     }
 
+    pub(crate) fn open(ciphertext: String) -> laravel::Result<Self> {
+        let Opened { value, is_current } = S::FIELD.open(&ciphertext)?;
+
+        Ok(Self {
+            value,
+            ciphertext,
+            is_current,
+            is_plaintext: false,
+            column: PhantomData,
+        })
+    }
+
     pub(crate) fn as_ciphertext(&self) -> &str {
         &self.ciphertext
+    }
+
+    /// Whether the database still holds the plaintext. Then the ciphertext is one that isn't stored.
+    pub(crate) const fn is_plaintext(&self) -> bool {
+        self.is_plaintext
     }
 
     /// Whether the stored value isn't encrypted with the current key and backend: a previous key made it, or the column
@@ -64,17 +84,12 @@ impl<T: Plaintext, S: ColumnSpec<Value = T>> Decode for Ciphered<T, S> {
             ciphertext.wipe();
             let mut ciphered = Self::new(value)?;
             ciphered.is_current = false;
+            ciphered.is_plaintext = true;
 
             return Ok(ciphered);
         }
-        let opened = S::FIELD.open(&ciphertext)?;
 
-        Ok(Self {
-            value: opened.value,
-            ciphertext,
-            is_current: opened.is_current,
-            column: PhantomData,
-        })
+        Self::open(ciphertext)
     }
 }
 
@@ -98,6 +113,7 @@ impl<T: Plaintext, S> Clone for Ciphered<T, S> {
             value: self.value.clone(),
             ciphertext: self.ciphertext.clone(),
             is_current: self.is_current,
+            is_plaintext: self.is_plaintext,
             column: PhantomData,
         }
     }
@@ -148,6 +164,7 @@ impl<T: Plaintext, S> Drop for Ciphered<T, S> {
 /// ```
 pub struct Sealed<T, S> {
     ciphertext: String,
+    is_plaintext: bool,
     column: PhantomData<fn() -> (T, S)>,
 }
 
@@ -158,12 +175,26 @@ impl<T: Plaintext, S: ColumnSpec<Value = T>> Sealed<T, S> {
 
         Ok(Self {
             ciphertext: ciphertext?,
+            is_plaintext: false,
             column: PhantomData,
         })
     }
 
     pub(crate) fn as_ciphertext(&self) -> &str {
         &self.ciphertext
+    }
+
+    /// As in [`Ciphered`].
+    pub(crate) const fn is_plaintext(&self) -> bool {
+        self.is_plaintext
+    }
+
+    pub(crate) fn to_ciphered(&self) -> laravel::Result<Ciphered<T, S>> {
+        let mut ciphered = Ciphered::open(self.ciphertext.clone())?;
+        ciphered.is_current &= !self.is_plaintext;
+        ciphered.is_plaintext = self.is_plaintext;
+
+        Ok(ciphered)
     }
 
     /// Decrypts the value.
@@ -177,18 +208,31 @@ impl<T: Plaintext, S: ColumnSpec<Value = T>> Sealed<T, S> {
     }
 }
 
+impl<T: Plaintext, S> From<Ciphered<T, S>> for Sealed<T, S> {
+    fn from(mut ciphered: Ciphered<T, S>) -> Self {
+        Self {
+            ciphertext: mem::take(&mut ciphered.ciphertext),
+            is_plaintext: ciphered.is_plaintext,
+            column: PhantomData,
+        }
+    }
+}
+
 impl<T: Plaintext, S: ColumnSpec<Value = T>> Decode for Sealed<T, S> {
     fn decode(row: &Row, index: usize) -> laravel::Result<Self> {
         let mut ciphertext = S::FIELD.text(row, index)?;
         // As in `Ciphered`.
         if let Some(value) = S::FIELD.plaintext(&ciphertext)? {
             ciphertext.wipe();
+            let mut sealed = Self::new(value)?;
+            sealed.is_plaintext = true;
 
-            return Self::new(value);
+            return Ok(sealed);
         }
 
         Ok(Self {
             ciphertext,
+            is_plaintext: false,
             column: PhantomData,
         })
     }
@@ -198,6 +242,7 @@ impl<T, S> Clone for Sealed<T, S> {
     fn clone(&self) -> Self {
         Self {
             ciphertext: self.ciphertext.clone(),
+            is_plaintext: self.is_plaintext,
             column: PhantomData,
         }
     }

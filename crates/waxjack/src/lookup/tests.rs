@@ -1,6 +1,7 @@
 use laravel::db::{self, AssertSqlSafe, col, values};
 
-use super::{Covered, Lookup};
+use super::{EncryptedColumn, Lookup};
+use crate::covered::Origin;
 use crate::support::on_each_database;
 use crate::{KeyType, blind_indexes, source};
 
@@ -21,7 +22,12 @@ fn ciphertext(start: char, end: &str) -> String {
 }
 
 fn source(ciphertexts: &[Option<&str>]) -> String {
-    source::describe(LABEL, ciphertexts.iter().copied())
+    let origins: Vec<_> = ciphertexts
+        .iter()
+        .map(|text| Origin::Ciphertext(text.map(str::to_owned)))
+        .collect();
+
+    source::describe(LABEL, &origins).expect("no column holds plaintext")
 }
 
 async fn create_tables() -> laravel::Result<()> {
@@ -59,14 +65,14 @@ async fn add_index(id: i64, name: &str, value: &str, source: Option<String>) -> 
     Ok(())
 }
 
-fn covered(column: &str, is_null: bool) -> Covered {
-    Covered {
+fn covered(column: &str, is_null: bool) -> EncryptedColumn {
+    EncryptedColumn {
         column: col(format!("users.{column}")),
         is_null,
     }
 }
 
-fn lookup<'a>(index: &'a str, values: &[&str], columns: Vec<Covered>) -> Lookup<'a> {
+fn lookup<'a>(index: &'a str, values: &[&str], columns: Vec<EncryptedColumn>) -> Lookup<'a> {
     Lookup {
         key: col("users.id"),
         morph: MORPH,
@@ -77,7 +83,7 @@ fn lookup<'a>(index: &'a str, values: &[&str], columns: Vec<Covered>) -> Lookup<
     }
 }
 
-async fn found(index: &str, values: &[&str], columns: Vec<Covered>) -> laravel::Result<Vec<i64>> {
+async fn found(index: &str, values: &[&str], columns: Vec<EncryptedColumn>) -> laravel::Result<Vec<i64>> {
     let condition = lookup(index, values, columns).condition(db::default_connection()?.driver());
 
     db::table("users")

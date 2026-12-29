@@ -14,6 +14,6 @@ pub fn derive_waxjack(input: TokenStream) -> TokenStream {
 
     parse::Model::parse(&input)
         .map(|model| expand::model(&model))
-        .unwrap_or_else(|error| expand::mistake(&input.ident, &error))
+        .unwrap_or_else(|error| expand::mistake(&input, &error))
         .into()
 }

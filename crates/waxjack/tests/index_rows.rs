@@ -9,11 +9,12 @@ use std::pin::pin;
 use std::sync::{Arc, Mutex};
 use std::task::Poll;
 
-use laravel::db::{self, Connection, FromRow, col};
+use laravel::db::{self, Connection, col};
 use laravel::model::{HasMany, create, model, update};
 use laravel::str::Ulid;
 use laravel_waxjack::engine::{IndexHash, IndexSpec, Place, SlowCost, Transform};
 use laravel_waxjack::{Ciphered, KeyType, Sealed, Waxjack, blind_indexes, key_ring, secret};
+use support::{index_rows, index_rows_on};
 
 support::on_each_database! {
     a_create_writes_an_index_row_for_each_value
@@ -82,15 +83,6 @@ pub struct Patient {
     pub email: Ciphered<String, PatientEmail>,
 }
 
-#[derive(Debug, Clone, PartialEq, FromRow)]
-struct IndexRow {
-    indexable_type: String,
-    indexable_id: i64,
-    name: String,
-    value: String,
-    source: String,
-}
-
 async fn create_tables(connection: &Connection) -> laravel::Result<()> {
     connection
         .schema()
@@ -114,20 +106,6 @@ async fn create_tables(connection: &Connection) -> laravel::Result<()> {
         .schema()
         .create("blind_indexes", |table| blind_indexes(table, KeyType::Integer))
         .await
-}
-
-async fn index_rows_on(connection: &Connection) -> laravel::Result<Vec<IndexRow>> {
-    connection
-        .table("blind_indexes")
-        .order_by(col("indexable_type"))
-        .order_by(col("indexable_id"))
-        .order_by(col("name"))
-        .get()
-        .await
-}
-
-async fn index_rows() -> laravel::Result<Vec<IndexRow>> {
-    index_rows_on(&db::default_connection()?).await
 }
 
 /// The rows of one model as `name` and `value`.
@@ -221,7 +199,7 @@ async fn a_create_writes_an_index_row_for_each_value() -> laravel::Result<()> {
         &[],
     );
     let row = index_rows().await?.into_iter().find(|row| row.name == "email_index");
-    assert_eq!(row.unwrap().source, format!("{label}{}", &email[..40]));
+    assert_eq!(row.unwrap().source.unwrap(), format!("{label}{}", &email[..40]));
 
     // The keys of this model's index depend on the names that it gives, not on those in the database.
     let mut note = create!(Note {
@@ -244,6 +222,7 @@ async fn a_create_writes_an_index_row_for_each_value() -> laravel::Result<()> {
     assert!(
         row.unwrap()
             .source
+            .unwrap()
             .starts_with(&key_ring()?.index_label(place, spec, &[("body", &[])], &[]))
     );
     update!(note { text: "Goodbye" }).await?;
@@ -266,7 +245,7 @@ async fn a_create_writes_an_index_row_for_each_value() -> laravel::Result<()> {
     )];
     let label = key_ring()?.index_label(place, spec, &steps, &["without_the_first"]);
     let row = index_rows().await?.into_iter().find(|row| row.name == "ssn_index");
-    assert!(row.unwrap().source.starts_with(&label));
+    assert!(row.unwrap().source.unwrap().starts_with(&label));
     Ok(())
 }
 
@@ -301,7 +280,7 @@ async fn an_update_changes_the_index_rows_of_its_columns() -> laravel::Result<()
     let email = stored("users", user.id, "email").await?;
     let changed: Vec<_> = after.iter().filter(|row| !before.contains(row)).collect();
     assert_eq!(changed.len(), 1);
-    assert!(changed[0].source.ends_with(&email[..40]));
+    assert!(changed[0].source.as_ref().unwrap().ends_with(&email[..40]));
     assert_eq!(after.len(), before.len());
 
     assert_eq!(

@@ -1,7 +1,9 @@
+use laravel::db::Row;
+use laravel::model::Changes;
 use zeroize::Zeroizing;
 
-use crate::engine::{IndexHash, IndexSpec, Place, Transform};
-use crate::stored::Stored;
+use crate::covered::Covered;
+use crate::engine::{COMPOUND_INDEXES, IndexHash, IndexSpec, Pack, Piece, Place, Transform, compound_input};
 use crate::{key_ring, slow, source};
 
 /// A blind index of a model, as the derive declares it.
@@ -11,32 +13,46 @@ pub struct Index<M: 'static> {
     /// The names that its key depends on.
     pub place: Place<'static>,
     pub spec: IndexSpec<'static>,
-    /// The columns it covers. An index has at least one.
+    /// The columns it covers. An index has at least one, and only a compound index has more.
     pub columns: &'static [IndexColumn<M>],
     /// The paths of the application's functions that it uses.
     pub functions: &'static [&'static str],
+    /// Joins the columns of a compound index, if it isn't done as usual.
+    pub pack: Option<Pack>,
 }
 
 /// A column under a blind index.
 #[doc(hidden)]
 #[derive(Debug)]
-pub struct IndexColumn<M> {
+pub struct IndexColumn<M: 'static> {
     /// The column's name in the database.
     pub column: &'static str,
     /// The name that the index depends on. It stays the same when the column gets another one.
     pub name: &'static str,
     /// Reads the column of a model.
-    pub value: fn(&M) -> &dyn Stored,
+    pub of: fn(&M) -> laravel::Result<Covered>,
+    /// Reads the column of a row.
+    pub read: fn(&Row) -> laravel::Result<Covered>,
+    /// Whether an update changes the column.
+    pub is_changed: fn(&M, &Changes<M>) -> bool,
     /// What happens to a value before it's hashed.
     pub steps: &'static [Transform],
+}
+
+/// What an index row is made from.
+pub(crate) struct Input<M: 'static> {
+    pub(crate) index: &'static Index<M>,
+    /// `None` if there is nothing to find, because the column is NULL.
+    value: Option<Zeroizing<Vec<u8>>>,
+    /// `None` if the database holds plaintext, which doesn't tell one value from the next.
+    source: Option<String>,
 }
 
 /// What the index table holds for one index of a row.
 pub(crate) struct Entry {
     pub(crate) name: &'static str,
-    /// `None` if there is nothing to find, because the column is NULL.
     pub(crate) value: Option<String>,
-    pub(crate) source: String,
+    pub(crate) source: Option<String>,
 }
 
 impl<M: 'static> Index<M> {
@@ -44,45 +60,77 @@ impl<M: 'static> Index<M> {
         self.columns.iter().any(|covered| covered.column == column)
     }
 
-    pub(crate) async fn entry(&self, model: &M) -> laravel::Result<Entry> {
-        let value = match self.input(model)? {
-            Some(input) => Some(self.hash(input).await?),
+    pub(crate) fn is_compound(&self) -> bool {
+        self.place.column == COMPOUND_INDEXES
+    }
+
+    /// Takes the values of the columns from a model or a row.
+    pub(crate) fn input(
+        &'static self,
+        value_of: impl Fn(&IndexColumn<M>) -> laravel::Result<Covered>,
+    ) -> laravel::Result<Input<M>> {
+        let mut pieces = Vec::with_capacity(self.columns.len());
+        let mut origins = Vec::with_capacity(self.columns.len());
+        for column in self.columns {
+            let Covered { value, origin } = value_of(column)?;
+            pieces.push((column.name, after(column.steps, value)));
+            origins.push(origin);
+        }
+
+        let steps: Vec<_> = self.columns.iter().map(|column| (column.name, column.steps)).collect();
+        let label = key_ring()?.index_label(self.place, self.spec, &steps, self.functions);
+
+        Ok(Input {
+            index: self,
+            value: self.join(pieces),
+            source: source::describe(&label, &origins),
+        })
+    }
+
+    fn join(&self, mut pieces: Vec<(&str, Piece)>) -> Option<Zeroizing<Vec<u8>>> {
+        if self.is_compound() {
+            return Some(match self.pack {
+                Some(pack) => Zeroizing::new(pack(&pieces)),
+                None => compound_input(&pieces),
+            });
+        }
+
+        pieces.pop().and_then(|(_, piece)| piece.into_bytes())
+    }
+}
+
+/// A step turns every value into bytes. NULL stays NULL.
+fn after(steps: &[Transform], value: Piece) -> Piece {
+    if steps.is_empty() {
+        return value;
+    }
+
+    value
+        .into_bytes()
+        .map_or(Piece::Null, |value| Piece::Text(Transform::apply_all(steps, &value)))
+}
+
+impl<M: 'static> Input<M> {
+    pub(crate) async fn hash(self) -> laravel::Result<Entry> {
+        let Index { place, spec, .. } = *self.index;
+        let value = match self.value {
+            Some(value) => {
+                let ring = key_ring()?;
+                let hash = move || ring.index(place, spec, &value);
+
+                Some(match spec.hash {
+                    IndexHash::Fast => hash(),
+                    IndexHash::Slow(_) => slow::run(hash).await?,
+                }?)
+            }
             None => None,
         };
 
         Ok(Entry {
-            name: self.spec.name,
+            name: spec.name,
             value,
-            source: self.source(model)?,
+            source: self.source,
         })
-    }
-
-    fn input(&self, model: &M) -> laravel::Result<Option<Zeroizing<Vec<u8>>>> {
-        let [column] = self.columns else {
-            unreachable!("the derive declares no other index");
-        };
-        let value = (column.value)(model).plaintext()?;
-
-        Ok(value.map(|value| Transform::apply_all(column.steps, &value)))
-    }
-
-    async fn hash(&self, input: Zeroizing<Vec<u8>>) -> laravel::Result<String> {
-        let ring = key_ring()?;
-        let Self { place, spec, .. } = *self;
-        let hash = move || ring.index(place, spec, &input);
-
-        Ok(match spec.hash {
-            IndexHash::Fast => hash(),
-            IndexHash::Slow(_) => slow::run(hash).await?,
-        }?)
-    }
-
-    fn source(&self, model: &M) -> laravel::Result<String> {
-        let columns: Vec<_> = self.columns.iter().map(|column| (column.name, column.steps)).collect();
-        let label = key_ring()?.index_label(self.place, self.spec, &columns, self.functions);
-        let ciphertexts = self.columns.iter().map(|column| (column.value)(model).ciphertext());
-
-        Ok(source::describe(&label, ciphertexts))
     }
 }
 
@@ -100,3 +148,4 @@ pub trait Text {}
 
 impl Text for String {}
 impl Text for Vec<u8> {}
+impl<T: Text> Text for Option<T> {}

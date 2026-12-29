@@ -66,6 +66,10 @@ name = "shared_morph_name"
 required-features = ["database-sqlite"]
 
 [[test]]
+name = "sync"
+required-features = ["database-sqlite"]
+
+[[test]]
 name = "transaction_rule"
 required-features = ["database-sqlite"]
 

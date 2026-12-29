@@ -18,6 +18,7 @@ mod schema;
 mod slow;
 mod source;
 mod stored;
+mod sync;
 mod transaction;
 mod upkeep;
 mod value;
@@ -106,12 +107,12 @@ pub use laravel_waxjack_engine as engine;
 /// - `name = "email_index"`: the name in the index table. The hash depends on it, so set it when you rename the index.
 ///
 /// An index row says what the index looked like when it was made. If you change its steps or options, the rows from
-/// before don't match any more and have to be computed again. The same goes for what a
+/// before don't match any more and have to be computed again, for example with [`sync()`]. The same goes for what a
 /// function in `with` or `pack` does, but that can't be seen from the row unless the function gets another name.
 ///
 /// The index rows follow `create!`, `update!` and `delete` of a model. `insert`, `upsert`, an update or a delete with a
 /// query and everything that is saved `quietly` or `without_events`, as seeders often do, encrypt the columns but leave
-/// the index as it is.
+/// the index as it is. [`sync()`] brings it up to date.
 ///
 /// A create or an update of an indexed value must be inside a transaction:
 ///
@@ -179,6 +180,7 @@ pub use model::Waxjack;
 pub use plaintext::Plaintext;
 pub use provider::WaxjackServiceProvider;
 pub use schema::{KeyType, add_source, blind_indexes, is_ciphertext, is_ciphertext_of};
+pub use sync::{IntoSync, sync};
 pub use upkeep::{before_create, before_update};
 pub use value::{Ciphered, Sealed};
 

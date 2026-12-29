@@ -12,7 +12,7 @@ use laravel::config::database::ConnectionConfig;
 use laravel::db::{self, col};
 use laravel::model::{create, model, row, update};
 use laravel_waxjack::engine::OpenError;
-use laravel_waxjack::{Ciphered, Sealed, Waxjack};
+use laravel_waxjack::{Ciphered, KeyType, Sealed, Waxjack, blind_indexes, secret, sync};
 use tracing_subscriber::util::SubscriberInitExt;
 
 #[model(hooks)]
@@ -29,6 +29,20 @@ pub struct User {
     pub is_vip: Option<Ciphered<bool, UserIsVip>>,
     #[serde(skip)]
     pub note: Option<Sealed<String, UserNote>>,
+}
+
+#[model(hooks)]
+#[derive(Waxjack)]
+#[blind_index(all, columns(email, note, town), fast)]
+pub struct Member {
+    pub id: i64,
+    pub town: String,
+    #[serde(skip)]
+    #[blind_index(email_index, fast)]
+    pub email: Ciphered<String, MemberEmail>,
+    #[serde(skip)]
+    #[blind_index(note_index, fast)]
+    pub note: Option<Sealed<String, MemberNote>>,
 }
 
 support::on_each_database! {
@@ -202,6 +216,77 @@ async fn a_listed_column_is_still_written_encrypted() -> laravel::Result<()> {
             Ok(())
         },
     )
+    .await
+    .map(drop)
+}
+
+#[tokio::test]
+async fn setting_the_same_value_encrypts_it() -> laravel::Result<()> {
+    with_plaintext("users.email,users.note", async || {
+        db::table("users")
+            .update(db::values! { age: None::<String>, weight: None::<String>, is_vip: None::<String> })
+            .await?;
+        let mut user = User::query().first().await?.unwrap();
+        update!(user {
+            email: "a@example.com",
+            note: secret("plain")
+        })
+        .await?;
+
+        for column in ["email", "note"] {
+            let stored: String = db::table("users").value(column).await?.unwrap();
+            assert!(stored.starts_with("nacl:"), "{stored}");
+        }
+        Ok(())
+    })
+    .await
+    .map(drop)
+}
+
+/// The start of the plaintext would be the wrong thing to write down, and so would a ciphertext that isn't stored.
+#[tokio::test]
+async fn an_index_row_does_not_say_what_plaintext_it_was_made_from() -> laravel::Result<()> {
+    with_plaintext("members.email,members.note", async || {
+        let connection = db::default_connection()?;
+        connection
+            .schema()
+            .create("members", |table| {
+                table.id();
+                table.string("town");
+                table.text("email");
+                table.text("note").nullable();
+            })
+            .await?;
+        connection
+            .schema()
+            .create("blind_indexes", |table| blind_indexes(table, KeyType::Integer))
+            .await?;
+        let row = db::values! { town: "York", email: "a@example.com", note: "plain" };
+        db::table("members").insert(row).await?;
+        sync(Member::query()).await?;
+        let rows = support::index_rows().await?;
+        assert_eq!(rows.len(), 3);
+        assert!(rows.iter().all(|row| row.source.is_none()), "{rows:?}");
+
+        // A compound index is made again when another of its columns changes.
+        let mut member = Member::query().first().await?.unwrap();
+        update!(member { town: "Leeds" }).await?;
+        let changed = support::index_rows().await?;
+        assert_ne!(changed[0].value, rows[0].value);
+        assert_eq!(changed[0].source, None);
+        assert_eq!(changed[1..], rows[1..]);
+
+        update!(member { email: "a@example.com" }).await?;
+        let encrypted = support::index_rows().await?;
+        assert_eq!(encrypted[0].value, changed[0].value);
+        assert_eq!(encrypted[0].source, None);
+        assert_eq!(encrypted[1].value, rows[1].value);
+        assert!(encrypted[1].source.as_ref().unwrap()[16..].starts_with("nacl:"));
+
+        update!(member { note: secret("plain") }).await?;
+        assert!(support::index_rows().await?.iter().all(|row| row.source.is_some()));
+        Ok(())
+    })
     .await
     .map(drop)
 }

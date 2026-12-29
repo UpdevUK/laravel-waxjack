@@ -11,9 +11,9 @@ pub enum OpenError {
     #[error("the stored value isn't encrypted")]
     NotCiphertext,
     /// The value has the shape of ciphertext, under a prefix that no backend has.
-    #[error("the stored value looks like ciphertext, but `{found}` isn't the prefix of a known backend")]
+    #[error("the stored value looks like the ciphertext of a backend that isn't known")]
     UnknownPrefix {
-        /// The prefix, with its colon.
+        /// The prefix, with its colon. It isn't in the message, because the value could be plaintext after all.
         found: Box<str>,
     },
     /// The value was encrypted by a backend that isn't among the configured ones.
@@ -22,7 +22,7 @@ pub enum OpenError {
         /// The prefix, with its colon.
         found: Box<str>,
     },
-    /// The value has a known prefix, but the rest is too short or isn't base64url.
+    /// The value has a known prefix, but the rest is too short or isn't base64url, or there are blanks around it.
     #[error("the ciphertext is cut short or malformed")]
     Damaged,
     /// No configured key opens the value: another key made it, it belongs to another row or column, or it was altered.
@@ -81,6 +81,9 @@ pub enum BackendFault {
     /// The prefix isn't 2 to 16 lower-case letters or digits and a colon.
     #[error("the prefix must be 2 to 16 lower-case letters or digits, then a colon")]
     Prefix,
+    /// The backend can't encrypt.
+    #[error("the backend couldn't encrypt: {0}")]
+    Seal(#[source] SealError),
     /// A ciphertext has fewer than 40 characters, or others than base64url's.
     #[error("a ciphertext must be at least 40 base64url characters after the prefix")]
     Encoding,
@@ -96,10 +99,10 @@ pub enum BackendFault {
     /// A ciphertext opens in another row, or fails with the wrong error.
     #[error("another binding must give `OpenError::NotAuthentic`")]
     OtherBinding,
-    /// A ciphertext that was cut short opens.
-    #[error("a ciphertext that was cut short must not open")]
+    /// A ciphertext that was cut short opens, or fails with the wrong error.
+    #[error("a ciphertext that was cut short must give `OpenError::Damaged` or `OpenError::NotAuthentic`")]
     CutShort,
-    /// A ciphertext with a changed character opens.
-    #[error("a ciphertext with a changed character must not open")]
+    /// A ciphertext with a changed character opens, or fails with the wrong error.
+    #[error("a ciphertext with a changed character must give `OpenError::Damaged` or `OpenError::NotAuthentic`")]
     Altered,
 }

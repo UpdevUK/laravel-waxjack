@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use zeroize::Zeroizing;
 
-use crate::{Backend, FieldKey, JsonPath, OpenError, Place, RootKey, SealError};
+use crate::{Backend, BackendFault, FieldKey, JsonPath, OpenError, Place, RootKey, SealError};
 
 /// The prefixes of the backends in this crate.
 const BUILT_IN: [&str; 3] = ["nacl:", "brng:", "fips:"];
@@ -72,12 +72,21 @@ impl KeyRing {
         }
     }
 
-    /// Names the prefixes of custom backends that are no longer configured, so that their values are never taken for
-    /// plaintext.
-    #[must_use]
-    pub fn with_retired_prefixes(mut self, prefixes: impl IntoIterator<Item = String>) -> Self {
-        self.retired_prefixes.extend(prefixes);
-        self
+    /// Names the prefixes of custom backends that are no longer configured, such as `kms1:`, so that their values are
+    /// never taken for plaintext.
+    ///
+    /// # Errors
+    ///
+    /// [`BackendFault::Prefix`] if one of them isn't a prefix that a backend can have.
+    pub fn with_retired_prefixes(mut self, prefixes: impl IntoIterator<Item = String>) -> Result<Self, BackendFault> {
+        for prefix in prefixes {
+            if !is_prefix(&prefix) {
+                return Err(BackendFault::Prefix);
+            }
+            self.retired_prefixes.push(prefix);
+        }
+
+        Ok(self)
     }
 
     /// The suite that new values are written with.
@@ -165,11 +174,18 @@ impl KeyRing {
     }
 
     fn open_with(&self, aad: &[u8], text: &str, key: impl Fn(&RootKey) -> FieldKey) -> Result<Opened, OpenError> {
+        // A `char` column or an export can add blanks around a ciphertext. It's still no plaintext.
+        let trimmed = text.trim_matches(|character: char| character.is_ascii_whitespace() || character == '\u{feff}');
+        let is_trimmed = trimmed.len() < text.len();
+
         let mut has_known_prefix = false;
         for (position, suite) in self.suites().enumerate() {
-            let Some(body) = text.strip_prefix(suite.backend.prefix()) else {
+            let Some(body) = trimmed.strip_prefix(suite.backend.prefix()) else {
                 continue;
             };
+            if is_trimmed {
+                return Err(OpenError::Damaged);
+            }
             has_known_prefix = true;
             match suite.backend.open(&key(&suite.key), aad, body) {
                 Ok(bytes) => {
@@ -180,7 +196,8 @@ impl KeyRing {
                 }
                 // Another suite may have the right key.
                 Err(OpenError::NotAuthentic) => {}
-                Err(error) => return Err(error),
+                // Whatever a custom backend says, a value with its prefix is no plaintext.
+                Err(_) => return Err(OpenError::Damaged),
             }
         }
 
@@ -190,12 +207,12 @@ impl KeyRing {
         if let Some(prefix) = BUILT_IN
             .into_iter()
             .chain(self.retired())
-            .find(|prefix| text.starts_with(prefix))
+            .find(|prefix| trimmed.starts_with(prefix))
         {
             return Err(OpenError::BackendNotConfigured { found: prefix.into() });
         }
 
-        Err(match unknown_prefix(text) {
+        Err(match unknown_prefix(trimmed) {
             Some(prefix) => OpenError::UnknownPrefix { found: prefix.into() },
             None => OpenError::NotCiphertext,
         })
@@ -204,13 +221,13 @@ impl KeyRing {
 
 /// The prefix of a value that a backend we don't know could have written.
 ///
-/// A false alarm is harmless, because such a value is reported and left alone. A miss could encrypt it twice. So this
-/// also accepts the characters of ordinary base64, except for the `//` of a URL.
+/// A false alarm leaves a value unencrypted and reports it. A miss could encrypt it twice. So this also accepts the
+/// characters of ordinary base64, except in a web address.
 fn unknown_prefix(text: &str) -> Option<&str> {
     let (name, body) = text.split_once(':')?;
     let is_sealed = is_prefix_name(name)
+        && !matches!(name, "http" | "https")
         && body.len() >= MINIMUM_BODY
-        && !body.starts_with("//")
         && body
             .bytes()
             .all(|byte| is_base64url(byte) || matches!(byte, b'+' | b'/'));
@@ -218,10 +235,15 @@ fn unknown_prefix(text: &str) -> Option<&str> {
     is_sealed.then(|| &text[..=name.len()])
 }
 
-/// How many characters at least follow a prefix. No cipher needs less for its randomness and tag.
+/// How many characters at least follow a prefix. A shorter value couldn't be told from plaintext once its backend isn't
+/// configured any more.
 pub(crate) const MINIMUM_BODY: usize = 40;
 
-pub(crate) fn is_prefix_name(name: &str) -> bool {
+pub(crate) fn is_prefix(prefix: &str) -> bool {
+    prefix.strip_suffix(':').is_some_and(is_prefix_name)
+}
+
+fn is_prefix_name(name: &str) -> bool {
     (2..=16).contains(&name.len())
         && name
             .bytes()

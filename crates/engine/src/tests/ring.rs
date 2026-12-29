@@ -1,8 +1,11 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use super::{EMAIL, backends, ring};
-use crate::{Binding, Boring, FipsAlgorithms, JsonKey, JsonPath, KeyRing, Nacl, OpenError, Place, RootKey, Suite};
+use super::backends::{Faulty, Mistake};
+use super::{EMAIL, assert_every_byte_varies, backends, ring};
+use crate::{
+    BackendFault, Binding, Boring, FipsAlgorithms, JsonKey, JsonPath, KeyRing, Nacl, OpenError, Place, RootKey, Suite,
+};
 
 #[test]
 fn equal_values_never_give_equal_ciphertexts() {
@@ -13,6 +16,87 @@ fn equal_values_never_give_equal_ciphertexts() {
             .collect();
 
         assert_eq!(starts.len(), 2000);
+    }
+}
+
+#[test]
+fn every_byte_of_the_randomness_varies() {
+    for (backend, length) in backends().into_iter().zip([24, 24, 32 + 16]) {
+        let ring = ring(backend);
+        let sealed: Vec<_> = (0..64)
+            .map(|_| crate::backend::decode(&ring.seal(EMAIL, b"", b"same").unwrap()[5..]).unwrap())
+            .collect();
+
+        assert_every_byte_varies(&sealed, length);
+    }
+}
+
+#[test]
+fn padding_is_optional() {
+    for backend in backends() {
+        let ring = ring(backend);
+        for plaintext in ["", "a", "ab"] {
+            let sealed = ring.seal(EMAIL, b"", plaintext.as_bytes()).unwrap();
+            let opened = ring.open(EMAIL, b"", sealed.trim_end_matches('=')).unwrap();
+
+            assert_eq!(*opened.bytes, plaintext.as_bytes());
+        }
+    }
+}
+
+#[test]
+fn debug_output_shows_no_plaintext() {
+    let ring = ring(Arc::new(Nacl));
+    let opened = ring
+        .open(EMAIL, b"", &ring.seal(EMAIL, b"", b"secret").unwrap())
+        .unwrap();
+
+    assert_eq!(format!("{opened:?}"), "Opened { current: true, .. }");
+}
+
+#[test]
+fn blanks_around_a_ciphertext_dont_make_it_plaintext() {
+    let boring = ring(Arc::new(Boring));
+    let sealed = boring.seal(EMAIL, b"", b"x").unwrap();
+    let nacl = ring(Arc::new(Nacl))
+        .with_retired_prefixes(["kms1:".to_owned()])
+        .unwrap();
+
+    for (before, after) in [(" ", ""), ("", "  "), ("", "\r\n"), ("\u{feff}", "")] {
+        let open = |ring: &KeyRing, text: &str| ring.open(EMAIL, b"", &format!("{before}{text}{after}")).unwrap_err();
+
+        assert_eq!(open(&boring, &sealed), OpenError::Damaged);
+        assert_eq!(
+            open(&nacl, &sealed),
+            OpenError::BackendNotConfigured { found: "brng:".into() }
+        );
+        assert_eq!(
+            open(&nacl, "kms1:?"),
+            OpenError::BackendNotConfigured { found: "kms1:".into() }
+        );
+        assert_eq!(
+            open(&nacl, &format!("kms2:{}", "A".repeat(40))),
+            OpenError::UnknownPrefix { found: "kms2:".into() }
+        );
+        assert_eq!(open(&nacl, "rob@example.com"), OpenError::NotCiphertext);
+    }
+}
+
+#[test]
+fn a_custom_backend_cant_make_its_ciphertext_look_like_plaintext() {
+    let ring = ring(Arc::new(Faulty(Mistake::CallsDamagedTextPlaintext)));
+    let sealed = ring.seal(EMAIL, b"", b"x").unwrap();
+
+    assert_eq!(ring.open(EMAIL, b"", &sealed[..20]).unwrap_err(), OpenError::Damaged);
+    assert_eq!(ring.prefixes(), ["nacl:", "brng:", "fips:", "faulty:"]);
+}
+
+#[test]
+fn a_retired_prefix_has_to_be_one() {
+    for prefix in ["", "kms1", ":", "KMS1:", "k:"] {
+        let ring = ring(Arc::new(Nacl)).with_retired_prefixes([prefix.to_owned()]);
+
+        assert_eq!(ring.unwrap_err(), BackendFault::Prefix, "{prefix:?}");
     }
 }
 
@@ -153,7 +237,9 @@ fn previous_suites_still_open_and_new_values_use_the_current_one() {
 #[test]
 fn a_known_prefix_without_its_backend_is_reported() {
     let sealed = ring(Arc::new(Boring)).seal(EMAIL, b"", b"x").unwrap();
-    let fips = ring(Arc::new(FipsAlgorithms)).with_retired_prefixes(["kms1:".to_owned()]);
+    let fips = ring(Arc::new(FipsAlgorithms))
+        .with_retired_prefixes(["kms1:".to_owned()])
+        .unwrap();
     let open = |text: &str| fips.open(EMAIL, b"", text).unwrap_err();
 
     assert_eq!(open(&sealed), OpenError::BackendNotConfigured { found: "brng:".into() });
@@ -175,6 +261,7 @@ fn only_a_value_that_nothing_marks_as_ciphertext_counts_as_plaintext() {
         "A".repeat(40),
         format!("{}+/==", "a9".repeat(30)),
         format!("{}-_", "a9".repeat(30)),
+        format!("//{}", "a9".repeat(30)),
     ] {
         assert_eq!(
             open(&format!("kms2:{body}")),
@@ -191,14 +278,21 @@ fn only_a_value_that_nothing_marks_as_ciphertext_counts_as_plaintext() {
         "note: a sentence with spaces that is a good deal longer than forty characters".to_owned(),
         format!("mailto:{}@example.com", "a".repeat(60)),
         format!("https://localhost/{}", "a".repeat(60)),
+        format!("http://localhost/{}", "a".repeat(60)),
         // One character short, and a name that no prefix has.
         format!("kms2:{}", "A".repeat(39)),
         format!("KMS2:{}", "A".repeat(60)),
+        format!("aseventeenletters:{}", "A".repeat(60)),
         format!("k:{}", "A".repeat(60)),
     ];
     for text in plain {
         assert_eq!(open(&text), OpenError::NotCiphertext, "{text}");
     }
+
+    // The message can end up in a log, and what looks like a prefix could be private.
+    let error = open(&format!("4111111111111111:{}", "A".repeat(60)));
+    assert!(matches!(error, OpenError::UnknownPrefix { .. }));
+    assert!(!error.to_string().contains("4111"), "{error}");
 }
 
 #[test]

@@ -24,6 +24,9 @@ pub trait Backend: Send + Sync + 'static {
     /// Each call must draw new randomness and write it first. The first 40 characters of a stored value have to
     /// identify it, because an index row remembers them to notice that it is out of date.
     ///
+    /// A cipher with a 12-byte nonce and a 16-byte tag reaches 40 characters for an empty value only if it writes the
+    /// padding.
+    ///
     /// # Errors
     ///
     /// If there is no randomness or the cipher refuses the value.

@@ -3,3 +3,9 @@ error: another index of this model has this name already, and MySQL compares the
    |
 12 |     #[blind_index(phone_index, name = "Contact_Index")]
    |                   ^^^^^^^^^^^
+
+error: another index of this model has this name already, and MySQL compares them without case
+  --> tests/mistakes/same_index_name.rs:16:19
+   |
+16 |     #[blind_index(r#type)]
+   |                   ^^^^^^

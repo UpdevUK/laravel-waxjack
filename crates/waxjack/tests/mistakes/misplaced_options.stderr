@@ -21,3 +21,9 @@ error: this belongs on the model; a column takes `#[encrypted(..)]`
    |
 14 |     #[waxjack(column = "mail")]
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: this belongs on a column; a model takes `#[waxjack(..)]`
+  --> tests/mistakes/misplaced_options.rs:20:1
+   |
+20 | #[blind_index(email_index)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^

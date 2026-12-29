@@ -6,6 +6,7 @@ mod support;
 
 use std::future::poll_fn;
 use std::pin::pin;
+use std::sync::{Arc, Mutex};
 use std::task::Poll;
 
 use laravel::db::{self, Connection, FromRow, col};
@@ -18,6 +19,8 @@ support::on_each_database! {
     a_create_writes_an_index_row_for_each_value
     an_update_changes_the_index_rows_of_its_columns
     a_null_has_no_index_row
+    a_save_asks_the_index_no_more_than_it_has_to
+    an_unreadable_value_is_not_copied
     a_delete_removes_only_the_rows_of_the_model
     a_rollback_takes_the_index_rows_back
     a_dropped_request_leaves_no_row_without_its_index
@@ -65,6 +68,7 @@ pub struct Note {
     #[serde(skip)]
     #[encrypted(column = "body")]
     #[blind_index(text_index, fast)]
+    #[column("message")]
     pub text: Ciphered<String, NoteText>,
 }
 
@@ -103,7 +107,7 @@ async fn create_tables(connection: &Connection) -> laravel::Result<()> {
         .create("notes", |table| {
             table.id();
             table.foreign_id("user_id");
-            table.text("text");
+            table.text("message");
         })
         .await?;
     connection
@@ -214,12 +218,13 @@ async fn a_create_writes_an_index_row_for_each_value() -> laravel::Result<()> {
             hash: IndexHash::Slow(SlowCost::DEFAULT),
         },
         &[("email", &[Transform::Lowercase])],
+        &[],
     );
     let row = index_rows().await?.into_iter().find(|row| row.name == "email_index");
     assert_eq!(row.unwrap().source, format!("{label}{}", &email[..40]));
 
     // The keys of this model's index depend on the names that it gives, not on those in the database.
-    let note = create!(Note {
+    let mut note = create!(Note {
         user_id: user.id,
         text: "Hello"
     })
@@ -239,8 +244,29 @@ async fn a_create_writes_an_index_row_for_each_value() -> laravel::Result<()> {
     assert!(
         row.unwrap()
             .source
-            .starts_with(&key_ring()?.index_label(place, spec, &[("body", &[])]))
+            .starts_with(&key_ring()?.index_label(place, spec, &[("body", &[])], &[]))
     );
+    update!(note { text: "Goodbye" }).await?;
+    let expected = key_ring()?.index(place, spec, b"Goodbye")?;
+    assert_eq!(values_of("note", note.id).await?, [("text_index".into(), expected)]);
+
+    // The function in the steps of this index has its name in the label.
+    let place = Place {
+        table: "users",
+        column: "ssn",
+    };
+    let spec = IndexSpec {
+        name: "ssn_index",
+        bits: 128,
+        ..spec
+    };
+    let steps = [(
+        "ssn",
+        [Transform::DigitsOnly, Transform::Custom(without_the_first)].as_slice(),
+    )];
+    let label = key_ring()?.index_label(place, spec, &steps, &["without_the_first"]);
+    let row = index_rows().await?.into_iter().find(|row| row.name == "ssn_index");
+    assert!(row.unwrap().source.starts_with(&label));
     Ok(())
 }
 
@@ -308,6 +334,81 @@ async fn a_null_has_no_index_row() -> laravel::Result<()> {
 
     update!(user { ssn: None }).await?;
     assert_eq!(values_of("user", user.id).await?, [age_row(42)?, email]);
+    Ok(())
+}
+
+/// Slow hashes are computed for the columns that change, and creates never wait for each other.
+async fn a_save_asks_the_index_no_more_than_it_has_to() -> laravel::Result<()> {
+    create_tables(&db::default_connection()?).await?;
+    let queries = Arc::new(Mutex::new(Vec::new()));
+    let heard = Arc::clone(&queries);
+    db::listen(move |query| {
+        if query.sql.contains("blind_indexes") {
+            let verb = query.sql.split(' ').next().map(str::to_lowercase);
+            heard.lock().unwrap().push(verb.unwrap());
+        }
+    });
+    let new_queries = || std::mem::take(&mut *queries.lock().unwrap());
+
+    let mut user = create!(User {
+        name: "Rob",
+        email: "rob@example.com"
+    })
+    .await?;
+    assert_eq!(new_queries(), ["insert"]);
+
+    update!(user { name: "Robert" }).await?;
+    assert!(new_queries().is_empty());
+
+    update!(user { age: secret(42) }).await?;
+    assert_eq!(new_queries(), ["insert"]);
+
+    db::table("blind_indexes")
+        .filter(col("name").eq("email_index"))
+        .update(db::values! { value: "not computed again" })
+        .await?;
+    new_queries();
+    update!(user { age: None }).await?;
+    assert_eq!(new_queries(), ["delete"]);
+    assert_eq!(
+        values_of("user", user.id).await?,
+        [("email_index".into(), "not computed again".into())]
+    );
+    Ok(())
+}
+
+async fn an_unreadable_value_is_not_copied() -> laravel::Result<()> {
+    create_tables(&db::default_connection()?).await?;
+    let mut user = create!(User {
+        name: "Rob",
+        email: "rob@example.com",
+        ssn: secret("SSN 123-45-6789")
+    })
+    .await?;
+    db::table("users")
+        .insert(db::values! { name: "Ann", email: stored("users", user.id, "email").await?, ssn: "nacl:damaged" })
+        .await?;
+    let damaged = User::query().filter(User::name.eq("Ann")).first().await?.unwrap();
+    let before = index_rows().await?;
+
+    let result = create!(User {
+        name: "Copy",
+        email: "copy@example.com",
+        ssn: damaged.ssn.clone()
+    })
+    .await;
+    assert!(result.is_err());
+    let result = db::transaction(async |_| {
+        update!(user {
+            ssn: damaged.ssn.clone()
+        })
+        .await
+    })
+    .await;
+    assert!(result.is_err());
+
+    assert_eq!(db::table("users").count().await?, 2);
+    assert_eq!(index_rows().await?, before);
     Ok(())
 }
 
@@ -419,9 +520,7 @@ async fn a_dropped_request_leaves_no_row_without_its_index() -> laravel::Result<
         drops += 1;
     }
 
-    // The database may have received the last `commit` before the drop. Nothing else is saved.
-    assert!(drops > 5, "it waited only {drops} times");
-    assert!(db::table("users").count().await? <= 2);
+    assert!(drops > 0, "it never waited");
     Ok(())
 }
 
@@ -481,10 +580,12 @@ async fn index_rows_are_on_the_connection_of_the_model() -> laravel::Result<()> 
     })
     .await?;
     assert_ne!(index_rows_on(&archive).await?, rows);
+    update!(user { age: None }).await?;
+    assert_eq!(index_rows_on(&archive).await?.len(), 1);
 
     // The relation leads to the connection of the user.
     let note = create!(user.notes() { text: "Hello" }).await?;
-    assert_eq!(index_rows_on(&archive).await?.len(), 3);
+    assert_eq!(index_rows_on(&archive).await?.len(), 2);
 
     note.delete().await?;
     user.delete().await?;

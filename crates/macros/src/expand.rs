@@ -52,6 +52,7 @@ pub(crate) fn model(model: &Model<'_>) -> TokenStream {
         }
 
         #[automatically_derived]
+        #[allow(clippy::unused_async_trait_impl)]
         impl ::laravel::model::Hooks for #ident {
             async fn creating(draft: &mut ::laravel::model::Draft<Self>) -> ::laravel::Result<()> {
                 ::laravel_waxjack::__private::before_create(draft)
@@ -133,6 +134,7 @@ fn index(model: &Model<'_>, column: &Column<'_>, index: &Index) -> TokenStream {
         Step::Text(variant) => quote!(::laravel_waxjack::engine::Transform::#variant),
         Step::With(function) => quote!(::laravel_waxjack::engine::Transform::Custom(#function)),
     });
+    let functions = index.functions();
     let place = quote!(<#marker as ::laravel_waxjack::ColumnSpec>::FIELD.place);
 
     quote! {
@@ -149,6 +151,7 @@ fn index(model: &Model<'_>, column: &Column<'_>, index: &Index) -> TokenStream {
                 value: |model| &model.#field,
                 steps: &[#(#steps),*],
             }],
+            functions: &[#(#functions),*],
         }
     }
 }

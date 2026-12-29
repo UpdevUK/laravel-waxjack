@@ -13,6 +13,8 @@ pub struct Index<M: 'static> {
     pub spec: IndexSpec<'static>,
     /// The columns it covers. An index has at least one.
     pub columns: &'static [IndexColumn<M>],
+    /// The paths of the application's functions that it uses.
+    pub functions: &'static [&'static str],
 }
 
 /// A column under a blind index.
@@ -77,7 +79,7 @@ impl<M: 'static> Index<M> {
 
     fn source(&self, model: &M) -> laravel::Result<String> {
         let columns: Vec<_> = self.columns.iter().map(|column| (column.name, column.steps)).collect();
-        let label = key_ring()?.index_label(self.place, self.spec, &columns);
+        let label = key_ring()?.index_label(self.place, self.spec, &columns, self.functions);
         let ciphertexts = self.columns.iter().map(|column| (column.value)(model).ciphertext());
 
         Ok(source::describe(&label, ciphertexts))

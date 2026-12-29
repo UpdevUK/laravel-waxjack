@@ -230,9 +230,15 @@ impl KeyRing {
     /// Says how the current suite makes an index, in 16 hex digits: [`RootKey::id`], then 8 for the backend and the
     /// definition of the index. An index with another label has to be made again.
     ///
-    /// `columns` has the name and the transformations of each column. Another function in a [`Transform::Custom`]
-    /// doesn't change the label.
-    pub fn index_label(&self, place: Place<'_>, spec: IndexSpec<'_>, columns: &[(&str, &[Transform])]) -> String {
+    /// `columns` has the name and the transformations of each column, and `functions` the names of the functions in
+    /// [`Transform::Custom`], in the same order. When such a function changes and keeps its name, the label stays.
+    pub fn index_label(
+        &self,
+        place: Place<'_>,
+        spec: IndexSpec<'_>,
+        columns: &[(&str, &[Transform])],
+        functions: &[&str],
+    ) -> String {
         let hash = match spec.hash {
             IndexHash::Fast => "fast".to_owned(),
             IndexHash::Slow(cost) => {
@@ -254,6 +260,7 @@ impl KeyRing {
             hash.as_bytes(),
         ];
         parts.extend(columns.iter().map(String::as_bytes));
+        parts.extend(functions.iter().map(|name| name.as_bytes()));
         let definition = Sha384::digest(pack(&parts));
 
         format!(

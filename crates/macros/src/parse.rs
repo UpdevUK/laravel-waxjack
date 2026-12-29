@@ -95,6 +95,11 @@ impl Model<'_> {
         let mut names: Vec<String> = Vec::new();
         for index in self.columns.iter().flat_map(|column| &column.indexes) {
             let name = index.stored_name();
+            // MySQL also takes `resume` and `résumé` for the same name.
+            if name.len() > 255 || !name.bytes().all(|byte| byte == b' ' || byte.is_ascii_graphic()) {
+                let message = "the name of an index has at most 255 characters, and all of them are ASCII";
+                errors.push(Error::new(index.name.span(), message));
+            }
             if names.iter().any(|other| other.eq_ignore_ascii_case(&name)) {
                 let message = "another index of this model has this name already, and MySQL compares them without case";
                 errors.push(Error::new(index.name.span(), message));

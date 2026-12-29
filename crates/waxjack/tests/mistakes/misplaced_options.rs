@@ -15,4 +15,13 @@ pub struct User {
     pub email: Ciphered<String, UserEmail>,
 }
 
+#[model(hooks)]
+#[derive(Waxjack)]
+#[blind_index(email_index)]
+pub struct Guest {
+    pub id: i64,
+    #[serde(skip)]
+    pub email: Ciphered<String, GuestEmail>,
+}
+
 fn main() {}

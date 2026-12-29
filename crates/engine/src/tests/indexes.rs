@@ -165,54 +165,74 @@ fn a_label_tells_how_an_index_was_made() {
     let key = || RootKey::from_file(vec![7; 32]).unwrap();
     let ring = |backend: Arc<dyn Backend>, key| KeyRing::new(Suite::new(backend, key), []);
     let own = ring(Arc::new(Nacl), key());
-    let slow = |opslimit| IndexSpec {
+    let slow = |opslimit, memlimit, iterations| IndexSpec {
         hash: IndexHash::Slow(SlowCost {
             opslimit,
-            ..SlowCost::DEFAULT
+            memlimit,
+            iterations,
         }),
         ..FAST
     };
+    let SlowCost {
+        opslimit,
+        memlimit,
+        iterations,
+    } = SlowCost::DEFAULT;
     let steps: &[Transform] = &[Transform::Lowercase, Transform::DigitsOnly];
-    let label = own.index_label(EMAIL, FAST, &[("email", steps)]);
+    let custom: &[Transform] = &[Transform::Custom(<[u8]>::to_vec)];
+    let label_of = |ring: &KeyRing, place, spec, columns: &[_]| ring.index_label(place, spec, columns, &[]);
+    let label = label_of(&own, EMAIL, FAST, &[("email", steps)]);
+    let slowest = label_of(&own, EMAIL, slow(5, 2 * memlimit, 60_000), &[("email", steps)]);
 
-    // It is stored, so a new version must not change it.
+    // They are stored, so a new version must not change them.
     assert_eq!(label, "0950a828b152b873");
+    assert_eq!(slowest, "0950a8289a099b3f");
     assert_eq!(label[..8], key().id());
 
+    let admins = Place {
+        table: "admins",
+        ..EMAIL
+    };
+    let name = Place {
+        column: "name",
+        ..EMAIL
+    };
     let mut labels = vec![
         label,
-        own.index_label(EMAIL, FAST, &[("email", &[])]),
-        own.index_label(EMAIL, FAST, &[("email", &steps[..1])]),
-        own.index_label(EMAIL, FAST, &[("mail", steps)]),
-        own.index_label(EMAIL, FAST, &[("email", steps), ("name", &[])]),
-        own.index_label(EMAIL, IndexSpec { bits: 128, ..FAST }, &[("email", steps)]),
-        own.index_label(EMAIL, IndexSpec { name: "index", ..FAST }, &[("email", steps)]),
-        own.index_label(EMAIL, slow(4), &[("email", steps)]),
-        own.index_label(EMAIL, slow(5), &[("email", steps)]),
-        own.index_label(
-            Place {
-                table: "admins",
-                ..EMAIL
-            },
+        slowest,
+        label_of(&own, EMAIL, slow(opslimit, memlimit, iterations), &[("email", steps)]),
+        label_of(&own, EMAIL, slow(5, memlimit, iterations), &[("email", steps)]),
+        label_of(
+            &own,
+            EMAIL,
+            slow(opslimit, 2 * memlimit, iterations),
+            &[("email", steps)],
+        ),
+        label_of(&own, EMAIL, slow(opslimit, memlimit, 60_000), &[("email", steps)]),
+        label_of(&own, EMAIL, FAST, &[("email", &[])]),
+        label_of(&own, EMAIL, FAST, &[("email", &steps[..1])]),
+        label_of(&own, EMAIL, FAST, &[("mail", steps)]),
+        label_of(&own, EMAIL, FAST, &[("email", steps), ("name", &[])]),
+        label_of(&own, EMAIL, IndexSpec { bits: 128, ..FAST }, &[("email", steps)]),
+        label_of(&own, EMAIL, IndexSpec { name: "index", ..FAST }, &[("email", steps)]),
+        label_of(&own, admins, FAST, &[("email", steps)]),
+        label_of(&own, name, FAST, &[("email", steps)]),
+        label_of(&ring(Arc::new(Boring), key()), EMAIL, FAST, &[("email", steps)]),
+        label_of(
+            &ring(Arc::new(Nacl), RootKey::generate().unwrap()),
+            EMAIL,
             FAST,
             &[("email", steps)],
         ),
-        own.index_label(
-            Place {
-                column: "name",
-                ..EMAIL
-            },
-            FAST,
-            &[("email", steps)],
-        ),
-        ring(Arc::new(Boring), key()).index_label(EMAIL, FAST, &[("email", steps)]),
-        ring(Arc::new(Nacl), RootKey::generate().unwrap()).index_label(EMAIL, FAST, &[("email", steps)]),
+        own.index_label(EMAIL, FAST, &[("email", custom)], &["normalize"]),
+        own.index_label(EMAIL, FAST, &[("email", custom)], &["normalize_again"]),
     ];
     // A cost below the default isn't used.
-    assert_eq!(own.index_label(EMAIL, slow(1), &[("email", steps)]), labels[7]);
+    assert_eq!(label_of(&own, EMAIL, slow(1, 1, 1), &[("email", steps)]), labels[2]);
 
     assert!(labels.iter().all(|label| label.len() == 16));
+    let count = labels.len();
     labels.sort_unstable();
     labels.dedup();
-    assert_eq!(labels.len(), 13);
+    assert_eq!(labels.len(), count);
 }

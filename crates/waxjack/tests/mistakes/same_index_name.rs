@@ -11,6 +11,10 @@ pub struct User {
     #[serde(skip)]
     #[blind_index(phone_index, name = "Contact_Index")]
     pub phone: Ciphered<String, UserPhone>,
+    #[serde(skip)]
+    #[blind_index(type)]
+    #[blind_index(r#type)]
+    pub kind: Ciphered<String, UserKind>,
 }
 
 fn main() {}

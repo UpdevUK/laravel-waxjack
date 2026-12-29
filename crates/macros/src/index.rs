@@ -1,6 +1,7 @@
 //! What a model says about its blind indexes.
 
 use proc_macro2::Span;
+use syn::ext::IdentExt;
 use syn::meta::ParseNestedMeta;
 use syn::spanned::Spanned;
 use syn::{Attribute, Error, Ident, LitInt, LitStr, Path, Result};
@@ -70,15 +71,18 @@ impl Index {
     }
 
     fn named(meta: &ParseNestedMeta<'_>) -> Result<Self> {
+        let name = meta.path.get_ident().ok_or_else(|| nameless(meta.path.span()))?;
         let is_option = ["with", "bits", "fast", "cost", "name"]
             .into_iter()
             .chain(TEXT_STEPS.map(|(word, _)| word))
-            .any(|word| meta.path.is_ident(word));
-        let name = meta
-            .path
-            .get_ident()
-            .filter(|_| !is_option)
-            .ok_or_else(|| nameless(meta.path.span()))?;
+            .any(|word| name == word);
+        if is_option {
+            let message = format!(
+                "name the index first; `{name}` is an option, so write `#[blind_index({name}_index, name = \"{name}\")]` \
+                 if the index table has to hold this name"
+            );
+            return Err(Error::new(name.span(), message));
+        }
 
         Ok(Self {
             name: name.clone(),
@@ -123,7 +127,15 @@ impl Index {
     pub(crate) fn stored_name(&self) -> String {
         self.stored_name
             .as_ref()
-            .map_or_else(|| self.name.to_string(), LitStr::value)
+            .map_or_else(|| self.name.unraw().to_string(), LitStr::value)
+    }
+
+    /// The paths of the functions in its steps.
+    pub(crate) fn functions(&self) -> impl Iterator<Item = String> {
+        self.steps.iter().filter_map(|step| match step {
+            Step::Text(_) => None,
+            Step::With(function) => Some(path_text(function)),
+        })
     }
 }
 
@@ -149,6 +161,17 @@ impl Cost {
 
         Ok(cost)
     }
+}
+
+/// A path as text. The labels of index rows depend on it, and the compiler can print the same path in another way later.
+fn path_text(path: &Path) -> String {
+    let names: Vec<_> = path
+        .segments
+        .iter()
+        .map(|segment| segment.ident.unraw().to_string())
+        .collect();
+
+    names.join("::")
 }
 
 fn nameless(span: Span) -> Error {

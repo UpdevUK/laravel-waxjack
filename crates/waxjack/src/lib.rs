@@ -79,18 +79,40 @@ pub use laravel_waxjack_engine as engine;
 /// | `last_four_digits` | the last four digits, with zeros in front if there are fewer |
 /// | `with = path::to::function` | what a `fn(&[u8]) -> Vec<u8>` returns |
 ///
+/// The function gets the bytes of a text as they are. An integer or a float comes as 8 bytes, the lowest first, and a
+/// boolean as one byte, 1 for `false` and 2 for `true`:
+///
+/// ```
+/// fn decade(age: &[u8]) -> Vec<u8> {
+///     let age = i64::from_le_bytes(age.try_into().expect("an integer has 8 bytes"));
+///
+///     (age / 10).to_le_bytes().to_vec()
+/// }
+/// # assert_eq!(decade(&42_i64.to_le_bytes()), 4_i64.to_le_bytes());
+/// ```
+///
 /// More options:
 ///
-/// - `bits = 32`: the size of the hash, 256 if you leave it out. Rows with equal values always have equal hashes. With
-///   few bits other values share them too, which tells less to someone who reads the database, and a search has to
-///   check what it finds.
-/// - `fast`: a quick hash. The slow one takes a noticeable moment, so that nobody with the key can try out all values of
-///   a phone number or a name. Use the quick one for values that can't be guessed, such as long random tokens.
-/// - `cost(opslimit = 4, memlimit = 33_554_432)`, or `cost(iterations = 50_000)` for the `fips` backend: a slower hash
-///   than the default, which is also the minimum.
+/// - `bits = 32`: the size of the hash from 1 to 512, 256 if you leave it out. Take a multiple of 8, because the bits
+///   after the last whole byte can always be zero. Rows with equal values always have equal hashes. With few bits other
+///   values share them too, which tells less to someone who reads the database, and a search has to check what it
+///   finds.
+/// - `fast`: a quick hash, for values that can't be guessed, such as long random tokens. The slow one makes it take long
+///   to try out many values with a stolen key. It doesn't protect a column with few possible values, such as the last
+///   four digits of a number.
+/// - `cost(opslimit = 6, memlimit = 67_108_864)`: a slower hash than the default of 4 passes over 32 MiB. For the `fips`
+///   backend it's `cost(iterations = 100_000)`, and the default is 50,000 rounds. A lower number has no effect.
 /// - `name = "email_index"`: the name in the index table. The hash depends on it, so set it when you rename the index.
 ///
-/// The index rows are written with the model, so an indexed value must be saved inside a transaction:
+/// An index row says what the index looked like when it was made. If you change its steps or options, the rows from
+/// before don't match any more and have to be computed again. The same goes for what a function in `with` does, but
+/// that can't be seen from the row unless the function gets another name.
+///
+/// The index rows follow `create!`, `update!` and `delete` of a model. `insert`, `upsert`, an update or a delete with a
+/// query and everything that is saved `quietly` or `without_events`, as seeders often do, encrypt the columns but leave
+/// the index as it is.
+///
+/// A create or an update of an indexed value must be inside a transaction:
 ///
 /// ```no_run
 /// # use laravel::model::{create, model};
@@ -106,7 +128,7 @@ pub use laravel_waxjack_engine as engine;
 /// # }
 /// ```
 ///
-/// Outside one the write fails, and nothing is saved. Otherwise a browser that disconnects could leave a row that no
+/// Outside one it fails, and nothing is saved. Otherwise a browser that disconnects could leave a row that no
 /// search finds. See [`WaxjackConfig::require_transaction`].
 ///
 /// # Options of the model

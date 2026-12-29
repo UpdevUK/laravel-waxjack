@@ -1,0 +1,15 @@
+error[E0308]: mismatched types
+  --> tests/mistakes/rules.rs:16:37
+   |
+16 |     #[validate(EncryptedUnique::new(User::email))]
+   |                -------------------- ^^^^^^^^^^^ expected `BlindIndex<_, _, _>`, found `Column<User, Ciphered<String, _>>`
+   |                |
+   |                arguments to this function are incorrect
+   |
+   = note: expected struct `BlindIndex<_, _, _>`
+              found struct `laravel::model::Column<User, Ciphered<std::string::String, UserEmail>>`
+note: associated function defined here
+  --> src/rules.rs
+   |
+   |     pub const fn new(index: BlindIndex<M, V, K>) -> Self {
+   |                  ^^^

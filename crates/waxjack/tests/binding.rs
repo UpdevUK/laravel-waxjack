@@ -13,13 +13,15 @@ use laravel::db::{self, Driver, FromRow, col, values};
 use laravel::model::{Changes, Draft, Hooks, Updated, create, model, row, update};
 use laravel::str::{Ulid, Uuid};
 use laravel::time::civil::Date;
+use laravel::validation::{Rule, Rules, ValidationError};
 use laravel::{Application, Enum, event};
 use laravel_waxjack::engine::{Binding, Boring, KeyRing, OpenError, Place, RootKey, Suite};
 use laravel_waxjack::{
-    Ciphered, IndexedEnum, KeyType, Sealed, Waxjack, before_create, before_update, blind_indexes, key_ring, secret,
-    sync,
+    Ciphered, EncryptedExists, EncryptedUnique, IndexedEnum, KeyType, Sealed, Waxjack, before_create, before_update,
+    blind_indexes, key_ring, secret, sync,
 };
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 
 support::on_each_database! {
     values_from_php_open_in_their_row_only
@@ -987,6 +989,14 @@ async fn searches_and_indexes_work_as_usual() -> laravel::Result<()> {
     sync(&patient).await?;
     assert_eq!(found("a clinic_note").await?, 1);
 
+    // The validation rules read what the value is bound to as well.
+    let input = json!({ "note": "a clinic_note" });
+    let input = input.as_object().unwrap();
+    let exists = Rules::new().field("note", [Rule::custom(EncryptedExists::new(Patient::clinic_index))]);
+    let unique = Rules::new().field("note", [Rule::custom(EncryptedUnique::new(Patient::clinic_index))]);
+    assert!(exists.validate(input).await.is_ok());
+    assert!(matches!(unique.validate(input).await, Err(ValidationError::Invalid(_))));
+
     // Somebody has moved the row without this package, so the value can't be read. The other rows can.
     create!(Patient {
         id: 43,
@@ -1002,6 +1012,9 @@ async fn searches_and_indexes_work_as_usual() -> laravel::Result<()> {
             .await?;
         assert_eq!(found("a clinic_note").await?, 1, "{clinic:?}");
     }
+    db::table("patients").filter(col("id").eq(43)).delete().await?;
+    assert!(matches!(exists.validate(input).await, Err(ValidationError::Invalid(_))));
+    assert!(matches!(unique.validate(input).await, Err(ValidationError::Failed(_))));
     Ok(())
 }
 

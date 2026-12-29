@@ -29,7 +29,7 @@ pub enum OpenError {
     #[error("no configured key opens the ciphertext in this row and column")]
     NotAuthentic,
     /// The value was decrypted, but isn't of the expected type.
-    #[error("the decrypted value isn't {expected}")]
+    #[error("the value isn't a valid {expected}")]
     WrongType {
         /// The expected type, from [`Plaintext::NAME`](crate::Plaintext::NAME).
         expected: &'static str,

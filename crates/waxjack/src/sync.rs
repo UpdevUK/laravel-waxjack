@@ -4,13 +4,14 @@ use laravel::db::{Builder, Connection, FromRow, Row};
 use laravel::model::Model;
 
 use crate::Waxjack;
-use crate::upkeep::{self, connection, connection_of};
+use crate::upkeep::{self, Leftovers, connection, connection_of};
 
 /// Makes the index rows of models match their rows in the database.
 ///
 /// The index follows `create!`, `update!` and `delete`. Some writes don't tell the package about the rows that they
-/// change: `insert`, `upsert`, an update or a delete with a query, and everything `quietly`. The columns are encrypted
-/// then too, but a search doesn't find the rows until this function has run for them:
+/// change: `insert`, `upsert`, `update_values`, an update or a delete with a query, and everything that is saved `quietly`
+/// or while events are faked. The columns are encrypted then too, but a search doesn't find the rows until this function
+/// has run for them:
 ///
 /// ```
 /// # use laravel::model::{create, model, row, update};
@@ -31,8 +32,33 @@ use crate::upkeep::{self, connection, connection_of};
 /// # }
 /// ```
 ///
-/// It reads each row again, so the models can be out of date. If a row doesn't exist any more, its index rows are
-/// deleted. Each row is locked while its index is written. Outside a transaction that is one row at a time.
+/// It reads each row again, so the models can be out of date. Each row is locked while its index is written. Outside a
+/// transaction that is one row at a time.
+///
+/// If the row of a model doesn't exist any more, its index rows are deleted. A query can't find such a row. So before you
+/// delete rows with a query, or change a key `quietly`, read the models, and sync that list afterwards:
+///
+/// ```
+/// # use laravel::model::model;
+/// # use laravel_waxjack::{Ciphered, Waxjack, sync};
+/// # #[model(hooks)]
+/// # #[derive(Waxjack)]
+/// # pub struct User {
+/// #     pub id: i64,
+/// #     pub town: String,
+/// #     #[serde(skip)] #[blind_index(email_index)] pub email: Ciphered<String, UserEmail>,
+/// # }
+/// # async fn close() -> laravel::Result<()> {
+/// let closed = User::query().filter(User::town.eq("York"));
+/// let users = closed.clone().get().await?;
+/// closed.delete().await?;
+/// sync(&users).await?;
+/// # Ok(())
+/// # }
+/// ```
+///
+/// On PostgreSQL, index rows can also stay behind if another transaction with the isolation level `repeatable read`
+/// deletes the row at the same time. No search returns a row that is gone, but its hashes are still in the table.
 ///
 /// # Errors
 ///
@@ -42,7 +68,7 @@ pub async fn sync<M: Waxjack>(rows: impl IntoSync<M>) -> laravel::Result<()> {
         return Ok(());
     }
     for (connection, key) in rows.into_rows().await? {
-        upkeep::refresh::<M>(&connection, &key, M::INDEXES.iter().collect()).await?;
+        upkeep::refresh::<M>(&connection, &key, M::INDEXES.iter().collect(), Leftovers::Possible).await?;
     }
 
     Ok(())
@@ -83,7 +109,9 @@ impl<M: Waxjack> IntoSync<M> for &Vec<M> {
 
 impl<M: Waxjack> IntoSync<M> for Builder<M> {
     async fn into_rows(self) -> laravel::Result<Vec<(Connection, M::Key)>> {
-        let rows: Vec<Found<M::Key>> = self.select_column(M::META.key).get().await?;
+        // A read replica may not have the rows yet, and they would be skipped without an error.
+        let keys = self.use_write_connection().select_column(M::META.key);
+        let rows: Vec<Found<M::Key>> = keys.get().await?;
 
         rows.into_iter()
             .map(|Found { key, connection: name }| Ok((connection(name.as_deref())?, key)))

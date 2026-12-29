@@ -31,10 +31,15 @@ use crate::transaction::{self, NoTransaction};
 /// impl Hooks for User {
 ///     async fn creating(draft: &mut Draft<Self>) -> laravel::Result<()> {
 ///         // Your own work comes first.
+///         if let Some(email) = draft.get(Self::email) {
+///             let email = Ciphered::new(email.trim().to_owned())?;
+///             draft.set(Self::email, email);
+///         }
 ///         before_create(draft)
 ///     }
 ///
 ///     async fn updating(&mut self, changes: &Changes<Self>) -> laravel::Result<()> {
+///         self.email = Ciphered::new(self.email.trim().to_owned())?;
 ///         before_update(self, changes)
 ///     }
 /// }
@@ -130,11 +135,13 @@ async fn updated<M: Waxjack>(event: Event<Updated<M>>) -> laravel::Result<()> {
     let is_changed = |index: &&Index<M>| event.changes.columns().any(|column| index.covers(column));
     let mut indexes: Vec<_> = M::INDEXES.iter().filter(is_changed).collect();
     let mut column = indexes.first().map(|index| index.columns[0].column);
+    let mut leftovers = Leftovers::Certain;
     if let Some(changed) = changed_key(model, &event.changes) {
         let old = event.changes.old(M::META.key);
         index_rows::<M>(&connection, old).delete().await?;
         indexes = M::INDEXES.iter().collect();
         column = Some(changed);
+        leftovers = Leftovers::Possible;
     }
     let Some(column) = column else {
         return Ok(());
@@ -142,7 +149,7 @@ async fn updated<M: Waxjack>(event: Event<Updated<M>>) -> laravel::Result<()> {
 
     // The model isn't enough. It can hold an old value of a column that this update didn't change, and its row can be
     // gone.
-    refresh::<M>(&connection, M::META.key.get(model), indexes).await?;
+    refresh::<M>(&connection, M::META.key.get(model), indexes, leftovers).await?;
 
     if transaction::is_required() && !connection.in_transaction() {
         return Err(NoTransaction::after_update::<M>(column, &connection).into());
@@ -159,18 +166,28 @@ async fn deleted<M: Waxjack>(event: Event<Deleted<M>>) -> laravel::Result<()> {
     Ok(())
 }
 
+/// Whether an index whose column is NULL now had a row before.
+#[derive(Clone, Copy)]
+pub(crate) enum Leftovers {
+    /// The column was just set to NULL.
+    Certain,
+    /// The column may always have been NULL.
+    Possible,
+}
+
 /// Reads a row again and writes its index rows. The row is locked until they are written, so that another update can't
 /// come in between.
 pub(crate) async fn refresh<M: Waxjack>(
     connection: &Connection,
     key: &M::Key,
     indexes: Vec<&'static Index<M>>,
+    leftovers: Leftovers,
 ) -> laravel::Result<()> {
     if connection.in_transaction() {
-        refresh_locked::<M>(connection, key, indexes).await
+        refresh_locked::<M>(connection, key, indexes, leftovers).await
     } else {
         connection
-            .transaction(async |_| refresh_locked::<M>(connection, key, indexes).await)
+            .transaction(async |_| refresh_locked::<M>(connection, key, indexes, leftovers).await)
             .await
     }
 }
@@ -179,6 +196,7 @@ async fn refresh_locked<M: Waxjack>(
     connection: &Connection,
     key: &M::Key,
     indexes: Vec<&'static Index<M>>,
+    leftovers: Leftovers,
 ) -> laravel::Result<()> {
     let mut columns: Vec<_> = indexes
         .iter()
@@ -204,14 +222,18 @@ async fn refresh_locked<M: Waxjack>(
 
     let Entries { rows, unused } = entries::<M>(key, inputs).await?;
     write::<M>(connection, rows).await?;
-    // On MySQL, deleting a row that doesn't exist locks the place where it would be. Because it comes last, two
-    // transactions that do this can't wait for each other.
-    if !unused.is_empty() {
-        index_rows::<M>(connection, key)
-            .filter(col("name").is_in(unused))
-            .delete()
-            .await?;
+    if unused.is_empty() {
+        return Ok(());
     }
+    let unused = index_rows::<M>(connection, key).filter(col("name").is_in(unused));
+    // On MySQL, a delete that finds nothing locks the place where the row would be. Two transactions that have both
+    // locked it wait for each other as soon as they insert there. So a row that needn't exist is looked for first. In a
+    // transaction that began before the row was written, MySQL can hide it. Then it stays until the next sync, but no
+    // search returns it.
+    if matches!(leftovers, Leftovers::Possible) && !unused.clone().exists().await? {
+        return Ok(());
+    }
+    unused.delete().await?;
 
     Ok(())
 }

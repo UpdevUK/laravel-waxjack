@@ -4,13 +4,19 @@
 
 mod support;
 
+use std::fs;
+use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use laravel::config::database::{ConnectionConfig, Endpoint};
 use laravel::db::{self, Connection, Driver, col, values};
 use laravel::event;
 use laravel::model::{create, model, row, update, without_events};
 use laravel_waxjack::engine::OpenError;
 use laravel_waxjack::{Ciphered, KeyType, Sealed, Waxjack, blind_indexes, secret, sync};
 use support::{index_rows, index_rows_on};
-use tokio::sync::Notify;
+use tokio::sync::{Barrier, Notify};
 
 support::on_each_database! {
     a_query_syncs_the_rows_that_it_finds
@@ -21,6 +27,8 @@ support::on_each_database! {
     an_unreadable_row_stops_the_sync
     a_sync_can_join_a_transaction
     a_sync_reads_the_current_row_and_locks_it
+    a_sync_outside_a_transaction_opens_one
+    transactions_that_sync_empty_columns_do_not_block_each_other
 }
 
 #[model(hooks)]
@@ -35,6 +43,16 @@ pub struct User {
     #[serde(skip)]
     #[blind_index(phone_index(digits_only, fast))]
     pub phone: Option<Sealed<String, UserPhone>>,
+}
+
+/// A member without a phone has no index row at all.
+#[model(hooks)]
+#[derive(Waxjack)]
+pub struct Member {
+    pub id: i64,
+    #[serde(skip)]
+    #[blind_index(phone_index(digits_only, fast))]
+    pub phone: Option<Sealed<String, MemberPhone>>,
 }
 
 /// It has an encrypted column, but no blind index and no index table.
@@ -265,6 +283,10 @@ async fn a_sync_uses_the_connection_of_the_rows() -> laravel::Result<()> {
     assert_eq!(index_rows_on(&archive).await?, expected);
 
     clear().await?;
+    sync(std::slice::from_ref(&user)).await?;
+    assert_eq!(index_rows_on(&archive).await?, expected);
+
+    clear().await?;
     db::using_connection("archive", async { sync(User::query()).await }).await?;
     assert_eq!(index_rows_on(&archive).await?, expected);
 
@@ -310,7 +332,13 @@ async fn an_unreadable_row_stops_the_sync() -> laravel::Result<()> {
 
     // Without an index there is nothing to read, and nothing to do.
     db::table("visits").insert(values! { address: "192.0.2.1" }).await?;
+    let queries = Arc::new(AtomicUsize::new(0));
+    let heard = Arc::clone(&queries);
+    db::listen(move |_| {
+        heard.fetch_add(1, Ordering::Relaxed);
+    });
     sync(Visit::query()).await?;
+    assert_eq!(queries.load(Ordering::Relaxed), 0);
     Ok(())
 }
 
@@ -388,4 +416,113 @@ async fn a_sync_reads_the_current_row_and_locks_it() -> laravel::Result<()> {
     let rows = index().await?;
     assert_eq!(rows, index_of(id, &[("York", "robert@example.com", None)]).await?);
     Ok(())
+}
+
+/// Otherwise the lock on the row would end before its index rows are written.
+async fn a_sync_outside_a_transaction_opens_one() -> laravel::Result<()> {
+    let connection = db::default_connection()?;
+    create_tables(&connection).await?;
+    let user = create!(User {
+        town: "York",
+        email: "rob@example.com"
+    })
+    .await?;
+
+    let queries = Arc::new(Mutex::new(Vec::new()));
+    let heard = Arc::clone(&queries);
+    db::listen(move |query| {
+        if query.sql.contains("users") || query.sql.contains("blind_indexes") {
+            heard.lock().unwrap().push(connection.in_transaction());
+        }
+    });
+    sync(&user).await?;
+
+    // It reads the row, writes the index rows and looks for one of the phone.
+    assert_eq!(*queries.lock().unwrap(), [true; 3]);
+    Ok(())
+}
+
+/// On MySQL, a delete that finds nothing locks the place where the row would be.
+async fn transactions_that_sync_empty_columns_do_not_block_each_other() -> laravel::Result<()> {
+    let connection = db::default_connection()?;
+    connection
+        .schema()
+        .create("members", |table| {
+            table.id();
+            table.text("phone").nullable();
+        })
+        .await?;
+    connection
+        .schema()
+        .create("blind_indexes", |table| blind_indexes(table, KeyType::Integer))
+        .await?;
+    if connection.driver() == Driver::Sqlite {
+        // It has one writer at a time, and the test has one connection.
+        return Ok(());
+    }
+
+    let have_synced = Barrier::new(2);
+    let import = async |first: i64| {
+        db::transaction(async |_| {
+            Member::insert(row!([
+                Member { id: first, phone: None },
+                Member {
+                    id: first + 1,
+                    phone: secret("01904 1")
+                },
+            ]))
+            .await?;
+            sync(Member::query().filter(Member::id.eq(first))).await?;
+            have_synced.wait().await;
+            sync(Member::query().filter(Member::id.eq(first + 1))).await
+        })
+        .await
+    };
+    let (one, two) = tokio::join!(import(1), import(11));
+    one?;
+    two?;
+
+    let ids: Vec<_> = index_rows().await?.into_iter().map(|row| row.indexable_id).collect();
+    assert_eq!(ids, [2, 12]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_sync_does_not_ask_a_replica_for_the_rows() -> laravel::Result<()> {
+    let url = |name: &str| {
+        let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+        // From the last run.
+        let _ = fs::remove_file(&file);
+        format!("sqlite://{}?mode=rwc", file.display())
+    };
+    let (writer, replica) = (url("sync-writer.sqlite"), url("sync-replica.sqlite"));
+    let mut connection = ConnectionConfig::new(writer);
+    connection.read = Some(Endpoint::new(replica.clone()));
+    connection.sticky = false;
+    let app = support::configure(connection)
+        .with_config(move |config, _| {
+            config
+                .database
+                .add_connection("replica", ConnectionConfig::new(replica));
+        })
+        .create();
+
+    app.scope(async || {
+        create_tables(&db::default_connection()?).await?;
+        // It never gets the row.
+        create_tables(&db::connection("replica")?).await?;
+        User::insert(row!([User {
+            town: "York",
+            email: "rob@example.com"
+        }]))
+        .await?;
+        assert_eq!(User::query().count().await?, 0);
+
+        sync(User::query()).await?;
+
+        let rows = db::table("blind_indexes").use_write_connection();
+        assert_eq!(rows.count().await?, 2);
+        Ok(())
+    })
+    .await
 }

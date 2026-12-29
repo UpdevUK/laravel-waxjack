@@ -1,6 +1,7 @@
 //! What a model says about its blind indexes.
 
-use proc_macro2::Span;
+use proc_macro2::{Delimiter, Span, TokenStream, TokenTree};
+use quote::ToTokens;
 use syn::ext::IdentExt;
 use syn::meta::ParseNestedMeta;
 use syn::spanned::Spanned;
@@ -275,15 +276,33 @@ impl Cost {
     }
 }
 
-/// A path as text. The labels of index rows depend on it, and the compiler can print the same path in another way later.
+/// A path as text, with the generic arguments that it names. The labels of index rows depend on it, and the compiler can
+/// print the same path with other blanks later.
 fn path_text(path: &Path) -> String {
-    let names: Vec<_> = path
-        .segments
-        .iter()
-        .map(|segment| segment.ident.unraw().to_string())
-        .collect();
+    fn push(text: &mut String, tokens: TokenStream) {
+        for token in tokens {
+            match token {
+                TokenTree::Ident(name) => *text += &name.unraw().to_string(),
+                TokenTree::Punct(sign) => text.push(sign.as_char()),
+                TokenTree::Literal(literal) => *text += &literal.to_string(),
+                TokenTree::Group(group) => {
+                    let (open, close) = match group.delimiter() {
+                        Delimiter::Parenthesis => ("(", ")"),
+                        Delimiter::Brace => ("{", "}"),
+                        Delimiter::Bracket => ("[", "]"),
+                        Delimiter::None => ("", ""),
+                    };
+                    *text += open;
+                    push(text, group.stream());
+                    *text += close;
+                }
+            }
+        }
+    }
 
-    names.join("::")
+    let mut text = String::new();
+    push(&mut text, path.to_token_stream());
+    text
 }
 
 fn nameless(span: Span) -> Error {

@@ -111,9 +111,10 @@ pub use laravel_waxjack_engine as engine;
 /// before don't match any more and have to be computed again, for example with [`sync()`]. The same goes for what a
 /// function in `with` or `pack` does, but that can't be seen from the row unless the function gets another name.
 ///
-/// The index rows follow `create!`, `update!` and `delete` of a model. `insert`, `upsert`, an update or a delete with a
-/// query and everything that is saved `quietly` or `without_events`, as seeders often do, encrypt the columns but leave
-/// the index as it is. [`sync()`] brings it up to date.
+/// The index rows follow `create!`, `update!` and `delete` of a model. Other writes encrypt the columns but leave the
+/// index as it is: `insert`, `upsert`, `update_values`, an update or a delete with a query, and everything that is saved
+/// `quietly`, `without_events` or while events are faked, as seeders and tests often do. [`sync()`] brings the index up to
+/// date, and says what to do about rows that are gone.
 ///
 /// A create or an update of an indexed value must be inside a transaction:
 ///
@@ -154,9 +155,21 @@ pub use laravel_waxjack_engine as engine;
 /// }
 /// ```
 ///
-/// Every row has such an index, because NULL is one of the values. It can cover text, bytes, integers, booleans, UUIDs
-/// and ULIDs, but no floats. The columns are joined as in PHP. For another way there is `pack = path::to::function`, a
-/// [`Pack`](engine::Pack) function that takes them all.
+/// Every row has such an index, because NULL is one of the values. It can cover text, bytes, integers, booleans, dates,
+/// UUIDs, ULIDs and [enums](IndexedEnum). An update of any of its columns needs a transaction, also of one that isn't
+/// encrypted. If you change the name or the type of a column that isn't encrypted, run [`sync()`] for all rows, because
+/// the index depends on both.
+///
+/// The columns are joined as in PHP. For another way there is `pack = path::to::function`, a [`Pack`](engine::Pack)
+/// function that takes them all. An index row that PHP wrote is found if PHP's model had the same values of the same
+/// types. That isn't always so for columns that aren't encrypted, and then the row needs a [`sync()`] first:
+///
+/// - A boolean that PHP has read from MySQL or SQLite is 0 or 1 there. Here it's `false` or `true`.
+/// - A date that has a cast in PHP gets a time when it's set, as in `1980-05-01 00:00:00`. Here it never has one.
+/// - A column that PHP's `create` wasn't given is missing from the index. Here it has its default or NULL.
+///
+/// Floats, decimals and times can't be covered. PHP takes them as whatever text the server makes of them. PHP fails when
+/// a step gets a NULL, and here NULL skips the steps.
 ///
 /// # Options of the model
 ///
@@ -175,6 +188,7 @@ pub use laravel_waxjack_macros::Waxjack;
 
 pub use column::ColumnSpec;
 pub use config::{BackendName, KeyFileFormat, ProviderName, UnknownName, WaxjackConfig};
+pub use covered::IndexedEnum;
 pub use fill::{IntoPlain, Secret, secret};
 pub use keys::{KeyProvider, key_ring};
 pub use model::Waxjack;

@@ -57,3 +57,9 @@ error: expected `lowercase`, `alpha`, `alphanumeric`, `digits_only`, `first_char
    |
 34 | #[blind_index(unknown_step(columns(name(lower), town)))]
    |                                         ^^^^^
+
+error: this option is given twice
+  --> tests/mistakes/compound_index_options.rs:35:62
+   |
+35 | #[blind_index(two_functions(columns(name, town), pack = one, pack = other))]
+   |                                                              ^^^^

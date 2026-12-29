@@ -32,6 +32,7 @@ pub struct Guest {
 #[model(hooks)]
 #[derive(Waxjack)]
 #[blind_index(unknown_step(columns(name(lower), town)))]
+#[blind_index(two_functions(columns(name, town), pack = one, pack = other))]
 pub struct Visitor {
     pub id: i64,
     #[serde(skip)]

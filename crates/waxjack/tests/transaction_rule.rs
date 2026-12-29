@@ -330,10 +330,14 @@ async fn the_transaction_must_be_on_the_connection_of_the_row() -> laravel::Resu
         .await
         .unwrap_err()
         .to_string();
+        assert!(message.contains("Nothing was saved"), "{message}");
         assert!(
             message.contains("db::connection(\"archive\")?.transaction("),
             "{message}"
         );
+        assert!(!message.contains("can go to another connection"), "{message}");
+        let saved = User::query().connection("archive").first().await?.unwrap();
+        assert_eq!(saved.email.as_str(), "rob@example.com");
 
         // A create through a relation goes to the connection of the user.
         archive
@@ -351,6 +355,7 @@ async fn the_transaction_must_be_on_the_connection_of_the_row() -> laravel::Resu
             message.contains("db::connection(\"archive\")?.transaction("),
             "{message}"
         );
+        assert!(!message.contains("can go to another connection"), "{message}");
         assert_eq!(count(&archive, "notes").await?, 1);
         assert_eq!(count(&archive, "blind_indexes").await?, 2);
 

@@ -244,6 +244,14 @@ async fn an_unreadable_value_can_be_replaced_but_not_copied() -> laravel::Result
     );
     assert_eq!(User::find(other.id).await?.unwrap().token.open()?, "a token");
 
+    update!(user {
+        token: other.token.clone()
+    })
+    .await?;
+    assert_eq!(User::find(user.id).await?.unwrap().token.open()?, "a token");
+    let tokens: Vec<String> = db::table("users").pluck("token").await?;
+    assert_ne!(tokens[0], tokens[1]);
+
     update!(user { token: "a new token" }).await?;
     assert_eq!(User::find(user.id).await?.unwrap().token.open()?, "a new token");
     Ok(())

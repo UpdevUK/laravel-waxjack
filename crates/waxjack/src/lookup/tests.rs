@@ -1,4 +1,4 @@
-use laravel::db::{self, col, values};
+use laravel::db::{self, AssertSqlSafe, col, values};
 
 use super::{Covered, Lookup};
 use crate::support::on_each_database;
@@ -8,6 +8,8 @@ on_each_database! {
     a_lookup_finds_the_rows_whose_index_is_current
     a_compound_lookup_compares_each_column
     without_a_source_column_only_the_value_counts
+    the_stored_format_stays_the_same
+    text_keys_need_the_collation_of_the_models_table
 }
 
 const MORPH: &str = "App\\Models\\User";
@@ -68,16 +70,19 @@ fn covered(column: &str, is_null: bool) -> Covered {
     }
 }
 
-async fn found(index: &str, values: &[&str], columns: Vec<Covered>) -> laravel::Result<Vec<i64>> {
-    let lookup = Lookup {
+fn lookup<'a>(index: &'a str, values: &[&str], columns: Vec<Covered>) -> Lookup<'a> {
+    Lookup {
         key: col("users.id"),
         morph: MORPH,
         index_table: "blind_indexes",
         index,
         values: values.iter().map(ToString::to_string).collect(),
         columns,
-    };
-    let condition = lookup.condition(db::default_connection()?.driver());
+    }
+}
+
+async fn found(index: &str, values: &[&str], columns: Vec<Covered>) -> laravel::Result<Vec<i64>> {
+    let condition = lookup(index, values, columns).condition(db::default_connection()?.driver());
 
     db::table("users")
         .filter(condition)
@@ -173,4 +178,78 @@ async fn without_a_source_column_only_the_value_counts() -> laravel::Result<()> 
 
     assert_eq!(found("email_index", &["aa"], Vec::new()).await?, [1]);
     Ok(())
+}
+
+async fn the_stored_format_stays_the_same() -> laravel::Result<()> {
+    create_tables().await?;
+    // Written out in full. If this fails, searches no longer find the rows that applications have.
+    let email = "nacl:0123456789abcdefghijklmnopqrstuvwxyzABCDEF";
+    let source = "00112233\
+                  44556677\
+                  nacl:0123456789abcdefghijklmnopqrstuvwxy\
+                  ----------------------------------------";
+    add_user(1, Some(email), None).await?;
+    add_index(1, "contact_index", "aa", Some(source.into())).await?;
+
+    let columns = vec![covered("email", false), covered("phone", true)];
+    assert_eq!(found("contact_index", &["aa"], columns).await?, [1]);
+    Ok(())
+}
+
+async fn text_keys_need_the_collation_of_the_models_table() -> laravel::Result<()> {
+    let connection = db::default_connection()?;
+    let collation = match connection.driver() {
+        db::Driver::MySql | db::Driver::MariaDb => "utf8mb4_unicode_ci",
+        // The others compare columns whatever their collations are.
+        _ => return Ok(()),
+    };
+    connection
+        .schema()
+        .create("users", |table| {
+            table.collation(collation);
+            table.ulid("id").primary();
+            table.text("email").nullable();
+        })
+        .await?;
+    connection
+        .schema()
+        .create("blind_indexes", |table| {
+            table.collation(collation);
+            blind_indexes(table, KeyType::Ulid);
+        })
+        .await?;
+    let id = laravel::str::ulid();
+    let email = ciphertext('A', "1");
+    db::table("users").insert(values! { id: id, email: &*email }).await?;
+    let row = values! {
+        indexable_type: MORPH, indexable_id: id, name: "email_index", value: "aa", source: source(&[Some(&email)])
+    };
+    db::table("blind_indexes").insert(row).await?;
+
+    let condition = lookup("email_index", &["aa"], vec![covered("email", false)]).condition(connection.driver());
+    assert_eq!(db::table("users").filter(condition).count().await?, 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_search_starts_from_the_index_values() -> laravel::Result<()> {
+    crate::support::app(crate::support::sqlite())
+        .scope(async || {
+            create_tables().await?;
+            let lookup = lookup("email_index", &["aa"], vec![covered("email", false)]);
+            let query = db::table("users").filter(lookup.condition(db::Driver::Sqlite));
+
+            // The plan doesn't depend on the values.
+            let sql = query.to_sql()?.text().replace('?', "'x'");
+            let explain = AssertSqlSafe(format!("explain query plan {sql}"));
+            let steps = db::default_connection()?
+                .query(explain)
+                .select_as::<(i64, i64, i64, String)>()
+                .await?;
+            let plan = steps.into_iter().map(|step| step.3).collect::<Vec<_>>().join("\n");
+            assert!(plan.contains("blind_indexes_name_value_index"), "{plan}");
+            assert!(!plan.contains("SCAN users"), "{plan}");
+            Ok(())
+        })
+        .await
 }

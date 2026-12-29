@@ -118,6 +118,10 @@ pub(crate) fn model(model: &Model<'_>) -> TokenStream {
 
             const SHARED_WITH_PHP: bool = #is_shared;
 
+            fn __query() -> ::laravel::db::Builder<Self> {
+                Self::query()
+            }
+
             fn __seal_again(draft: &mut ::laravel::model::Draft<Self>) -> ::laravel::Result<()> {
                 #(::laravel_waxjack::__private::seal_again(draft, Self::#fields, #of_draft)?;)*
                 ::std::result::Result::Ok(())

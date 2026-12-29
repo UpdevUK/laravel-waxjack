@@ -1,6 +1,6 @@
 use std::marker::PhantomData;
 
-use laravel::db::Row;
+use laravel::db::{Builder, Row};
 use laravel::event::Dispatcher;
 use laravel::model::{Changes, Draft, Model};
 use thiserror::Error;
@@ -24,6 +24,10 @@ pub trait Waxjack: Model {
     /// Whether PHP writes to the index table too, which has no `source` column then.
     #[doc(hidden)]
     const SHARED_WITH_PHP: bool;
+
+    /// The model's own `query`, for code that doesn't know the model.
+    #[doc(hidden)]
+    fn __query() -> Builder<Self>;
 
     #[doc(hidden)]
     fn __seal_again(draft: &mut Draft<Self>) -> laravel::Result<()>;

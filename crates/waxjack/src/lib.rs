@@ -11,6 +11,7 @@ mod lookup;
 mod model;
 mod plaintext;
 mod provider;
+mod rules;
 mod schema;
 mod search;
 mod slow;
@@ -80,6 +81,9 @@ pub use laravel_waxjack_engine as engine;
 /// # Ok(())
 /// # }
 /// ```
+///
+/// To check the input of a request against the column, there are the validation rules [`EncryptedUnique`] and
+/// [`EncryptedExists`].
 ///
 /// Everything else about an index goes into parentheses after its name, as in
 /// `#[blind_index(email_index(lowercase, bits = 128))]`. Before hashing, a value can go through steps, so that a search
@@ -291,6 +295,7 @@ pub use keys::{KeyProvider, key_ring};
 pub use model::Waxjack;
 pub use plaintext::Plaintext;
 pub use provider::WaxjackServiceProvider;
+pub use rules::{EncryptedExists, EncryptedUnique};
 pub use schema::{KeyType, add_source, blind_indexes, is_ciphertext, is_ciphertext_of};
 pub use search::{BlindCondition, BlindIndex, Checked, Exact, IndexKind, SearchValue};
 pub use sync::{IntoSync, sync};

@@ -48,6 +48,45 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace --all-features --locked
 
+  databases:
+    name: Tests on every database
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # The versions that the framework is tested on.
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_PASSWORD: password
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: password
+        ports: ["3306:3306"]
+        options: --health-cmd "mysqladmin ping -ppassword" --health-interval 5s --health-timeout 5s --health-retries 20
+      mariadb:
+        image: mariadb:11.7
+        env:
+          MARIADB_ROOT_PASSWORD: password
+        ports: ["3307:3306"]
+        options: >-
+          --health-cmd "healthcheck.sh --connect --innodb_initialized"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      LARAVEL_TEST_POSTGRES_URL: postgres://postgres:password@127.0.0.1:5432/postgres
+      LARAVEL_TEST_MYSQL_URL: mysql://root:password@127.0.0.1:3306/mysql
+      LARAVEL_TEST_MARIADB_URL: mariadb://root:password@127.0.0.1:3307/mysql
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --package laravel-waxjack --all-features --locked -- --include-ignored
+
   features:
     name: Builds with ${{ matrix.driver }} only
     if: github.event_name != 'schedule'

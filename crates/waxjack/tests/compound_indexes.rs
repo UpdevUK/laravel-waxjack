@@ -24,18 +24,13 @@ support::on_each_database! {
 
 #[model(hooks)]
 #[derive(Waxjack)]
-#[blind_index(
-    every_type,
-    columns(first, last, born, height, active, town, floor, is_member, team, code),
-    fast
-)]
-#[blind_index(
-    first_and_last,
+#[blind_index(every_type(columns(first, last, born, height, active, town, floor, is_member, team, code), fast))]
+#[blind_index(first_and_last(
     columns(last(lowercase, first_character), first(with = without_spaces)),
     bits = 32,
     name = "last_and_first"
-)]
-#[blind_index(first_and_town, columns(first, town(lowercase)), pack = with_a_line, fast)]
+))]
+#[blind_index(first_and_town(columns(first, town(lowercase)), pack = with_a_line, fast))]
 #[waxjack(table = "members")]
 pub struct Person {
     pub id: i64,

@@ -25,15 +25,15 @@ support::on_each_database! {
 
 #[model(hooks)]
 #[derive(Waxjack)]
-#[blind_index(email_and_town, columns(email, town), fast)]
+#[blind_index(email_and_town(columns(email, town), fast))]
 pub struct User {
     pub id: i64,
     pub town: String,
     #[serde(skip)]
-    #[blind_index(email_index, lowercase, fast)]
+    #[blind_index(email_index(lowercase, fast))]
     pub email: Ciphered<String, UserEmail>,
     #[serde(skip)]
-    #[blind_index(phone_index, digits_only, fast)]
+    #[blind_index(phone_index(digits_only, fast))]
     pub phone: Option<Sealed<String, UserPhone>>,
 }
 

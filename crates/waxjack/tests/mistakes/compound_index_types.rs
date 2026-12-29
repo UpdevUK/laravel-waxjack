@@ -3,9 +3,9 @@ use laravel_waxjack::{Ciphered, Sealed, Waxjack};
 
 #[model(hooks)]
 #[derive(Waxjack)]
-#[blind_index(encrypted_float, columns(name, weight))]
-#[blind_index(plain_float, columns(name, height))]
-#[blind_index(step_on_a_number, columns(name, floor(lowercase)))]
+#[blind_index(encrypted_float(columns(name, weight)))]
+#[blind_index(plain_float(columns(name, height)))]
+#[blind_index(step_on_a_number(columns(name, floor(lowercase))))]
 pub struct User {
     pub id: i64,
     #[serde(skip)]

@@ -30,10 +30,10 @@ pub struct User {
     pub id: i64,
     pub name: String,
     #[serde(skip)]
-    #[blind_index(email_index, fast)]
+    #[blind_index(email_index(fast))]
     pub email: Ciphered<String, UserEmail>,
     #[serde(skip)]
-    #[blind_index(token_index, fast)]
+    #[blind_index(token_index(fast))]
     pub token: Sealed<String, UserToken>,
     #[serde(skip)]
     pub phone: Option<Sealed<String, UserPhone>>,

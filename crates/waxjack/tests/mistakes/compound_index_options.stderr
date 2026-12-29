@@ -1,4 +1,4 @@
-error: name the index first, as in `#[blind_index(email_index, lowercase)]`
+error: name the index first, as in `#[blind_index(email_index(lowercase))]`
  --> tests/mistakes/compound_index_options.rs:7:15
   |
 7 | #[blind_index(columns(name, town))]
@@ -7,44 +7,44 @@ error: name the index first, as in `#[blind_index(email_index, lowercase)]`
 error: another index of this model has this name already, and MySQL compares them without case
   --> tests/mistakes/compound_index_options.rs:12:15
    |
-12 | #[blind_index(name_and_town, columns(name, town))]
+12 | #[blind_index(name_and_town(columns(name, town)))]
    |               ^^^^^^^^^^^^^
 
 error: name the columns that it covers, as in `columns(name(lowercase), town)`, or put the attribute on a column
  --> tests/mistakes/compound_index_options.rs:6:15
   |
-6 | #[blind_index(no_columns, fast)]
+6 | #[blind_index(no_columns(fast))]
   |               ^^^^^^^^^^
 
 error: the model has no such column
- --> tests/mistakes/compound_index_options.rs:8:45
+ --> tests/mistakes/compound_index_options.rs:8:44
   |
-8 | #[blind_index(unknown_column, columns(name, city))]
-  |                                             ^^^^
+8 | #[blind_index(unknown_column(columns(name, city)))]
+  |                                            ^^^^
 
 error: the index covers this column already
- --> tests/mistakes/compound_index_options.rs:9:52
+ --> tests/mistakes/compound_index_options.rs:9:51
   |
-9 | #[blind_index(repeated_column, columns(name, town, name))]
-  |                                                    ^^^^
+9 | #[blind_index(repeated_column(columns(name, town, name)))]
+  |                                                   ^^^^
 
 error: none of its columns is encrypted, so an ordinary database index does the same
   --> tests/mistakes/compound_index_options.rs:10:15
    |
-10 | #[blind_index(only_plain_columns, columns(town))]
+10 | #[blind_index(only_plain_columns(columns(town)))]
    |               ^^^^^^^^^^^^^^^^^^
 
 error: a step belongs to one of the columns, as in `columns(name(lowercase), town)`
-  --> tests/mistakes/compound_index_options.rs:22:34
+  --> tests/mistakes/compound_index_options.rs:22:33
    |
-22 | #[blind_index(step_of_no_column, lowercase, columns(name, town))]
-   |                                  ^^^^^^^^^
+22 | #[blind_index(step_of_no_column(lowercase, columns(name, town)))]
+   |                                 ^^^^^^^^^
 
 error: an index over several columns belongs on the model
-  --> tests/mistakes/compound_index_options.rs:26:32
+  --> tests/mistakes/compound_index_options.rs:26:31
    |
-26 |     #[blind_index(on_a_column, columns(name, town))]
-   |                                ^^^^^^^
+26 |     #[blind_index(on_a_column(columns(name, town)))]
+   |                               ^^^^^^^
 
 error: only a `Ciphered` or `Sealed` column takes this attribute
   --> tests/mistakes/compound_index_options.rs:28:5
@@ -53,7 +53,7 @@ error: only a `Ciphered` or `Sealed` column takes this attribute
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 error: expected `lowercase`, `alpha`, `alphanumeric`, `digits_only`, `first_character`, `last_four_digits` or `with = function`
-  --> tests/mistakes/compound_index_options.rs:34:42
+  --> tests/mistakes/compound_index_options.rs:34:41
    |
-34 | #[blind_index(unknown_step, columns(name(lower), town))]
-   |                                          ^^^^^
+34 | #[blind_index(unknown_step(columns(name(lower), town)))]
+   |                                         ^^^^^

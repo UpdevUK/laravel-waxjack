@@ -36,20 +36,19 @@ pub struct User {
     pub id: i64,
     pub name: String,
     #[serde(skip)]
-    #[blind_index(email_index, lowercase)]
+    #[blind_index(email_index(lowercase))]
     pub email: Ciphered<String, UserEmail>,
     #[serde(skip)]
-    #[blind_index(ssn_index, digits_only, with = without_the_first, bits = 128, fast)]
-    #[blind_index(
-        ssn_end,
+    #[blind_index(ssn_index(digits_only, with = without_the_first, bits = 128, fast))]
+    #[blind_index(ssn_end(
         last_four_digits,
         bits = 12,
         cost(opslimit = 5, iterations = 60_000),
         name = "ssn_last_four"
-    )]
+    ))]
     pub ssn: Option<Sealed<String, UserSsn>>,
     #[serde(skip)]
-    #[blind_index(age_index, fast)]
+    #[blind_index(age_index(fast))]
     pub age: Option<Ciphered<i64, UserAge>>,
     #[has_many]
     pub notes: HasMany<Note>,
@@ -68,7 +67,7 @@ pub struct Note {
     pub user_id: i64,
     #[serde(skip)]
     #[encrypted(column = "body")]
-    #[blind_index(text_index, fast)]
+    #[blind_index(text_index(fast))]
     #[column("message")]
     pub text: Ciphered<String, NoteText>,
 }
@@ -79,7 +78,7 @@ pub struct Note {
 pub struct Patient {
     pub id: Ulid,
     #[serde(skip)]
-    #[blind_index(email_index, fast)]
+    #[blind_index(email_index(fast))]
     pub email: Ciphered<String, PatientEmail>,
 }
 

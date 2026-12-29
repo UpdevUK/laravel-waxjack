@@ -9,7 +9,10 @@ use syn::{Attribute, Error, Ident, LitInt, LitStr, Path, Result, Token};
 
 use crate::parse::{set, set_text};
 
-/// `#[blind_index(email_index, lowercase, bits = 128, fast)]`
+/// `#[blind_index(email_index(lowercase, bits = 128, fast))]`
+///
+/// The options are inside the name, because Clippy takes an option that two attributes of a model have in common for a
+/// mistake.
 pub(crate) struct Index {
     pub(crate) name: Ident,
     pub(crate) stored_name: Option<LitStr>,
@@ -91,13 +94,19 @@ impl Index {
     fn parse(attribute: &Attribute, covers: Covers) -> Result<Self> {
         let mut covers = Some(covers);
         let mut index = None;
-        attribute.parse_nested_meta(|meta| match (&mut index, covers.take()) {
-            (Some(index), _) => Self::option(index, &meta),
-            (None, Some(covers)) => {
-                index = Some(Self::named(&meta, covers)?);
-                Ok(())
+        attribute.parse_nested_meta(|meta| {
+            let Some(covers) = covers.take() else {
+                return Err(meta.error(
+                    "the options of an index go into parentheses after its name, as in `email_index(lowercase)`, and \
+                     another index needs an attribute of its own",
+                ));
+            };
+            let named = index.insert(Self::named(&meta, covers)?);
+            if meta.input.peek(Paren) {
+                meta.parse_nested_meta(|meta| named.option(&meta))?;
             }
-            (None, None) => Err(nameless(meta.path.span())),
+
+            Ok(())
         })?;
 
         index.ok_or_else(|| nameless(attribute.span()))
@@ -114,7 +123,7 @@ impl Index {
         }
         if is_option {
             let message = format!(
-                "name the index first; `{name}` is an option, so write `#[blind_index({name}_index, name = \"{name}\")]` \
+                "name the index first; `{name}` is an option, so write `#[blind_index({name}_index(name = \"{name}\"))]` \
                  if the index table has to hold this name"
             );
             return Err(Error::new(name.span(), message));
@@ -280,6 +289,6 @@ fn path_text(path: &Path) -> String {
 fn nameless(span: Span) -> Error {
     Error::new(
         span,
-        "name the index first, as in `#[blind_index(email_index, lowercase)]`",
+        "name the index first, as in `#[blind_index(email_index(lowercase))]`",
     )
 }

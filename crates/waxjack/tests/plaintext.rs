@@ -33,15 +33,15 @@ pub struct User {
 
 #[model(hooks)]
 #[derive(Waxjack)]
-#[blind_index(all, columns(email, note, town), fast)]
+#[blind_index(all(columns(email, note, town), fast))]
 pub struct Member {
     pub id: i64,
     pub town: String,
     #[serde(skip)]
-    #[blind_index(email_index, fast)]
+    #[blind_index(email_index(fast))]
     pub email: Ciphered<String, MemberEmail>,
     #[serde(skip)]
-    #[blind_index(note_index, fast)]
+    #[blind_index(note_index(fast))]
     pub note: Option<Sealed<String, MemberNote>>,
 }
 

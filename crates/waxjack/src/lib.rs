@@ -46,7 +46,7 @@ pub use laravel_waxjack_engine as engine;
 ///     pub id: i64,
 ///     pub name: String,
 ///     #[serde(skip)]
-///     #[blind_index(email_index, lowercase)]
+///     #[blind_index(email_index(lowercase))]
 ///     pub email: Ciphered<String, UserEmail>,
 ///     #[serde(skip)]
 ///     pub phone: Option<Ciphered<String, UserPhone>>,
@@ -70,8 +70,9 @@ pub use laravel_waxjack_engine as engine;
 /// `#[blind_index(email_index)]` makes a column searchable. Each index has a name and stores a keyed hash of the value in
 /// the [index table](blind_indexes). A NULL has no hash.
 ///
-/// Before hashing, a value can go through steps, so that a search finds other spellings too. They run in the given
-/// order:
+/// Everything else about an index goes into parentheses after its name, as in
+/// `#[blind_index(email_index(lowercase, bits = 128))]`. Before hashing, a value can go through steps, so that a search
+/// finds other spellings too. They run in the given order:
 ///
 /// | Step | Keeps |
 /// | --- | --- |
@@ -144,7 +145,7 @@ pub use laravel_waxjack_engine as engine;
 /// # use laravel_waxjack::{Ciphered, Waxjack};
 /// #[model(hooks)]
 /// #[derive(Waxjack)]
-/// #[blind_index(name_and_town, columns(last_name(lowercase), town), bits = 64)]
+/// #[blind_index(name_and_town(columns(last_name(lowercase), town), bits = 64))]
 /// pub struct Patient {
 ///     pub id: i64,
 ///     #[serde(skip)]

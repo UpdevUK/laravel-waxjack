@@ -32,10 +32,10 @@ pub struct User {
     pub id: i64,
     pub name: String,
     #[serde(skip)]
-    #[blind_index(email_index, fast)]
+    #[blind_index(email_index(fast))]
     pub email: Ciphered<String, UserEmail>,
     #[serde(skip)]
-    #[blind_index(copy_index, fast)]
+    #[blind_index(copy_index(fast))]
     pub copy: Option<Ciphered<String, UserCopy>>,
 }
 
@@ -71,7 +71,7 @@ async fn renamed(user: &User) -> laravel::Result<Ciphered<String, UserCopy>> {
 pub struct Careless {
     pub id: i64,
     #[serde(skip)]
-    #[blind_index(email_index, fast)]
+    #[blind_index(email_index(fast))]
     pub email: Ciphered<String, CarelessEmail>,
 }
 

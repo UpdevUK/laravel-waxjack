@@ -17,12 +17,12 @@ pub struct User {
     pub id: i64,
     pub name: String,
     #[serde(skip)]
-    #[blind_index(email_index, fast)]
+    #[blind_index(email_index(fast))]
     pub email: Ciphered<String, UserEmail>,
     #[serde(skip)]
     pub phone: Ciphered<String, UserPhone>,
     #[serde(skip)]
-    #[blind_index(nickname_index, fast)]
+    #[blind_index(nickname_index(fast))]
     pub nickname: Option<Ciphered<String, UserNickname>>,
     #[has_many]
     pub notes: HasMany<Note>,
@@ -34,7 +34,7 @@ pub struct Note {
     pub id: i64,
     pub user_id: i64,
     #[serde(skip)]
-    #[blind_index(text_index, fast)]
+    #[blind_index(text_index(fast))]
     pub text: Ciphered<String, NoteText>,
 }
 
@@ -44,14 +44,14 @@ pub struct Note {
 pub struct Letter {
     pub id: i64,
     #[serde(skip)]
-    #[blind_index(body_index, fast)]
+    #[blind_index(body_index(fast))]
     pub body: Option<Ciphered<String, LetterBody>>,
 }
 
 /// Its index covers a column that isn't encrypted.
 #[model(hooks)]
 #[derive(Waxjack)]
-#[blind_index(name_and_town, columns(name, town), fast)]
+#[blind_index(name_and_town(columns(name, town), fast))]
 pub struct Guest {
     pub id: i64,
     #[serde(skip)]

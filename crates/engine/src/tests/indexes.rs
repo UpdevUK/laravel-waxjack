@@ -159,3 +159,60 @@ fn transformations_run_in_order() {
         b"b"
     );
 }
+
+#[test]
+fn a_label_tells_how_an_index_was_made() {
+    let key = || RootKey::from_file(vec![7; 32]).unwrap();
+    let ring = |backend: Arc<dyn Backend>, key| KeyRing::new(Suite::new(backend, key), []);
+    let own = ring(Arc::new(Nacl), key());
+    let slow = |opslimit| IndexSpec {
+        hash: IndexHash::Slow(SlowCost {
+            opslimit,
+            ..SlowCost::DEFAULT
+        }),
+        ..FAST
+    };
+    let steps: &[Transform] = &[Transform::Lowercase, Transform::DigitsOnly];
+    let label = own.index_label(EMAIL, FAST, &[("email", steps)]);
+
+    // It is stored, so a new version must not change it.
+    assert_eq!(label, "0950a828b152b873");
+    assert_eq!(label[..8], key().id());
+
+    let mut labels = vec![
+        label,
+        own.index_label(EMAIL, FAST, &[("email", &[])]),
+        own.index_label(EMAIL, FAST, &[("email", &steps[..1])]),
+        own.index_label(EMAIL, FAST, &[("mail", steps)]),
+        own.index_label(EMAIL, FAST, &[("email", steps), ("name", &[])]),
+        own.index_label(EMAIL, IndexSpec { bits: 128, ..FAST }, &[("email", steps)]),
+        own.index_label(EMAIL, IndexSpec { name: "index", ..FAST }, &[("email", steps)]),
+        own.index_label(EMAIL, slow(4), &[("email", steps)]),
+        own.index_label(EMAIL, slow(5), &[("email", steps)]),
+        own.index_label(
+            Place {
+                table: "admins",
+                ..EMAIL
+            },
+            FAST,
+            &[("email", steps)],
+        ),
+        own.index_label(
+            Place {
+                column: "name",
+                ..EMAIL
+            },
+            FAST,
+            &[("email", steps)],
+        ),
+        ring(Arc::new(Boring), key()).index_label(EMAIL, FAST, &[("email", steps)]),
+        ring(Arc::new(Nacl), RootKey::generate().unwrap()).index_label(EMAIL, FAST, &[("email", steps)]),
+    ];
+    // A cost below the default isn't used.
+    assert_eq!(own.index_label(EMAIL, slow(1), &[("email", steps)]), labels[7]);
+
+    assert!(labels.iter().all(|label| label.len() == 16));
+    labels.sort_unstable();
+    labels.dedup();
+    assert_eq!(labels.len(), 13);
+}

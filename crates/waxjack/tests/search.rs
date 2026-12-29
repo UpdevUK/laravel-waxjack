@@ -6,25 +6,34 @@ mod support;
 
 use std::sync::{Arc, Mutex};
 
-use laravel::Application;
 use laravel::config::database::ConnectionConfig;
 use laravel::db::{self, AssertSqlSafe, Builder, Driver, Row, col, values};
 use laravel::model::{HasMany, create, model, update};
 use laravel::str::Ulid;
-use laravel_waxjack::engine::{Boring, IndexHash, IndexSpec, KeyRing, Place, RootKey, Suite};
-use laravel_waxjack::{BlindCondition, Ciphered, KeyType, Sealed, Waxjack, blind_indexes, key_ring, secret};
+use laravel::time::civil::Date;
+use laravel::{Application, Enum};
+use laravel_waxjack::engine::{
+    Boring, COMPOUND_INDEXES, IndexHash, IndexSpec, KeyRing, Piece, Place, RootKey, Suite, compound_input,
+};
+use laravel_waxjack::{
+    BlindCondition, Ciphered, IndexedEnum, KeyType, Sealed, Waxjack, blind_indexes, key_ring, secret,
+};
+use serde::{Deserialize, Serialize};
+use zeroize::Zeroizing;
 
 support::on_each_database! { with crate::app;
     a_search_finds_the_rows_with_a_value
     conditions_combine
     a_condition_works_in_every_query
     an_index_over_several_columns_takes_a_value_for_each
+    an_index_over_dates_and_enums_takes_them_as_they_are
     a_short_index_is_checked_row_by_row
     a_limit_counts_the_rows_that_match
     rows_from_php_and_from_a_previous_key_are_found
     an_outdated_index_row_finds_nothing
     a_row_that_cannot_be_read_is_reported_and_left_out
     a_changed_index_table_does_not_fool_first
+    a_row_that_changes_during_a_search_is_left_out
     a_table_shared_with_php_has_no_source
     text_keys_work_too
     a_query_on_another_connection_searches_there
@@ -71,6 +80,28 @@ pub struct Note {
     #[blind_index(text_index(fast))]
     pub text: Ciphered<String, NoteText>,
 }
+
+/// An index over columns that only a compound index can have.
+#[model(hooks)]
+#[derive(Waxjack)]
+#[blind_index(guest_day_and_kind(columns(guest, day, kind, second_kind), fast))]
+pub struct Visit {
+    pub id: i64,
+    #[serde(skip)]
+    pub guest: Ciphered<String, VisitGuest>,
+    pub day: Date,
+    pub kind: Kind,
+    pub second_kind: Option<Kind>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    CheckUp,
+    Vaccination,
+}
+
+impl IndexedEnum for Kind {}
 
 /// A table that PHP writes to as well.
 #[model(hooks)]
@@ -357,6 +388,50 @@ async fn an_index_over_several_columns_takes_a_value_for_each() -> laravel::Resu
     Ok(())
 }
 
+async fn an_index_over_dates_and_enums_takes_them_as_they_are() -> laravel::Result<()> {
+    create_tables().await?;
+    db::default_connection()?
+        .schema()
+        .create("visits", |table| {
+            table.id();
+            table.text("guest");
+            table.date("day");
+            table.string("kind");
+            table.string("second_kind").nullable();
+        })
+        .await?;
+    let day: Date = "1980-05-01".parse()?;
+    let one = create!(Visit {
+        guest: "Ann",
+        day: day,
+        kind: Kind::CheckUp,
+        second_kind: Kind::Vaccination
+    })
+    .await?
+    .id;
+    let other = create!(Visit {
+        guest: "Ann",
+        day: day,
+        kind: Kind::CheckUp
+    })
+    .await?
+    .id;
+
+    let index = Visit::guest_day_and_kind;
+    let find = async |second| index.get(Visit::query(), ("Ann", day, Kind::CheckUp, second)).await;
+    assert_eq!(find(Some(Kind::Vaccination)).await?[0].id, one);
+    assert_eq!(find(None).await?[0].id, other);
+    let found = index
+        .first(Visit::query(), ("Ann", &day, Kind::CheckUp, Kind::Vaccination))
+        .await?;
+    assert_eq!(found.unwrap().id, one);
+    let next_day = index
+        .first(Visit::query(), ("Ann", day.tomorrow()?, Kind::CheckUp, None::<Kind>))
+        .await?;
+    assert!(next_day.is_none());
+    Ok(())
+}
+
 /// First names that have the same 8 bits as `Rob`.
 fn lookalikes(count: usize) -> laravel::Result<Vec<String>> {
     let ring = key_ring()?;
@@ -476,6 +551,27 @@ async fn rows_from_php_and_from_a_previous_key_are_found() -> laravel::Result<()
         [1, 2]
     );
     assert_eq!(User::email_index.get(User::query(), "rob@example.com").await?.len(), 2);
+
+    // PHP's index over several columns has a row for a NULL too, but only as long as the column is NULL.
+    let place = Place {
+        column: COMPOUND_INDEXES,
+        ..place
+    };
+    let slow = IndexSpec {
+        name: "full_name",
+        ..slow
+    };
+    let input = compound_input(&[
+        ("first", Piece::Text(Zeroizing::new(b"rob".to_vec()))),
+        ("last", Piece::Null),
+    ]);
+    let value = current.index(place, slow, &input)?;
+    let index = values! { indexable_type: "user", indexable_id: 1, name: "full_name", value: value };
+    db::table("blind_indexes").insert(index).await?;
+    let search = async || matching(User::full_name.matches(("Rob", None::<&str>)).await?).await;
+    assert_eq!(search().await?, [1]);
+    update!(User::query().filter(User::id.eq(1)) { last: secret("Lane") }).await?;
+    assert_eq!(search().await?, NONE);
     Ok(())
 }
 
@@ -637,7 +733,7 @@ async fn a_changed_index_table_does_not_fool_first() -> laravel::Result<()> {
     Ok(())
 }
 
-async fn a_table_shared_with_php_has_no_source() -> laravel::Result<()> {
+async fn create_customers() -> laravel::Result<()> {
     let connection = db::default_connection()?;
     connection
         .schema()
@@ -657,7 +753,46 @@ async fn a_table_shared_with_php_has_no_source() -> laravel::Result<()> {
             table.index(["name", "value"]);
             table.unique(["indexable_type", "indexable_id", "name"]);
         })
-        .await?;
+        .await
+}
+
+async fn a_row_that_changes_during_a_search_is_left_out() -> laravel::Result<()> {
+    create_customers().await?;
+
+    // The change waits for more and more queries, so that it comes between any two of the search.
+    for wait in 0..8 {
+        // The index row of the first one is outdated, so the search has to compare the values.
+        let changed = create!(Customer {
+            email: "rob@example.com"
+        })
+        .await?
+        .id;
+        update!(Customer::query().filter(Customer::id.eq(changed)) { email: "ann@example.com" }).await?;
+        let rob = create!(Customer {
+            email: "rob@example.com"
+        })
+        .await?
+        .id;
+
+        let change = async {
+            for _ in 0..wait {
+                db::table("customers").count().await?;
+            }
+            update!(Customer::query().filter(Customer::id.eq(rob)) { email: "zoe@example.com" }).await
+        };
+        let (found, change) = tokio::join!(Customer::email_index.get(Customer::query(), "rob@example.com"), change);
+        change?;
+        for customer in found? {
+            assert_eq!(customer.email.as_str(), "rob@example.com", "after {wait} queries");
+        }
+        db::table("customers").delete().await?;
+        db::table("php_indexes").delete().await?;
+    }
+    Ok(())
+}
+
+async fn a_table_shared_with_php_has_no_source() -> laravel::Result<()> {
+    create_customers().await?;
     let mut rob = create!(Customer {
         email: "rob@example.com"
     })

@@ -1,11 +1,13 @@
 use std::borrow::Cow;
 use std::fmt;
 
+use laravel::db::Value;
 use laravel::model::FillValue;
 use laravel::str::{Ulid, Uuid};
+use laravel::time::civil::Date;
 
 use crate::plaintext::Closed;
-use crate::{Ciphered, ColumnSpec, Plaintext, Sealed};
+use crate::{Ciphered, ColumnSpec, IndexedEnum, Plaintext, Sealed};
 
 /// A plain value on its way into an encrypted column.
 ///
@@ -201,10 +203,30 @@ macro_rules! plain_keys {
     )+};
 }
 
-plain_keys!(Ulid Uuid);
+plain_keys!(Date Ulid Uuid);
 
 plain_values! {
     &str => String, |value| value.to_owned();
     Cow<'_, str> => String, |value| value.into_owned();
     &[u8] => Vec<u8>, |value| value.to_owned();
+}
+
+impl<E: IndexedEnum> Closed for E where for<'a> &'a E: Into<Value<'a>> {}
+
+impl<E: IndexedEnum> IntoPlain<E> for E
+where
+    for<'a> &'a E: Into<Value<'a>>,
+{
+    fn into_plain(self) -> E {
+        self
+    }
+}
+
+impl<E: IndexedEnum> IntoPlain<Option<E>> for E
+where
+    for<'a> &'a E: Into<Value<'a>>,
+{
+    fn into_plain(self) -> Option<E> {
+        Some(self)
+    }
 }

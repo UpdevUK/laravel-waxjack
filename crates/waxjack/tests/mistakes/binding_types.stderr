@@ -1,0 +1,135 @@
+error[E0277]: a `(i64, &str)` doesn't name the row of this column
+  --> tests/mistakes/binding_types.rs:23:5
+   |
+23 |     update!(User::query() { email: secret("rob@example.com").for_row((1_i64, "York")) }).await?;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^-----^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |     |                       |
+   |     |                       required by a bound introduced by this call
+   |     expected a `(std::string::String, i64)`, in the order of `bind(..)`
+   |
+   = help: the trait `RowValue<(std::string::String, i64)>` is not implemented for `(i64, &str)`
+help: the following other types implement trait `RowValue<R>`
+  --> src/bound.rs
+   |
+   |           impl<$($type: Binds, $given: IntoPlain<$type>),+> RowValue<($($type,)+)> for ($($given,)+) {
+   |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |           |
+   |           `(X1, X2)` implements `RowValue<(T1, T2)>`
+   |           `(X1, X2, X3)` implements `RowValue<(T1, T2, T3)>`
+   |           `(X1, X2, X3, X4)` implements `RowValue<(T1, T2, T3, T4)>`
+...
+   | / tuples! {
+   | |     (X1 x1 T1, X2 x2 T2)
+   | |     (X1 x1 T1, X2 x2 T2, X3 x3 T3)
+   | |     (X1 x1 T1, X2 x2 T2, X3 x3 T3, X4 x4 T4)
+   | | }
+   | |_- in this macro invocation
+   = note: required for `SecretForRow<&str, (i64, &str)>` to implement `FillValue<Ciphered<std::string::String, UserEmail>>`
+   = note: required for `SecretForRow<&str, (i64, &str)>` to implement `UpdateValue<Ciphered<std::string::String, UserEmail>>`
+note: required by a bound in `UserMassUpdate::email`
+  --> tests/mistakes/binding_types.rs:16:16
+   |
+16 |     pub email: Ciphered<String, UserEmail>,
+   |                ^^^^^^^^ required by this bound in `UserMassUpdate::email`
+   = note: this error originates in the macro `tuples` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `UserName` isn't bound to other columns of its row
+  --> tests/mistakes/binding_types.rs:28:26
+   |
+28 |     create!(User { name: secret("Rob").for_row(1_i64) }).await?;
+   |                    ----  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ leave out `for_row`, or add `#[encrypted(bind = "..")]` to the column
+   |                    |
+   |                    required by a bound introduced by this call
+   |
+help: the trait `BoundSpec` is not implemented for `UserName`
+  --> tests/mistakes/binding_types.rs:7:10
+   |
+ 7 | #[derive(Waxjack)]
+   |          ^^^^^^^
+help: the following other types implement trait `BoundSpec`
+  --> tests/mistakes/binding_types.rs:7:10
+   |
+ 7 | #[derive(Waxjack)]
+   |          ^^^^^^^
+   |          |
+   |          `UserEmail`
+   |          `UserPhone`
+   = note: required for `SecretForRow<&str, i64>` to implement `FillValue<Ciphered<std::string::String, UserName>>`
+note: required by a bound in `UserCreate::name`
+  --> tests/mistakes/binding_types.rs:13:15
+   |
+13 |     pub name: Ciphered<String, UserName>,
+   |               ^^^^^^^^ required by this bound in `UserCreate::name`
+   = note: this error originates in the derive macro `Waxjack` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: an encrypted column can't be bound to a `f64`
+  --> tests/mistakes/binding_types.rs:18:24
+   |
+18 |     #[encrypted(bind = "weight")]
+   |                        ^^^^^^^^ expected a `String`, an integer, a `bool`, a `Date`, a `Uuid` or a `Ulid`
+   |
+   = help: the trait `IndexedEnum` is not implemented for `f64`
+   = note: for an enum, write `impl laravel_waxjack::IndexedEnum for ..`
+   = help: the following other types implement trait `laravel_waxjack::bound::Binds`:
+             i16
+             i32
+             i64
+             i8
+             u16
+             u32
+             u8
+   = note: required for `f64` to implement `laravel_waxjack::bound::Binds`
+note: required by a bound in `laravel_waxjack::__private::source`
+  --> src/bound.rs
+   |
+   | pub fn source(column: &impl Binds) -> laravel::Result<SourceValue> {
+   |                             ^^^^^ required by this bound in `source`
+
+error[E0277]: an encrypted column can't be bound to a `f64`
+  --> tests/mistakes/binding_types.rs:7:10
+   |
+ 7 | #[derive(Waxjack)]
+   |          ^^^^^^^ expected a `String`, an integer, a `bool`, a `Date`, a `Uuid` or a `Ulid`
+...
+18 |     #[encrypted(bind = "weight")]
+   |                        -------- required by a bound introduced by this call
+   |
+   = help: the trait `IndexedEnum` is not implemented for `f64`
+   = note: for an enum, write `impl laravel_waxjack::IndexedEnum for ..`
+   = help: the following other types implement trait `laravel_waxjack::bound::Binds`:
+             i16
+             i32
+             i64
+             i8
+             u16
+             u32
+             u8
+   = note: required for `f64` to implement `laravel_waxjack::bound::Binds`
+note: required by a bound in `laravel_waxjack::__private::source`
+  --> src/bound.rs
+   |
+   | pub fn source(column: &impl Binds) -> laravel::Result<SourceValue> {
+   |                             ^^^^^ required by this bound in `source`
+
+error[E0277]: an encrypted column can't be bound to a `f64`
+  --> tests/mistakes/binding_types.rs:18:24
+   |
+18 |     #[encrypted(bind = "weight")]
+   |                        ^^^^^^^^ expected a `String`, an integer, a `bool`, a `Date`, a `Uuid` or a `Ulid`
+   |
+   = help: the trait `IndexedEnum` is not implemented for `f64`
+   = note: for an enum, write `impl laravel_waxjack::IndexedEnum for ..`
+   = help: the following other types implement trait `laravel_waxjack::bound::Binds`:
+             i16
+             i32
+             i64
+             i8
+             u16
+             u32
+             u8
+   = note: required for `f64` to implement `laravel_waxjack::bound::Binds`
+note: required by a bound in `laravel_waxjack::__private::source_of`
+  --> src/bound.rs
+   |
+   | pub fn source_of<M, C: Binds + 'static>(draft: &Draft<M>, column: Column<M, C>) -> laravel::Result<SourceValue> {
+   |                        ^^^^^ required by this bound in `source_of`

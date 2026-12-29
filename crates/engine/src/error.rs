@@ -28,6 +28,12 @@ pub enum OpenError {
     /// No configured key opens the value: another key made it, it belongs to another row or column, or it was altered.
     #[error("no configured key opens the ciphertext in this row and column")]
     NotAuthentic,
+    /// The value was decrypted, but isn't of the expected type.
+    #[error("the decrypted value isn't {expected}")]
+    WrongType {
+        /// The expected type, from [`Plaintext::NAME`](crate::Plaintext::NAME).
+        expected: &'static str,
+    },
 }
 
 /// Why a value can't be encrypted.
@@ -40,6 +46,9 @@ pub enum SealError {
     /// The cipher refused the value.
     #[error("the value couldn't be encrypted")]
     Failed,
+    /// The value can't be written in the stored format, such as a JSON document with a number that isn't finite.
+    #[error("the value can't be written in the stored format")]
+    Unrepresentable,
     /// The number of values doesn't match the columns of the [`Binding`](crate::Binding).
     #[error("the value is bound to {expected} column(s) of its row, but {given} value(s) were given")]
     BindingValues {
@@ -74,6 +83,21 @@ pub enum KeyError {
     Entropy,
 }
 
+/// Why a blind index can't be computed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[non_exhaustive]
+pub enum IndexError {
+    /// The size isn't between 1 and 512 bits.
+    #[error("a blind index has 1 to 512 bits, not {0}")]
+    Size(u16),
+    /// The slow hash doesn't accept the configured cost.
+    #[error("the slow hash doesn't accept this cost")]
+    Cost,
+    /// The hash couldn't be computed.
+    #[error("the blind index couldn't be computed")]
+    Failed,
+}
+
 /// What [`check_backend`](crate::check_backend) found wrong with a backend.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 #[non_exhaustive]
@@ -105,4 +129,7 @@ pub enum BackendFault {
     /// A ciphertext with a changed character opens, or fails with the wrong error.
     #[error("a ciphertext with a changed character must give `OpenError::Damaged` or `OpenError::NotAuthentic`")]
     Altered,
+    /// A blind index fails, changes between calls, or doesn't depend on the key and the value.
+    #[error("a blind index must depend on the key and the value, and be the same each time")]
+    BlindIndex,
 }

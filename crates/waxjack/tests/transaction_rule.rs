@@ -251,6 +251,7 @@ async fn a_new_key_needs_a_transaction_too() -> laravel::Result<()> {
 
         let message = update!(user { id: 9 }).await.unwrap_err().to_string();
         assert!(message.starts_with("a blind index depends on `User.id`"), "{message}");
+        assert!(message.contains("Nothing was saved"), "{message}");
         db::transaction(async |_| update!(user { id: 9 }).await).await?;
         Ok(())
     })

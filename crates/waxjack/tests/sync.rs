@@ -4,12 +4,13 @@
 
 mod support;
 
-use laravel::db::{self, Connection, col, values};
+use laravel::db::{self, Connection, Driver, col, values};
 use laravel::event;
 use laravel::model::{create, model, row, update, without_events};
 use laravel_waxjack::engine::OpenError;
 use laravel_waxjack::{Ciphered, KeyType, Sealed, Waxjack, blind_indexes, secret, sync};
 use support::{index_rows, index_rows_on};
+use tokio::sync::Notify;
 
 support::on_each_database! {
     a_query_syncs_the_rows_that_it_finds
@@ -19,6 +20,7 @@ support::on_each_database! {
     a_sync_uses_the_connection_of_the_rows
     an_unreadable_row_stops_the_sync
     a_sync_can_join_a_transaction
+    a_sync_reads_the_current_row_and_locks_it
 }
 
 #[model(hooks)]
@@ -333,5 +335,57 @@ async fn a_sync_can_join_a_transaction() -> laravel::Result<()> {
 
     assert_eq!(result.unwrap_err().to_string(), "no");
     assert_eq!(index_rows().await?, []);
+    Ok(())
+}
+
+/// Otherwise an update could write its index rows first, and the sync those of the old values after them.
+async fn a_sync_reads_the_current_row_and_locks_it() -> laravel::Result<()> {
+    create_tables(&db::default_connection()?).await?;
+    if db::default_connection()?.driver() == Driver::Sqlite {
+        // It has one writer at a time, and the test has one connection.
+        return Ok(());
+    }
+    let id = create!(User {
+        town: "York",
+        email: "rob@example.com"
+    })
+    .await?
+    .id;
+    let (has_read, has_saved, has_synced, has_looked) = (Notify::new(), Notify::new(), Notify::new(), Notify::new());
+
+    let sync = db::transaction(async |_| {
+        // From now on, MySQL shows this transaction the row as it is here.
+        let user = User::find_or_fail(id).await?;
+        has_read.notify_one();
+        has_saved.notified().await;
+        sync(&user).await?;
+        has_synced.notify_one();
+        has_looked.notified().await;
+        Ok(())
+    });
+    let update = async {
+        has_read.notified().await;
+        db::transaction(async |_| {
+            let mut user = User::find_or_fail(id).await?;
+            update!(user {
+                email: "robert@example.com"
+            })
+            .await
+        })
+        .await?;
+        has_saved.notify_one();
+
+        has_synced.notified().await;
+        let free = User::query().filter(User::id.eq(id)).lock_for_update().skip_locked();
+        let free = free.get().await?.len();
+        has_looked.notify_one();
+        Ok::<_, laravel::Error>(free)
+    };
+    let (sync, free) = tokio::join!(sync, update);
+    sync?;
+    assert_eq!(free?, 0);
+
+    let rows = index().await?;
+    assert_eq!(rows, index_of(id, &[("York", "robert@example.com", None)]).await?);
     Ok(())
 }

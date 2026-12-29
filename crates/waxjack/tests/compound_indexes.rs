@@ -18,6 +18,7 @@ support::on_each_database! {
     an_index_can_join_its_columns_in_another_way
     copies_of_a_row_that_change_different_columns_leave_the_right_index
     transactions_that_change_different_columns_leave_the_right_index
+    an_update_writes_only_the_indexes_of_its_columns
     an_unrelated_update_opens_and_hashes_nothing
 }
 
@@ -222,6 +223,10 @@ async fn an_index_can_join_its_columns_in_another_way() -> laravel::Result<()> {
         value_of(person.id, "first_and_town").await?,
         value("first_and_town", 256, true, input)?
     );
+
+    // A label has the names of these functions, so that another one marks the index rows as outdated.
+    let functions: Vec<_> = Person::INDEXES.iter().map(|index| index.functions).collect();
+    assert_eq!(functions, [&[][..], &["without_spaces"], &["with_a_line"]]);
     Ok(())
 }
 
@@ -279,6 +284,24 @@ async fn transactions_that_change_different_columns_leave_the_right_index() -> l
 
     let expected = last_and_first(r#""0100000000000000cw==""#, r#""0300000000000000Wm9l""#)?;
     assert_eq!(value_of(id, "last_and_first").await?, expected);
+    Ok(())
+}
+
+async fn an_update_writes_only_the_indexes_of_its_columns() -> laravel::Result<()> {
+    create_tables().await?;
+    let mut person = create_person().await?;
+    db::table("blind_indexes").update(values! { value: "old" }).await?;
+
+    update!(person { town: "Leeds" }).await?;
+
+    // Its columns were read again for `every_type`, but none of them changed.
+    let old: Vec<_> = index_rows()
+        .await?
+        .into_iter()
+        .filter(|row| row.value == "old")
+        .collect();
+    assert_eq!(old.len(), 1);
+    assert_eq!(old[0].name, "last_and_first");
     Ok(())
 }
 

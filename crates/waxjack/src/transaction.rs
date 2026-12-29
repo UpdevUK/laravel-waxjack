@@ -16,8 +16,9 @@ use crate::WaxjackConfig;
 #[derive(Debug, Error)]
 #[error(
     "`{model}.{column}` has a blind index, which must be saved in one transaction with the row. {}. Wrap the write:\n\n    \
-     {transaction}(async |_| {write}.await).await?\n",
-    if *.is_saved { "The row was saved without one" } else { "Nothing was saved" }
+     {transaction}(async |_| {write}.await).await?\n{}",
+    if *.is_saved { "The row was saved without one" } else { "Nothing was saved" },
+    if *.is_elsewhere { ELSEWHERE } else { "" }
 )]
 pub(crate) struct NoTransaction {
     model: &'static str,
@@ -25,7 +26,12 @@ pub(crate) struct NoTransaction {
     transaction: String,
     write: String,
     is_saved: bool,
+    /// Whether the write could go to another connection than the one in `transaction`.
+    is_elsewhere: bool,
 }
+
+const ELSEWHERE: &str = "\nA create through a relation or a query can go to another connection. Then the transaction must \
+                         be on that one: `db::connection(\"..\")?.transaction(..)`.\n";
 
 impl NoTransaction {
     pub(crate) fn on_create<M: Model>(column: &'static str, connection: &Connection) -> Self {
@@ -37,20 +43,30 @@ impl NoTransaction {
             transaction: transaction_on(connection),
             write: format!("create!({model} {{ .. }})"),
             is_saved: false,
+            is_elsewhere: db::manager().connection_names().len() > 1,
         }
     }
 
-    /// For a create that has happened already.
+    /// For a create that went to `connection`, and that was taken back.
+    pub(crate) fn undone_create<M: Model>(column: &'static str, connection: &Connection) -> Self {
+        Self {
+            is_elsewhere: false,
+            ..Self::on_create::<M>(column, connection)
+        }
+    }
+
+    /// For a create that went to `connection`, and that couldn't be taken back.
     pub(crate) fn after_create<M: Model>(column: &'static str, connection: &Connection) -> Self {
         Self {
             is_saved: true,
-            ..Self::on_create::<M>(column, connection)
+            ..Self::undone_create::<M>(column, connection)
         }
     }
 
     pub(crate) fn on_update<M: Model>(column: &'static str, connection: &Connection) -> Self {
         Self {
             write: format!("update!({} {{ .. }})", M::META.name.snake()),
+            is_elsewhere: false,
             ..Self::on_create::<M>(column, connection)
         }
     }

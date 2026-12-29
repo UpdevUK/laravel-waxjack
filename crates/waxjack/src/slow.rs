@@ -54,4 +54,21 @@ mod tests {
         })
         .await
     }
+
+    #[tokio::test]
+    async fn a_panic_frees_its_place() -> laravel::Result<()> {
+        let app = laravel::Application::configure().create();
+        app.scope(async || {
+            let places = Arc::new(Semaphore::new(1));
+            assert!(
+                run_in(&places, || panic!("a function of the application"))
+                    .await
+                    .is_err()
+            );
+
+            assert_eq!(places.available_permits(), 1);
+            Ok(())
+        })
+        .await
+    }
 }

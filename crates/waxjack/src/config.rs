@@ -77,7 +77,8 @@ pub struct WaxjackConfig {
     /// Without it, a request that ends in the middle of a save can leave a row that no search finds.
     ///
     /// While `APP_ENV` is `testing`, only the requests that a test sends need a transaction. What a test saves itself
-    /// doesn't, so factories work as usual.
+    /// doesn't, so factories work as usual. Jobs, commands and scheduled tasks aren't checked in tests either, not even
+    /// a job that a request dispatches. In production they need a transaction.
     #[env("WAXJACK_REQUIRE_TRANSACTION", default = true)]
     pub require_transaction: bool,
     /// Columns, such as `users.email`, whose plaintext may still be read while a table is being encrypted. What a model

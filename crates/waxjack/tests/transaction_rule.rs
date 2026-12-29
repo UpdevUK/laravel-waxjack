@@ -9,7 +9,7 @@ use laravel::db::{self, Connection};
 use laravel::foundation::ApplicationBuilder;
 use laravel::model::{HasMany, create, model, update};
 use laravel::testing::MakesHttpRequests;
-use laravel_waxjack::{Ciphered, KeyType, Waxjack, WaxjackConfig, blind_indexes};
+use laravel_waxjack::{Ciphered, KeyType, Waxjack, WaxjackConfig, blind_indexes, secret};
 
 #[model(hooks)]
 #[derive(Waxjack)]
@@ -21,6 +21,9 @@ pub struct User {
     pub email: Ciphered<String, UserEmail>,
     #[serde(skip)]
     pub phone: Ciphered<String, UserPhone>,
+    #[serde(skip)]
+    #[blind_index(nickname_index, fast)]
+    pub nickname: Option<Ciphered<String, UserNickname>>,
     #[has_many]
     pub notes: HasMany<Note>,
 }
@@ -33,6 +36,16 @@ pub struct Note {
     #[serde(skip)]
     #[blind_index(text_index, fast)]
     pub text: Ciphered<String, NoteText>,
+}
+
+/// It has a connection of its own.
+#[model(hooks, connection = "archive")]
+#[derive(Waxjack)]
+pub struct Letter {
+    pub id: i64,
+    #[serde(skip)]
+    #[blind_index(body_index, fast)]
+    pub body: Ciphered<String, LetterBody>,
 }
 
 /// It has an encrypted column, but no blind index.
@@ -59,6 +72,7 @@ async fn create_tables(connection: &Connection) -> laravel::Result<()> {
             table.string("name");
             table.text("email");
             table.text("phone");
+            table.text("nickname").nullable();
         })
         .await?;
     connection
@@ -67,6 +81,13 @@ async fn create_tables(connection: &Connection) -> laravel::Result<()> {
             table.id();
             table.foreign_id("user_id");
             table.text("text");
+        })
+        .await?;
+    connection
+        .schema()
+        .create("letters", |table| {
+            table.id();
+            table.text("body");
         })
         .await?;
     connection
@@ -124,6 +145,14 @@ async fn nothing_is_saved_outside_a_transaction() -> laravel::Result<()> {
         assert!(message.contains("update!(user { .. })"), "{message}");
         user.refresh().await?;
         assert_eq!(*user.email, "rob@example.com");
+        let message = update!(user {
+            nickname: secret("Bobby")
+        })
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(message.contains("`User.nickname` has a blind index"), "{message}");
+        user.refresh().await?;
 
         db::transaction(async |_| {
             update!(user {
@@ -242,14 +271,52 @@ async fn the_transaction_must_be_on_the_connection_of_the_row() -> laravel::Resu
             .await?;
         assert_eq!(count(&archive, "blind_indexes").await?, 2);
 
-        // Only the row itself tells that this one did too.
+        // Only the row itself tells that this one did too, so it's taken back.
         let message = db::transaction(async |_| create!(user.notes() { text: "Hello again" }).await)
             .await
             .unwrap_err()
             .to_string();
-        assert!(message.contains("The row was saved without one"), "{message}");
-        assert_eq!(count(&archive, "notes").await?, 2);
-        assert_eq!(count(&archive, "blind_indexes").await?, 3);
+        assert!(message.contains("Nothing was saved"), "{message}");
+        assert!(
+            message.contains("db::connection(\"archive\")?.transaction("),
+            "{message}"
+        );
+        assert_eq!(count(&archive, "notes").await?, 1);
+        assert_eq!(count(&archive, "blind_indexes").await?, 2);
+
+        // Without any transaction it isn't known yet, and the message says so.
+        let message = create!(user.notes() { text: "Hello" }).await.unwrap_err().to_string();
+        assert!(message.contains("can go to another connection"), "{message}");
+        assert_eq!(count(&archive, "notes").await?, 1);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_model_with_its_own_connection_needs_a_transaction_there() -> laravel::Result<()> {
+    let app = configure(Environment::Production).create();
+    app.scope(async || {
+        let archive = db::connection("archive")?;
+        create_tables(&archive).await?;
+        let create = async || create!(Letter { body: "Hello" }).await;
+        let expected = "db::connection(\"archive\")?.transaction(";
+
+        let message = create().await.unwrap_err().to_string();
+        assert!(message.contains(expected), "{message}");
+        let message = db::transaction(async |_| create().await).await.unwrap_err().to_string();
+        assert!(message.contains(expected), "{message}");
+        assert!(message.contains("Nothing was saved"), "{message}");
+        assert_eq!(count(&archive, "letters").await?, 0);
+        assert_eq!(count(&archive, "blind_indexes").await?, 0);
+
+        let mut letter = archive.transaction(async |_| create().await).await?;
+        let update = db::transaction(async |_| update!(letter { body: "Goodbye" }).await);
+        let message = update.await.unwrap_err().to_string();
+        assert!(message.contains(expected), "{message}");
+        letter.refresh().await?;
+        assert_eq!(*letter.body, "Hello");
+        assert_eq!(count(&archive, "blind_indexes").await?, 1);
         Ok(())
     })
     .await

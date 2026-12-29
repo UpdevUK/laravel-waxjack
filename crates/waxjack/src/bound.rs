@@ -367,7 +367,6 @@ pub(crate) async fn catch_up<M: Waxjack>(
         .select(columns)
         .filter(col(key.name()).eq(changes.old(key).clone()))
         .lock_for_no_key_update()
-        .use_write_connection()
         .first()
         .await?;
     // Without a row, the update won't find it either.

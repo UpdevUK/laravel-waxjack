@@ -46,6 +46,20 @@ mod outside_tests {
     }
 }
 
+mod plaintext {
+    use super::*;
+
+    support::on_each_database! { with crate::plaintext_app;
+        plaintext_is_bound_when_it_is_encrypted
+    }
+}
+
+fn plaintext_app(connection: ConnectionConfig) -> Application {
+    support::configure(connection)
+        .with_env("WAXJACK_PLAINTEXT_COLUMNS", "members.note,members.remark")
+        .create()
+}
+
 fn local_app(connection: ConnectionConfig) -> Application {
     support::configure(connection)
         .with_config(|config, _| config.app.env = Environment::Local)
@@ -563,7 +577,25 @@ async fn an_outdated_model_does_not_spoil_the_row() -> laravel::Result<()> {
     update!(outdated { note: "a new note" }).await?;
     let member = Member::find(member.id).await?.unwrap();
     assert_eq!((member.clinic.as_str(), member.note.as_str()), ("south", "a new note"));
-    assert_eq!(member.remark.unwrap().open()?, "a new remark");
+    assert_eq!(member.remark.as_ref().unwrap().open()?, "a new remark");
+
+    // The new value doesn't need the old one, which can't be read any more.
+    let mut member = member;
+    db::table("members").update(values! { note: "nacl:damaged" }).await?;
+    update!(member { note: "repaired" }).await?;
+    assert_eq!(*Member::find(member.id).await?.unwrap().note, "repaired");
+
+    // The row has moved, and now it gets a new key too.
+    let mut patient = Patient::find(42).await?.unwrap();
+    let mut outdated = patient.clone();
+    update!(patient { clinic: "north" }).await?;
+    update!(outdated {
+        id: 43,
+        clinic_note: secret("with a new key")
+    })
+    .await?;
+    let current = Patient::find(43).await?.unwrap();
+    assert_eq!(notes(&current)?[5].as_deref(), Some("with a new key"));
 
     // The row is gone.
     db::table("patients").delete().await?;
@@ -836,12 +868,42 @@ async fn forgotten_helpers_are_reported() -> laravel::Result<()> {
     Ok(())
 }
 
+async fn plaintext_is_bound_when_it_is_encrypted() -> laravel::Result<()> {
+    create_tables().await?;
+    let member = |id: i64| values! { id: id, name: "Ann", clinic: "north", note: "a note", remark: "a remark" };
+    db::table("members").insert([member(1), member(2), member(3)]).await?;
+
+    let mut member = Member::find(1).await?.unwrap();
+    assert_eq!(*member.note, "a note");
+    update!(member { note: "a note" }).await?;
+    assert!(stored("members", 1, "note").await?.starts_with("nacl:"));
+
+    let mut member = Member::find(2).await?.unwrap();
+    update!(member { clinic: "south" }).await?;
+    for column in ["note", "remark"] {
+        assert!(stored("members", 2, column).await?.starts_with("nacl:"), "{column}");
+    }
+
+    let copy = create!(Member {
+        id: 4,
+        ..Member::find(3).await?.unwrap().replicate()
+    })
+    .await?;
+    for member in [member, copy] {
+        let member = Member::find(member.id).await?.unwrap();
+        assert_eq!(*member.note, "a note");
+        assert_eq!(member.remark.unwrap().open()?, "a remark");
+    }
+    Ok(())
+}
+
 async fn an_update_that_reads_the_row_needs_a_transaction() -> laravel::Result<()> {
     create_tables().await?;
     let mut member = create!(Member {
         name: "careful",
         clinic: "north",
-        note: "a note"
+        note: "a note",
+        remark: secret("a remark")
     })
     .await?;
 
@@ -853,6 +915,7 @@ async fn an_update_that_reads_the_row_needs_a_transaction() -> laravel::Result<(
     assert_eq!(*Member::find(member.id).await?.unwrap().note, "a note");
     db::transaction(async |_| update!(member { note: "another" }).await).await?;
     update!(member { name: "Rob" }).await?;
+    update!(member { remark: None }).await?;
     assert_eq!(*Member::find(member.id).await?.unwrap().note, "another");
 
     // Nobody else can change the key of a new value.

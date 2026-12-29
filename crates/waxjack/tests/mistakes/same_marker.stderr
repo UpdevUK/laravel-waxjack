@@ -1,0 +1,5 @@
+error: another column has this name already; each encrypted column needs its own
+  --> tests/mistakes/same_marker.rs:11:34
+   |
+11 |     pub second: Ciphered<String, UserEmail>,
+   |                                  ^^^^^^^^^

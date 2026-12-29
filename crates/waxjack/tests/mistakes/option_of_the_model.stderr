@@ -1,0 +1,5 @@
+error: expected `table = ".."` or `blind_indexes = ".."`
+ --> tests/mistakes/option_of_the_model.rs:6:11
+  |
+6 | #[waxjack(tabel = "members")]
+  |           ^^^^^

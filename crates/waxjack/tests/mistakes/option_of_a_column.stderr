@@ -1,0 +1,5 @@
+error: expected `column = ".."`
+ --> tests/mistakes/option_of_a_column.rs:9:17
+  |
+9 |     #[encrypted(colum = "mail")]
+  |                 ^^^^^

@@ -1,0 +1,11 @@
+error: `email` is encrypted, so it must not be sent to a page by accident: add `#[serde(skip)]`, and send the plain value yourself where it's needed
+ --> tests/mistakes/serialized.rs:8:9
+  |
+8 |     pub email: Ciphered<String, UserEmail>,
+  |         ^^^^^
+
+error: `phone` is encrypted, so it must not be sent to a page by accident: add `#[serde(skip)]`, and send the plain value yourself where it's needed
+ --> tests/mistakes/serialized.rs:9:9
+  |
+9 |     pub phone: Option<Sealed<String, UserPhone>>,
+  |         ^^^^^

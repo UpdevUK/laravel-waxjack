@@ -1,10 +1,18 @@
 //! Runs each test on SQLite, PostgreSQL, MySQL and MariaDB.
+#![allow(
+    dead_code,
+    unused_imports,
+    unused_macros,
+    reason = "each test binary uses a part of it"
+)]
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use laravel::Application;
 use laravel::config::database::{ConnectionConfig, Database};
 use laravel::db::{AssertSqlSafe, DatabaseManager};
+use laravel::foundation::ApplicationBuilder;
+use laravel_waxjack::WaxjackServiceProvider;
 
 /// Turns test functions into one test per database. Each gets an empty database of its own.
 ///
@@ -47,14 +55,24 @@ macro_rules! on_each_database {
 }
 pub(crate) use on_each_database;
 
+/// The key of the tests. It protects nothing.
+pub const KEY: &str = "46414b452d544553542d4b45592d4e4f542d464f522d50524f44554354494f4e";
+
 pub fn app(connection: ConnectionConfig) -> Application {
+    configure(connection).create()
+}
+
+pub fn configure(connection: ConnectionConfig) -> ApplicationBuilder {
     Application::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_env("WAXJACK_KEY", KEY)
+        .with_providers(|providers| {
+            providers.add(WaxjackServiceProvider);
+        })
         .with_config(move |config, _| {
             config.database.default = "app".into();
             config.database.add_connection("app", connection);
         })
-        .create()
 }
 
 pub fn sqlite() -> ConnectionConfig {

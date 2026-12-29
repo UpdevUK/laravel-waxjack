@@ -1,0 +1,5 @@
+error: only a `Ciphered` or `Sealed` column takes this attribute
+ --> tests/mistakes/option_of_a_plain_column.rs:8:5
+  |
+8 |     #[encrypted(column = "mail")]
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

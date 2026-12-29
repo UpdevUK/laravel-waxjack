@@ -1,0 +1,197 @@
+use std::fmt;
+
+use base64ct::Encoding;
+use hkdf::Hkdf;
+use hmac::{Hmac, KeyInit, Mac};
+use sha2::{Sha256, Sha384};
+use zeroize::Zeroizing;
+
+use crate::{JsonPath, KeyError, Place};
+
+/// The column whose keys the compound indexes of a table use.
+pub const COMPOUND_INDEXES: &str = "special__compound__indexes";
+
+// What keeps the three kinds of derived key apart. The values are CipherSweet's.
+const FIELD_ENCRYPTION: [u8; 32] = [0xb4; 32];
+const BLIND_INDEX: [u8; 32] = [0x7e; 32];
+const JSON_LEAF: [u8; 32] = [
+    0xd9, 0xa7, 0x36, 0xff, 0x8e, 0xb9, 0xd8, 0xcc, 0x6d, 0xd2, 0xf9, 0x1a, 0x6e, 0x55, 0xe7, 0x8e, 0x44, 0x43, 0x37,
+    0x36, 0x57, 0x3b, 0x4e, 0xda, 0x34, 0xbb, 0x23, 0x46, 0x09, 0xc8, 0xb6, 0xa5,
+];
+
+const KEY_LENGTH: usize = 32;
+
+/// The key of an application. Every other key is derived from it.
+#[derive(Clone)]
+pub struct RootKey(Zeroizing<Vec<u8>>);
+
+impl RootKey {
+    /// Reads a key as an environment variable holds it: 64 hex digits, 44 base64url characters or 32 raw bytes.
+    ///
+    /// Nothing is trimmed. The time it takes doesn't depend on the characters.
+    ///
+    /// # Errors
+    ///
+    /// If the text is empty or has none of these forms.
+    pub fn parse(text: &str) -> Result<Self, KeyError> {
+        let bytes = match text.len() {
+            0 => return Err(KeyError::Empty),
+            64 => base16ct::mixed::decode_vec(text).map_err(|_| KeyError::Malformed)?,
+            44 => base64ct::Base64Url::decode_vec(text).map_err(|_| KeyError::Malformed)?,
+            KEY_LENGTH => text.as_bytes().to_vec(),
+            _ => return Err(KeyError::Malformed),
+        };
+        let bytes = Zeroizing::new(bytes);
+
+        // 44 base64url characters are 31, 32 or 33 bytes, depending on the padding.
+        if bytes.len() == KEY_LENGTH {
+            Ok(Self(bytes))
+        } else {
+            Err(KeyError::Malformed)
+        }
+    }
+
+    /// Takes the bytes of a key file as they are, a final newline included, as CipherSweet's `FileProvider` does.
+    ///
+    /// # Errors
+    ///
+    /// If there are fewer than 32 bytes. CipherSweet accepts any length, even an empty file.
+    pub fn from_file(bytes: Vec<u8>) -> Result<Self, KeyError> {
+        match bytes.len() {
+            0 => Err(KeyError::Empty),
+            1..KEY_LENGTH => Err(KeyError::TooShort(bytes.len())),
+            _ => Ok(Self(Zeroizing::new(bytes))),
+        }
+    }
+
+    /// Like [`Self::from_file`], for a key that only has to open old values. It may be shorter than 32 bytes, so that
+    /// data under a weak key can be moved to a proper one.
+    ///
+    /// # Errors
+    ///
+    /// If there are no bytes.
+    pub fn from_previous_file(bytes: Vec<u8>) -> Result<Self, KeyError> {
+        if bytes.is_empty() {
+            Err(KeyError::Empty)
+        } else {
+            Ok(Self(Zeroizing::new(bytes)))
+        }
+    }
+
+    /// Makes a new random key.
+    ///
+    /// # Errors
+    ///
+    /// If the operating system gives no random bytes.
+    pub fn generate() -> Result<Self, KeyError> {
+        let mut bytes = Zeroizing::new(vec![0; KEY_LENGTH]);
+        getrandom::fill(&mut bytes).map_err(|_| KeyError::Entropy)?;
+
+        Ok(Self(bytes))
+    }
+
+    /// The key itself as hex digits, for writing it to a configuration file.
+    pub fn expose_hex(&self) -> Zeroizing<String> {
+        Zeroizing::new(base16ct::lower::encode_string(&self.0))
+    }
+
+    /// Eight hex digits that tell keys apart. They reveal nothing about the key.
+    pub fn id(&self) -> String {
+        let id = derive(&self.0, None, &[b"laravel-waxjack key id"]);
+
+        base16ct::lower::encode_string(&id[..4])
+    }
+
+    /// The key that encrypts a column.
+    pub fn field(&self, place: Place<'_>) -> FieldKey {
+        FieldKey(derive(
+            &self.0,
+            Some(place.table.as_bytes()),
+            &[&FIELD_ENCRYPTION, place.column.as_bytes()],
+        ))
+    }
+
+    /// The key of a blind index. A compound index has [`COMPOUND_INDEXES`] as its column.
+    pub fn index(&self, place: Place<'_>, name: &str) -> IndexKey {
+        let root = derive(
+            &self.0,
+            Some(place.table.as_bytes()),
+            &[&BLIND_INDEX, place.column.as_bytes()],
+        );
+        let mut mac = Hmac::<Sha256>::new_from_slice(root.as_ref()).expect("HMAC takes a key of any length");
+        mac.update(&pack(&[
+            place.table.as_bytes(),
+            place.column.as_bytes(),
+            name.as_bytes(),
+        ]));
+
+        IndexKey(Zeroizing::new(mac.finalize().into_bytes().into()))
+    }
+}
+
+impl fmt::Debug for RootKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("RootKey(..)")
+    }
+}
+
+/// The key that encrypts one column, or one leaf of a JSON column.
+#[derive(Clone)]
+pub struct FieldKey(Zeroizing<[u8; KEY_LENGTH]>);
+
+impl FieldKey {
+    /// The key of one leaf, if this is the key of a JSON column.
+    pub fn json_leaf(&self, path: JsonPath) -> Self {
+        Self(derive(self.0.as_ref(), None, &[&JSON_LEAF, path.flat().as_bytes()]))
+    }
+
+    /// The key itself, for a [`Backend`](crate::Backend).
+    pub fn expose(&self) -> &[u8; KEY_LENGTH] {
+        &self.0
+    }
+}
+
+impl fmt::Debug for FieldKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("FieldKey(..)")
+    }
+}
+
+/// The key of one blind index.
+#[derive(Clone)]
+pub struct IndexKey(Zeroizing<[u8; KEY_LENGTH]>);
+
+impl IndexKey {
+    /// The key itself, for a [`Backend`](crate::Backend).
+    pub fn expose(&self) -> &[u8; KEY_LENGTH] {
+        &self.0
+    }
+}
+
+impl fmt::Debug for IndexKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("IndexKey(..)")
+    }
+}
+
+/// HKDF-SHA384 with 32 bytes of output.
+pub(crate) fn derive(key: &[u8], salt: Option<&[u8]>, info: &[&[u8]]) -> Zeroizing<[u8; KEY_LENGTH]> {
+    let mut derived = Zeroizing::new([0; KEY_LENGTH]);
+    Hkdf::<Sha384>::new(salt, key)
+        .expand_multi_info(info, derived.as_mut())
+        .expect("HKDF-SHA384 gives up to 12,240 bytes");
+
+    derived
+}
+
+/// Joins parts so that no two lists give the same bytes: the number of parts, then each with its length.
+pub(crate) fn pack(parts: &[&[u8]]) -> Vec<u8> {
+    let count = u32::try_from(parts.len()).expect("callers pass a handful of parts");
+    let mut packed = count.to_le_bytes().to_vec();
+    for part in parts {
+        packed.extend((part.len() as u64).to_le_bytes());
+        packed.extend_from_slice(part);
+    }
+
+    packed
+}

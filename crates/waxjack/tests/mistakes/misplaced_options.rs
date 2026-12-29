@@ -1,7 +1,7 @@
 use laravel::model::model;
 use laravel_waxjack::{Ciphered, Waxjack};
 
-#[model]
+#[model(hooks)]
 #[derive(Waxjack)]
 #[encrypted(table = "members")]
 pub struct User {

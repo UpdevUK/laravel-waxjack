@@ -15,7 +15,7 @@ pub mod members {
     use laravel::model::model;
 
     /// A member, whose table and columns had other names once.
-    #[model(table = "users")]
+    #[model(table = "users", hooks)]
     #[derive(laravel_waxjack::Waxjack)]
     #[waxjack(blind_indexes = "member_indexes")]
     #[waxjack(table = "members")]
@@ -43,7 +43,7 @@ struct Listed {
 }
 
 /// A model without an encrypted column is fine too.
-#[model]
+#[model(hooks)]
 #[derive(Waxjack)]
 pub struct Plain {
     /// The key.

@@ -5,7 +5,7 @@ pub mod columns {
     pub struct UserNote;
 }
 
-#[model]
+#[model(hooks)]
 #[derive(Waxjack)]
 pub struct User {
     pub id: i64,

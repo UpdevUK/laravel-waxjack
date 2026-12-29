@@ -71,8 +71,13 @@ pub struct WaxjackConfig {
     /// How to read key files. It may be left out for files of exactly 32 bytes.
     #[env("WAXJACK_FILE_FORMAT")]
     pub file_format: Option<KeyFileFormat>,
-    /// Whether a model with blind indexes may only be saved inside a database transaction, so that a value and its
-    /// index can't get apart.
+    /// Whether a value with a blind index can only be saved inside a database transaction, so that a row and its index
+    /// can't get apart.
+    ///
+    /// Without it, a request that ends in the middle of a save can leave a row that no search finds.
+    ///
+    /// While `APP_ENV` is `testing`, only the requests that a test sends need a transaction. What a test saves itself
+    /// doesn't, so factories work as usual.
     #[env("WAXJACK_REQUIRE_TRANSACTION", default = true)]
     pub require_transaction: bool,
     /// Columns, such as `users.email`, whose plaintext may still be read while a table is being encrypted. What a model

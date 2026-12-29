@@ -3,6 +3,7 @@
 mod column;
 mod config;
 mod fill;
+mod index;
 mod keys;
 #[cfg_attr(
     not(all(test, feature = "database-sqlite")),
@@ -13,7 +14,11 @@ mod model;
 mod plaintext;
 mod provider;
 mod schema;
+mod slow;
 mod source;
+mod stored;
+mod transaction;
+mod upkeep;
 mod value;
 
 // The test helpers are shared with the integration tests, which know this crate by its name.
@@ -27,18 +32,19 @@ mod support;
 /// Keys, ciphers and blind index hashes, for key providers and backends of the application's own.
 pub use laravel_waxjack_engine as engine;
 
-/// Makes the encrypted columns of a model work. Put it under `#[model]`.
+/// Makes the encrypted columns of a model work. Put it under `#[model(hooks)]`.
 ///
 /// ```
 /// use laravel::model::model;
 /// use laravel_waxjack::{Ciphered, Waxjack};
 ///
-/// #[model]
+/// #[model(hooks)]
 /// #[derive(Waxjack)]
 /// pub struct User {
 ///     pub id: i64,
 ///     pub name: String,
 ///     #[serde(skip)]
+///     #[blind_index(email_index, lowercase)]
 ///     pub email: Ciphered<String, UserEmail>,
 ///     #[serde(skip)]
 ///     pub phone: Option<Ciphered<String, UserPhone>>,
@@ -53,6 +59,55 @@ pub use laravel_waxjack_engine as engine;
 ///
 /// Whatever is written through the model is encrypted: `create!`, `update!`, `insert`, `upsert`, factories and fill
 /// structs. The untyped query builder writes what it's given. [`is_ciphertext`] lets the database refuse plaintext.
+///
+/// It also implements the model's `Hooks`, so a `create!` that forgets a column fails when it runs and not when it's
+/// compiled.
+///
+/// # Blind indexes
+///
+/// `#[blind_index(email_index)]` makes a column searchable. Each index has a name and stores a keyed hash of the value in
+/// the [index table](blind_indexes). A NULL has no hash.
+///
+/// Before hashing, a value can go through steps, so that a search finds other spellings too. They run in the given
+/// order:
+///
+/// | Step | Keeps |
+/// | --- | --- |
+/// | `lowercase` | the value with the letters A to Z in lower case |
+/// | `alpha`, `alphanumeric`, `digits_only` | only these characters of ASCII |
+/// | `first_character` | the first byte |
+/// | `last_four_digits` | the last four digits, with zeros in front if there are fewer |
+/// | `with = path::to::function` | what a `fn(&[u8]) -> Vec<u8>` returns |
+///
+/// More options:
+///
+/// - `bits = 32`: the size of the hash, 256 if you leave it out. Rows with equal values always have equal hashes. With
+///   few bits other values share them too, which tells less to someone who reads the database, and a search has to
+///   check what it finds.
+/// - `fast`: a quick hash. The slow one takes a noticeable moment, so that nobody with the key can try out all values of
+///   a phone number or a name. Use the quick one for values that can't be guessed, such as long random tokens.
+/// - `cost(opslimit = 4, memlimit = 33_554_432)`, or `cost(iterations = 50_000)` for the `fips` backend: a slower hash
+///   than the default, which is also the minimum.
+/// - `name = "email_index"`: the name in the index table. The hash depends on it, so set it when you rename the index.
+///
+/// The index rows are written with the model, so an indexed value must be saved inside a transaction:
+///
+/// ```no_run
+/// # use laravel::model::{create, model};
+/// # use laravel_waxjack::{Ciphered, Waxjack};
+/// # #[model(hooks)]
+/// # #[derive(Waxjack)]
+/// # pub struct User { pub id: i64, #[serde(skip)] #[blind_index(email_index)] pub email: Ciphered<String, UserEmail> }
+/// use laravel::db;
+///
+/// # async fn register() -> laravel::Result<()> {
+/// let user = db::transaction(async |_| create!(User { email: "rob@example.com" }).await).await?;
+/// # Ok(())
+/// # }
+/// ```
+///
+/// Outside one the write fails, and nothing is saved. Otherwise a browser that disconnects could leave a row that no
+/// search finds. See [`WaxjackConfig::require_transaction`].
 ///
 /// # Options of the model
 ///
@@ -83,5 +138,8 @@ pub mod __private {
     pub use inventory;
 
     pub use crate::column::Field;
+    pub use crate::index::{Index, IndexColumn, on_text};
     pub use crate::model::{NotEncrypted, Probe, Registration};
+    pub use crate::stored::{Stored, seal_again};
+    pub use crate::upkeep::{before_create, before_update};
 }

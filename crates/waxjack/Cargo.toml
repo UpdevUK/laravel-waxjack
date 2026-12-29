@@ -32,6 +32,10 @@ name = "configuration"
 required-features = ["database-sqlite"]
 
 [[test]]
+name = "derive"
+required-features = ["database-sqlite"]
+
+[[test]]
 name = "mistakes"
 required-features = ["database-sqlite"]
 

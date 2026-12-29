@@ -1,5 +1,7 @@
 //! What a model says about its encrypted columns.
 
+use proc_macro2::{TokenStream, TokenTree};
+use quote::ToTokens;
 use syn::meta::ParseNestedMeta;
 use syn::punctuated::Punctuated;
 use syn::{
@@ -51,14 +53,17 @@ impl<'a> Model<'a> {
             ));
         };
 
+        let mut errors = Errors::default();
         let mut model = Self {
             ident: &input.ident,
             vis: &input.vis,
-            options: ModelOptions::parse(&input.attrs)?,
+            options: ModelOptions::parse(&input.attrs).unwrap_or_else(|error| {
+                errors.push(error);
+                ModelOptions::default()
+            }),
             columns: Vec::new(),
             others: Vec::new(),
         };
-        let mut errors = Errors::default();
         for field in &fields.named {
             match Column::parse(field) {
                 Ok(Some(column)) => model.columns.push(column),
@@ -83,6 +88,11 @@ impl<'a> Model<'a> {
 impl ModelOptions {
     fn parse(attributes: &[Attribute]) -> Result<Self> {
         let mut options = Self::default();
+        refuse(
+            attributes,
+            "encrypted",
+            "this belongs on a column; a model takes `#[waxjack(..)]`",
+        )?;
         each_option(attributes, "waxjack", |meta| {
             if meta.path.is_ident("table") {
                 set(&mut options.table, &meta)
@@ -100,19 +110,24 @@ impl ModelOptions {
 impl<'a> Column<'a> {
     fn parse(field: &'a Field) -> Result<Option<Self>> {
         let ident = field.ident.as_ref().expect("the fields have names");
+        refuse(
+            &field.attrs,
+            "waxjack",
+            "this belongs on the model; a column takes `#[encrypted(..)]`",
+        )?;
         let inner = arguments_of(&field.ty, &["Option"]).and_then(|arguments| arguments.first().copied());
         let Some(arguments) = arguments_of(inner.unwrap_or(&field.ty), &["Ciphered", "Sealed"]) else {
-            return match field
-                .attrs
-                .iter()
-                .find(|attribute| attribute.path().is_ident("encrypted"))
-            {
-                Some(attribute) => {
-                    let message = "only a `Ciphered` or `Sealed` column takes this attribute";
-                    Err(Error::new_spanned(attribute, message))
-                }
-                None => Ok(None),
-            };
+            if names_encrypted_type(field.ty.to_token_stream()) {
+                let message = "an encrypted column is a `Ciphered<..>`, a `Sealed<..>` or an `Option` of one of them";
+                return Err(Error::new_spanned(&field.ty, message));
+            }
+            refuse(
+                &field.attrs,
+                "encrypted",
+                "only a `Ciphered` or `Sealed` column takes this attribute",
+            )?;
+
+            return Ok(None);
         };
 
         let [value, Type::Path(marker)] = arguments[..] else {
@@ -170,6 +185,23 @@ impl Errors {
     fn finish<T>(self, value: T) -> Result<T> {
         self.0.map_or(Ok(value), Err)
     }
+}
+
+/// Fails if there is an attribute with this name. Otherwise it would have no effect, and nobody would know.
+fn refuse(attributes: &[Attribute], name: &str, message: &str) -> Result<()> {
+    attributes
+        .iter()
+        .find(|attribute| attribute.path().is_ident(name))
+        .map_or(Ok(()), |attribute| Err(Error::new_spanned(attribute, message)))
+}
+
+/// Whether `Ciphered` or `Sealed` is anywhere in a type.
+fn names_encrypted_type(ty: TokenStream) -> bool {
+    ty.into_iter().any(|token| match token {
+        TokenTree::Ident(ident) => ident == "Ciphered" || ident == "Sealed",
+        TokenTree::Group(group) => names_encrypted_type(group.stream()),
+        _ => false,
+    })
 }
 
 /// Calls a function for each option in the attributes with this name.

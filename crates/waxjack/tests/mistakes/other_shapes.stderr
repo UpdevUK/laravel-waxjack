@@ -1,0 +1,45 @@
+error: an encrypted column is a `Ciphered<..>`, a `Sealed<..>` or an `Option` of one of them
+  --> tests/mistakes/other_shapes.rs:13:17
+   |
+13 |     pub emails: Vec<Ciphered<String, UserEmail>>,
+   |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: an encrypted column is a `Ciphered<..>`, a `Sealed<..>` or an `Option` of one of them
+  --> tests/mistakes/other_shapes.rs:15:16
+   |
+15 |     pub phone: Option<Option<Sealed<String, UserPhone>>>,
+   |                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: this derive declares the column's type, so it needs a plain name such as `UserEmail`
+  --> tests/mistakes/other_shapes.rs:17:32
+   |
+17 |     pub note: Ciphered<String, columns::UserNote>,
+   |                                ^^^^^^^^^^^^^^^^^
+
+error[E0277]: the trait bound `UserNote: ColumnSpec` is not satisfied
+  --> tests/mistakes/other_shapes.rs:17:15
+   |
+17 |     pub note: Ciphered<String, columns::UserNote>,
+   |               --------^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |               |
+   |               unsatisfied trait bound
+   |               required by a bound introduced by this call
+   |
+help: the trait `ColumnSpec` is not implemented for `UserNote`
+  --> tests/mistakes/other_shapes.rs:5:5
+   |
+ 5 |     pub struct UserNote;
+   |     ^^^^^^^^^^^^^^^^^^^
+help: the trait `laravel::db::Decode` is conditionally implemented for `Ciphered<T, S>`
+  --> src/value.rs
+   |
+   | impl<T: Plaintext, S: ColumnSpec<Value = T>> Decode for Ciphered<T, S> {
+   | ^^^^^^^^^^^^^^^^^^^^^^---------------------^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |                       |
+   |                       unsatisfied requirement introduced here: `UserNote: ColumnSpec`
+   = note: required for `Ciphered<std::string::String, UserNote>` to implement `laravel::db::Decode`
+note: required by a bound in `Row::try_get`
+  --> $CARGO/laravel-rust-database-$VERSION/src/db/row.rs
+   |
+   |     pub fn try_get<'a, T: Decode>(&self, index: impl Into<ColumnIndex<'a>>) -> Result<T> {
+   |                           ^^^^^^ required by this bound in `Row::try_get`

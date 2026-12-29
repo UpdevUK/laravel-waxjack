@@ -3,10 +3,13 @@ use laravel_waxjack::{Ciphered, Waxjack};
 
 #[model]
 #[derive(Waxjack)]
+#[encrypted(table = "members")]
 pub struct User {
     pub id: i64,
+    #[encrypted(column = "full_name")]
+    pub name: String,
     #[serde(skip)]
-    #[encrypted(colum = "mail")]
+    #[waxjack(column = "mail")]
     pub email: Ciphered<String, UserEmail>,
 }
 

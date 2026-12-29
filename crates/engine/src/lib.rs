@@ -24,6 +24,7 @@
 
 mod backend;
 mod binding;
+mod conformance;
 mod error;
 mod json;
 mod key;
@@ -32,6 +33,7 @@ mod ring;
 
 pub use backend::{Backend, Boring, FipsAlgorithms, Nacl};
 pub use binding::Binding;
+pub use conformance::check_backend;
 pub use error::{BackendFault, KeyError, OpenError, SealError};
 pub use json::{JsonKey, JsonPath};
 pub use key::{COMPOUND_INDEXES, FieldKey, IndexKey, RootKey};

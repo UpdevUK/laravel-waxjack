@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use crate::ring::{MINIMUM_BODY, is_base64url, is_prefix};
-use crate::{Backend, BackendFault, OpenError, Place, RootKey};
+use crate::{Backend, BackendFault, IndexError, IndexKey, OpenError, Place, RootKey, SlowCost};
 
 /// Tests whether a custom backend does what [`Backend`] requires. The backends of this crate pass.
 ///
@@ -84,6 +84,31 @@ pub fn check_backend(backend: &dyn Backend) -> Result<(), BackendFault> {
             if !is_refused(&altered) {
                 return Err(BackendFault::Altered);
             }
+        }
+    }
+
+    check_blind_index(backend)
+}
+
+fn check_blind_index(backend: &dyn Backend) -> Result<(), BackendFault> {
+    let place = Place {
+        table: "table",
+        column: "column",
+    };
+    let root = RootKey::from_file(vec![1; 32]).expect("32 bytes are enough");
+    let (key, other_key) = (root.index(place, "index"), root.index(place, "other index"));
+
+    let fast = |key: &IndexKey, input: &[u8]| backend.index_fast(key, input, 256);
+    let slow = |key: &IndexKey, input: &[u8]| backend.index_slow(key, input, 256, SlowCost::default());
+    for hash in [&fast as &dyn Fn(&IndexKey, &[u8]) -> Result<Vec<u8>, IndexError>, &slow] {
+        let hash = |key, input| hash(key, input).map_err(|_| BackendFault::BlindIndex);
+        let value = hash(&key, b"a value")?;
+        if value.len() < 32
+            || value != hash(&key, b"a value")?
+            || value == hash(&key, b"another value")?
+            || value == hash(&other_key, b"a value")?
+        {
+            return Err(BackendFault::BlindIndex);
         }
     }
 

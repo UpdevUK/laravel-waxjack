@@ -5,9 +5,9 @@ use laravel::db::{self, Builder, Connection, FromRow, Row, Values, col};
 use laravel::event::{Dispatcher, Event};
 use laravel::model::{Changes, Created, Deleted, Draft, Updated};
 
-use crate::Waxjack;
 use crate::index::{Entry, Index, Input};
 use crate::transaction::{self, NoTransaction};
+use crate::{Waxjack, bound};
 
 /// What the `creating` hook of a model with encrypted columns has to do.
 ///
@@ -40,14 +40,15 @@ use crate::transaction::{self, NoTransaction};
 ///
 ///     async fn updating(&mut self, changes: &Changes<Self>) -> laravel::Result<()> {
 ///         self.email = Ciphered::new(self.email.trim().to_owned())?;
-///         before_update(self, changes)
+///         before_update(self, changes).await
 ///     }
 /// }
 /// ```
 ///
 /// # Errors
 ///
-/// If the model has a blind index and there is no transaction, or if an encrypted column would get plaintext.
+/// If the model has a blind index and there is no transaction, if an encrypted column would get plaintext, or if a column
+/// that an encrypted one is bound to isn't set.
 pub fn before_create<M: Waxjack>(draft: &mut Draft<M>) -> laravel::Result<()> {
     if let Some(column) = first_column::<M>()
         && transaction::is_required()
@@ -60,6 +61,7 @@ pub fn before_create<M: Waxjack>(draft: &mut Draft<M>) -> laravel::Result<()> {
         }
     }
 
+    bound::make_key(draft);
     M::__seal_again(draft)
 }
 
@@ -68,11 +70,19 @@ pub fn before_create<M: Waxjack>(draft: &mut Draft<M>) -> laravel::Result<()> {
 /// A column that was set to the value it has already keeps its ciphertext. So it isn't one of the changes that listeners
 /// see, and an update without another change sends no query. If a previous key made the ciphertext, a new one is written.
 ///
+/// If the update changes a column that an encrypted one is bound to, the encrypted value is sealed again in the same
+/// update. That takes a query first, which reads the row and locks it, because the model can be out of date. The model
+/// then gets the values that the row has now. The changes list them too if they are new.
+///
 /// # Errors
 ///
-/// If the update changes an indexed column and there is no transaction on the connection of the row, or if an encrypted
-/// column would get plaintext.
-pub fn before_update<M: Waxjack>(model: &mut M, changes: &Changes<M>) -> laravel::Result<()> {
+/// If the update changes an indexed column, or has to read the row, and there is no transaction on the connection of the
+/// row. Also if an encrypted column would get plaintext or a value for another row.
+pub async fn before_update<M: Waxjack>(model: &mut M, changes: &Changes<M>) -> laravel::Result<()> {
+    if !M::BOUND.is_empty() {
+        let connection = connection_of(model)?;
+        bound::catch_up(model, changes, &connection).await?;
+    }
     M::__settle(model, changes)?;
 
     // The model and not the changes, because a hook of the application can have set more columns.
@@ -99,6 +109,8 @@ pub(crate) fn listen<M: Waxjack>(events: &mut Dispatcher) {
             .listen_at_dispatch(created::<M>)
             .listen_at_dispatch(updated::<M>)
             .listen_at_dispatch(deleted::<M>);
+    } else if !M::BOUND.is_empty() {
+        events.listen_at_dispatch(updated::<M>);
     }
 }
 
@@ -131,6 +143,7 @@ async fn created<M: Waxjack>(event: Event<Created<M>>) -> laravel::Result<()> {
 async fn updated<M: Waxjack>(event: Event<Updated<M>>) -> laravel::Result<()> {
     let model = &event.model;
     let connection = connection_of(model)?;
+    bound::check_ties(model, &event.changes)?;
 
     let is_changed = |index: &&Index<M>| event.changes.columns().any(|column| index.covers(column));
     let mut indexes: Vec<_> = M::INDEXES.iter().filter(is_changed).collect();
@@ -198,13 +211,8 @@ async fn refresh_locked<M: Waxjack>(
     indexes: Vec<&'static Index<M>>,
     leftovers: Leftovers,
 ) -> laravel::Result<()> {
-    let mut columns: Vec<_> = indexes
-        .iter()
-        .flat_map(|index| index.columns)
-        .map(|column| column.column)
-        .collect();
-    columns.sort_unstable();
-    columns.dedup();
+    let covered = indexes.iter().flat_map(|index| index.columns);
+    let columns = bound::with_sources::<M>(covered.map(|column| column.column));
     let row: Option<Reread<M>> = connection
         .table(M::META.table)
         .select(columns)

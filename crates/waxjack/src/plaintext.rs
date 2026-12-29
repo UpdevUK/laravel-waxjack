@@ -97,7 +97,7 @@ impl Warned {
 mod tests {
     use super::{Plaintext, lists};
     use crate::column::Field;
-    use crate::engine::Place;
+    use crate::engine::{Binding, Place};
 
     #[test]
     fn a_listed_column_is_named_by_its_current_table() {
@@ -109,6 +109,8 @@ mod tests {
                 table: "members",
                 column: "mail",
             },
+            binding: Binding::None,
+            sources: &[],
         };
 
         assert!(lists(&["shop.orders.note".into(), "shop.users.email".into()], &field));

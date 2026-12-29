@@ -6,8 +6,9 @@ use laravel::model::FillValue;
 use laravel::str::{Ulid, Uuid};
 use laravel::time::civil::Date;
 
+use crate::bound::Tie;
 use crate::plaintext::Closed;
-use crate::{Ciphered, ColumnSpec, IndexedEnum, Plaintext, Sealed};
+use crate::{BoundSpec, Ciphered, ColumnSpec, IndexedEnum, Plaintext, RowValue, Sealed};
 
 /// A plain value on its way into an encrypted column.
 ///
@@ -67,6 +68,51 @@ pub fn secret<V>(value: V) -> Secret<V> {
 #[derive(Clone, Copy)]
 pub struct Secret<V>(V);
 
+impl<V> Secret<V> {
+    /// Seals the value for one row, if the column is bound to other columns with `#[encrypted(bind = "..")]`.
+    ///
+    /// `create!` and `update!` find the row by themselves. `insert`, `upsert` and updates with a query need the values of
+    /// those columns, because nothing else tells them which row the value goes to:
+    ///
+    /// ```
+    /// # use laravel::model::{model, row};
+    /// # use laravel_waxjack::{Ciphered, Waxjack, secret};
+    /// #[model(hooks)]
+    /// #[derive(Waxjack)]
+    /// pub struct Patient {
+    ///     pub id: i64,
+    ///     pub clinic: String,
+    ///     #[serde(skip)]
+    ///     #[encrypted(bind(clinic, id))]
+    ///     pub note: Ciphered<String, PatientNote>,
+    /// }
+    ///
+    /// # async fn import() -> laravel::Result<()> {
+    /// Patient::insert([row!(Patient { id: 7, clinic: "north", note: secret("calm").for_row(("north", 7)) })]).await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// Such a value can't be read in any other row. `create!` and `update!` refuse one that belongs to another. The other
+    /// writes can't tell.
+    pub fn for_row<R>(self, row: R) -> SecretForRow<V, R> {
+        SecretForRow { value: self.0, row }
+    }
+}
+
+/// What [`Secret::for_row`] returns.
+#[derive(Clone, Copy)]
+pub struct SecretForRow<V, R> {
+    value: V,
+    row: R,
+}
+
+impl<V, R> fmt::Debug for SecretForRow<V, R> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SecretForRow(..)")
+    }
+}
+
 impl<V> fmt::Debug for Secret<V> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("Secret(..)")
@@ -124,6 +170,35 @@ macro_rules! fill {
                 let value: Option<T> = self.0.into_plain();
 
                 async move { value.map($column::new).transpose() }
+            }
+        }
+
+        impl<V, R, T: Plaintext, S: BoundSpec<Value = T>> FillValue<$column<T, S>> for SecretForRow<V, R>
+        where
+            V: IntoPlain<T> + Send,
+            R: RowValue<S::Row> + Send,
+        {
+            fn fill(self) -> impl Future<Output = laravel::Result<$column<T, S>>> + Send + 'static {
+                let (value, sources) = (self.value.into_plain(), self.row.into_values());
+
+                async move { $column::seal_with(value, Tie::Ready(S::FIELD.aad(&sources?)?)) }
+            }
+        }
+
+        impl<V, R, T: Plaintext, S: BoundSpec<Value = T>> FillValue<Option<$column<T, S>>> for SecretForRow<V, R>
+        where
+            V: IntoPlain<Option<T>> + Send,
+            R: RowValue<S::Row> + Send,
+        {
+            fn fill(self) -> impl Future<Output = laravel::Result<Option<$column<T, S>>>> + Send + 'static {
+                let value: Option<T> = self.value.into_plain();
+                let sources = self.row.into_values();
+
+                async move {
+                    value
+                        .map(|value| $column::seal_with(value, Tie::Ready(S::FIELD.aad(&sources?)?)))
+                        .transpose()
+                }
             }
         }
     )+};

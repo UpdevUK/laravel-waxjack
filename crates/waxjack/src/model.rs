@@ -1,9 +1,11 @@
 use std::marker::PhantomData;
 
+use laravel::db::Row;
 use laravel::event::Dispatcher;
 use laravel::model::{Changes, Draft, Model};
 use thiserror::Error;
 
+use crate::bound::{BoundColumn, Patch};
 use crate::index::Index;
 use crate::upkeep;
 
@@ -15,6 +17,10 @@ pub trait Waxjack: Model {
     #[doc(hidden)]
     const INDEXES: &'static [Index<Self>];
 
+    /// The encrypted columns that are bound to others.
+    #[doc(hidden)]
+    const BOUND: &'static [BoundColumn<Self>];
+
     /// Whether PHP writes to the index table too, which has no `source` column then.
     #[doc(hidden)]
     const SHARED_WITH_PHP: bool;
@@ -24,6 +30,10 @@ pub trait Waxjack: Model {
 
     #[doc(hidden)]
     fn __settle(&mut self, changes: &Changes<Self>) -> laravel::Result<()>;
+
+    /// Reads the bound columns that a query selects, and those that they are bound to.
+    #[doc(hidden)]
+    fn __current(row: &Row) -> laravel::Result<Vec<Patch<Self>>>;
 }
 
 /// A model that the derive has announced, so that the service provider knows it.

@@ -13,6 +13,7 @@ inventory = "0.3"
 laravel = { package = "laravel-rust", version = "0.7", default-features = false, features = ["database"] }
 laravel-waxjack-engine.workspace = true
 laravel-waxjack-macros.workspace = true
+serde = { version = "1", default-features = false, features = ["std"] }
 thiserror.workspace = true
 tokio = { version = "1", default-features = false, features = ["sync"] }
 tracing = { version = "0.1", default-features = false }
@@ -24,6 +25,10 @@ serde_json = "1"
 tokio = { version = "1", features = ["macros", "rt", "time"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
 trybuild = "1"
+
+[[test]]
+name = "binding"
+required-features = ["database-sqlite"]
 
 [[test]]
 name = "columns"

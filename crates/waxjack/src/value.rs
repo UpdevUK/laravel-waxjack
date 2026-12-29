@@ -5,6 +5,7 @@ use std::{fmt, mem};
 
 use laravel::db::{Decode, Nullable, Row, Value};
 
+use crate::bound::{Tie, Unsealed};
 use crate::column::Opened;
 use crate::engine::Plaintext as _;
 use crate::{ColumnSpec, Plaintext};
@@ -30,6 +31,7 @@ pub struct Ciphered<T: Plaintext, S> {
     ciphertext: String,
     is_current: bool,
     is_plaintext: bool,
+    tie: Tie,
     column: PhantomData<fn() -> S>,
 }
 
@@ -37,33 +39,46 @@ impl<T: Plaintext, S: ColumnSpec<Value = T>> Ciphered<T, S> {
     /// Encrypts a value. The macros such as `create!` do that by themselves, so this is for hooks and other code that has
     /// to set the column of a model or a draft.
     ///
+    /// A value that is bound to other columns gets its row from [`before_create`](crate::before_create) or
+    /// [`before_update`](crate::before_update).
+    ///
     /// # Errors
     ///
     /// If there is no key.
     pub fn new(value: T) -> laravel::Result<Self> {
+        Self::seal_with(value, Tie::of_new(&S::FIELD)?)
+    }
+
+    pub(crate) fn seal_with(value: T, tie: Tie) -> laravel::Result<Self> {
         // It wipes the value when it's dropped, also if encrypting fails.
         let mut ciphered = Self {
             value,
             ciphertext: String::new(),
             is_current: true,
             is_plaintext: false,
+            tie,
             column: PhantomData,
         };
-        ciphered.ciphertext = S::FIELD.seal(&ciphered.value)?;
+        ciphered.ciphertext = S::FIELD.seal(&ciphered.value, ciphered.tie.aad())?;
 
         Ok(ciphered)
     }
 
-    pub(crate) fn open(ciphertext: String) -> laravel::Result<Self> {
-        let Opened { value, is_current } = S::FIELD.open(&ciphertext)?;
+    pub(crate) fn open(ciphertext: String, tie: Tie) -> laravel::Result<Self> {
+        let Opened { value, is_current } = S::FIELD.open(&ciphertext, tie.aad())?;
 
         Ok(Self {
             value,
             ciphertext,
             is_current,
             is_plaintext: false,
+            tie,
             column: PhantomData,
         })
+    }
+
+    pub(crate) const fn tie(&self) -> &Tie {
+        &self.tie
     }
 
     pub(crate) fn as_ciphertext(&self) -> &str {
@@ -102,17 +117,18 @@ impl<T: Plaintext, S: ColumnSpec<Value = T>> Ciphered<T, S> {
 impl<T: Plaintext, S: ColumnSpec<Value = T>> Decode for Ciphered<T, S> {
     fn decode(row: &Row, index: usize) -> laravel::Result<Self> {
         let mut ciphertext = S::FIELD.text(row, index)?;
+        let tie = Tie::of_row(&S::FIELD, row, index)?;
         // It's encrypted here, so that a copy of the value can't bring the plaintext to another row.
         if let Some(value) = S::FIELD.plaintext(&ciphertext)? {
             ciphertext.wipe();
-            let mut ciphered = Self::new(value)?;
+            let mut ciphered = Self::seal_with(value, tie)?;
             ciphered.is_current = false;
             ciphered.is_plaintext = true;
 
             return Ok(ciphered);
         }
 
-        Self::open(ciphertext)
+        Self::open(ciphertext, tie)
     }
 }
 
@@ -137,6 +153,7 @@ impl<T: Plaintext, S> Clone for Ciphered<T, S> {
             ciphertext: self.ciphertext.clone(),
             is_current: self.is_current,
             is_plaintext: self.is_plaintext,
+            tie: self.tie.clone(),
             column: PhantomData,
         }
     }
@@ -188,6 +205,7 @@ impl<T: Plaintext, S> Drop for Ciphered<T, S> {
 pub struct Sealed<T, S> {
     ciphertext: String,
     is_plaintext: bool,
+    tie: Tie,
     column: PhantomData<fn() -> (T, S)>,
 }
 
@@ -197,15 +215,24 @@ impl<T: Plaintext, S: ColumnSpec<Value = T>> Sealed<T, S> {
     /// # Errors
     ///
     /// If there is no key.
-    pub fn new(mut value: T) -> laravel::Result<Self> {
-        let ciphertext = S::FIELD.seal(&value);
+    pub fn new(value: T) -> laravel::Result<Self> {
+        Self::seal_with(value, Tie::of_new(&S::FIELD)?)
+    }
+
+    pub(crate) fn seal_with(mut value: T, tie: Tie) -> laravel::Result<Self> {
+        let ciphertext = S::FIELD.seal(&value, tie.aad());
         value.wipe();
 
         Ok(Self {
             ciphertext: ciphertext?,
             is_plaintext: false,
+            tie,
             column: PhantomData,
         })
+    }
+
+    pub(crate) const fn tie(&self) -> &Tie {
+        &self.tie
     }
 
     pub(crate) fn as_ciphertext(&self) -> &str {
@@ -218,7 +245,7 @@ impl<T: Plaintext, S: ColumnSpec<Value = T>> Sealed<T, S> {
     }
 
     pub(crate) fn to_ciphered(&self) -> laravel::Result<Ciphered<T, S>> {
-        let mut ciphered = Ciphered::open(self.ciphertext.clone())?;
+        let mut ciphered = Ciphered::open(self.ciphertext.clone(), self.tie.clone())?;
         ciphered.is_current &= !self.is_plaintext;
         ciphered.is_plaintext = self.is_plaintext;
 
@@ -232,7 +259,9 @@ impl<T: Plaintext, S: ColumnSpec<Value = T>> Sealed<T, S> {
     /// If the value can't be decrypted. The error names the column, and an [`OpenError`](crate::engine::OpenError) in its
     /// chain has the reason.
     pub fn open(&self) -> laravel::Result<T> {
-        S::FIELD.open(&self.ciphertext).map(|opened| opened.value)
+        S::FIELD
+            .open(&self.ciphertext, self.tie.aad())
+            .map(|opened| opened.value)
     }
 }
 
@@ -241,6 +270,7 @@ impl<T: Plaintext, S> From<Ciphered<T, S>> for Sealed<T, S> {
         Self {
             ciphertext: mem::take(&mut ciphered.ciphertext),
             is_plaintext: ciphered.is_plaintext,
+            tie: ciphered.tie.clone(),
             column: PhantomData,
         }
     }
@@ -249,10 +279,11 @@ impl<T: Plaintext, S> From<Ciphered<T, S>> for Sealed<T, S> {
 impl<T: Plaintext, S: ColumnSpec<Value = T>> Decode for Sealed<T, S> {
     fn decode(row: &Row, index: usize) -> laravel::Result<Self> {
         let mut ciphertext = S::FIELD.text(row, index)?;
+        let tie = Tie::of_row(&S::FIELD, row, index)?;
         // As in `Ciphered`.
         if let Some(value) = S::FIELD.plaintext(&ciphertext)? {
             ciphertext.wipe();
-            let mut sealed = Self::new(value)?;
+            let mut sealed = Self::seal_with(value, tie)?;
             sealed.is_plaintext = true;
 
             return Ok(sealed);
@@ -261,6 +292,7 @@ impl<T: Plaintext, S: ColumnSpec<Value = T>> Decode for Sealed<T, S> {
         Ok(Self {
             ciphertext,
             is_plaintext: false,
+            tie,
             column: PhantomData,
         })
     }
@@ -271,6 +303,7 @@ impl<T, S> Clone for Sealed<T, S> {
         Self {
             ciphertext: self.ciphertext.clone(),
             is_plaintext: self.is_plaintext,
+            tie: self.tie.clone(),
             column: PhantomData,
         }
     }
@@ -291,15 +324,25 @@ macro_rules! encrypted_column {
             }
         }
 
+        /// The framework writes the values of `create!`, `insert`, `upsert` and updates with a query like this. They can
+        /// be copies from another row.
         impl<T $(: $bound)?, S> From<$name<T, S>> for Value<'_> {
             fn from(mut value: $name<T, S>) -> Self {
-                Self::Text(Some(Cow::Owned(mem::take(&mut value.ciphertext))))
+                match value.tie {
+                    Tie::Ready(_) => Self::Text(Some(Cow::Owned(mem::take(&mut value.ciphertext)))),
+                    Tie::Kept(_, name) => Unsealed::Kept(name).into_value(),
+                    Tie::Waiting(name) => Unsealed::Waiting(name).into_value(),
+                }
             }
         }
 
+        /// The framework compares and writes the columns of a model like this.
         impl<'a, T $(: $bound)?, S> From<&'a $name<T, S>> for Value<'a> {
             fn from(value: &'a $name<T, S>) -> Self {
-                Self::Text(Some(Cow::Borrowed(&value.ciphertext)))
+                match value.tie {
+                    Tie::Ready(_) | Tie::Kept(..) => Self::Text(Some(Cow::Borrowed(&value.ciphertext))),
+                    Tie::Waiting(name) => Unsealed::Waiting(name).into_value(),
+                }
             }
         }
 
@@ -322,7 +365,7 @@ mod tests {
 
     use super::*;
     use crate::column::Field;
-    use crate::engine::{self, OpenError, Place, SealError};
+    use crate::engine::{self, Binding, OpenError, Place, SealError};
     use crate::plaintext::Closed;
     use crate::support;
 
@@ -369,6 +412,8 @@ mod tests {
                 table: "users",
                 column: "email",
             },
+            binding: Binding::None,
+            sources: &[],
         };
     }
 

@@ -54,7 +54,7 @@ impl Hooks for User {
             self.copy = Some(Ciphered::new(format!("{} was {}", self.name, self.email.as_str()))?);
         }
 
-        before_update(self, changes)
+        before_update(self, changes).await
     }
 }
 

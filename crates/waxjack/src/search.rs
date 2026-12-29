@@ -8,6 +8,7 @@ use std::ops::{BitAnd, BitOr};
 use laravel::db::{Builder, Condition, Expr, FromRow, IntoCondition, Row, col};
 use laravel::stream::TryStreamExt;
 
+use crate::column::NoSource;
 use crate::covered::Part;
 use crate::engine::{IndexHash, OpenError, Piece};
 use crate::index::{Bytes, Index};
@@ -481,7 +482,9 @@ fn in_table<M: Waxjack>(column: &str) -> Expr {
 }
 
 fn is_unreadable(error: &laravel::Error) -> bool {
-    error.chain().any(|cause| cause.is::<OpenError>())
+    error
+        .chain()
+        .any(|cause| cause.is::<OpenError>() || cause.is::<NoSource>())
 }
 
 fn report<M: Waxjack>(key: &M::Key, error: laravel::Error) {

@@ -10,6 +10,7 @@ use syn::{
     Token, Type, Visibility,
 };
 
+use crate::bind::{self, Binding};
 use crate::index::Index;
 
 pub(crate) struct Model<'a> {
@@ -46,6 +47,7 @@ pub(crate) struct Column<'a> {
 #[derive(Default)]
 pub(crate) struct ColumnOptions {
     pub(crate) column: Option<LitStr>,
+    pub(crate) binding: Binding,
 }
 
 impl<'a> Model<'a> {
@@ -99,6 +101,7 @@ impl<'a> Model<'a> {
         }
         model.check_index_names(&mut errors);
         model.check_compound_indexes(&mut errors);
+        model.check_bindings(&mut errors);
 
         errors.finish(model)
     }
@@ -157,6 +160,29 @@ impl Model<'_> {
             } else if parts.iter().all(|part| self.column(&part.column).is_none()) {
                 let message = "none of its columns is encrypted, so an ordinary database index does the same";
                 errors.push(Error::new(index.name.span(), message));
+            }
+        }
+    }
+
+    /// Checks the columns that others are bound to, and gives them the names of their fields.
+    fn check_bindings(&mut self, errors: &mut Errors) {
+        for position in 0..self.columns.len() {
+            for bound in 0..self.columns[position].options.binding.columns.len() {
+                let source = &self.columns[position].options.binding.columns[bound];
+                let span = source.column.span();
+                if self.columns.iter().any(|column| source.is(column.ident)) {
+                    let message = "a value can't be bound to an encrypted column, because its row holds no plain value \
+                                   to check";
+                    errors.push(Error::new(span, message));
+                    continue;
+                }
+                let fields = self.others.iter().filter_map(|field| field.ident.as_ref());
+                let Some(mut field) = fields.into_iter().find(|field| source.is(field)).cloned() else {
+                    errors.push(Error::new(span, "the model has no such column"));
+                    continue;
+                };
+                field.set_span(span);
+                self.columns[position].options.binding.columns[bound].column = field;
             }
         }
     }
@@ -258,16 +284,22 @@ impl<'a> Column<'a> {
 
 impl ColumnOptions {
     fn parse(attributes: &[Attribute]) -> Result<Self> {
-        let mut options = Self::default();
+        let mut column = None;
+        let mut binding = bind::Options::default();
         each_option(attributes, "encrypted", |meta| {
             if meta.path.is_ident("column") {
-                set_text(&mut options.column, &meta)
-            } else {
-                Err(meta.error("expected `column = \"..\"`"))
+                return set_text(&mut column, &meta);
             }
+            let message =
+                "expected `column = \"..\"`, `bind = \"..\"`, `bind(..)`, `aad = \"..\"` or `literal = \"..\"`";
+
+            binding.read(&meta).unwrap_or_else(|| Err(meta.error(message)))
         })?;
 
-        Ok(options)
+        Ok(Self {
+            column,
+            binding: binding.finish()?,
+        })
     }
 }
 

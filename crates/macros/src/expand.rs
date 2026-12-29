@@ -5,6 +5,7 @@ use quote::{ToTokens, format_ident, quote, quote_spanned};
 use syn::spanned::Spanned;
 use syn::{DeriveInput, Error, Field, Ident};
 
+use crate::bind::Form;
 use crate::index::{Cost, Covers, Hash, Index, Step};
 use crate::parse::{Column, Model, has_own_hooks};
 
@@ -29,6 +30,29 @@ pub(crate) fn model(model: &Model<'_>) -> TokenStream {
     let ident = model.ident;
     let columns = model.columns.iter().map(|column| self::column(model, column));
     let fields: Vec<_> = model.columns.iter().map(|column| column.ident).collect();
+    let (of_draft, of_model): (Vec<_>, Vec<_>) = model
+        .columns
+        .iter()
+        .map(|column| {
+            let sources: Vec<_> = sources(column).collect();
+            let draft = unused_if(sources.is_empty(), quote!(draft));
+            let from_draft = sources.iter().map(
+                |source| quote_spanned!(source.span()=> ::laravel_waxjack::__private::source_of(draft, Self::#source)?),
+            );
+            let from_model = sources.iter().map(|source| self::source(&quote!(self), source));
+
+            (
+                quote!(|#draft| ::std::result::Result::Ok(::std::vec![#(#from_draft),*])),
+                quote!(|| ::std::result::Result::Ok(::std::vec![#(#from_model),*])),
+            )
+        })
+        .unzip();
+    let bound = model
+        .columns
+        .iter()
+        .filter(|column| sources(column).next().is_some())
+        .map(|column| bound_column(model, column));
+    let current = current(model);
     let indexes = model
         .columns
         .iter()
@@ -64,7 +88,7 @@ pub(crate) fn model(model: &Model<'_>) -> TokenStream {
                 }
 
                 async fn updating(&mut self, changes: &::laravel::model::Changes<Self>) -> ::laravel::Result<()> {
-                    ::laravel_waxjack::before_update(self, changes)
+                    ::laravel_waxjack::before_update(self, changes).await
                 }
             }
         }
@@ -79,17 +103,25 @@ pub(crate) fn model(model: &Model<'_>) -> TokenStream {
 
             const INDEXES: &'static [::laravel_waxjack::__private::Index<Self>] = &[#(#indexes),*];
 
+            const BOUND: &'static [::laravel_waxjack::__private::BoundColumn<Self>] = &[#(#bound),*];
+
             const SHARED_WITH_PHP: bool = #is_shared;
 
             fn __seal_again(draft: &mut ::laravel::model::Draft<Self>) -> ::laravel::Result<()> {
-                #(::laravel_waxjack::__private::seal_again(draft, Self::#fields)?;)*
+                #(::laravel_waxjack::__private::seal_again(draft, Self::#fields, #of_draft)?;)*
                 ::std::result::Result::Ok(())
             }
 
             fn __settle(&mut self, changes: &::laravel::model::Changes<Self>) -> ::laravel::Result<()> {
-                #(::laravel_waxjack::__private::settle(&mut self.#fields, changes.old(Self::#fields))?;)*
+                #(::laravel_waxjack::__private::settle(
+                    &mut self.#fields,
+                    changes.old(Self::#fields),
+                    #of_model,
+                )?;)*
                 ::std::result::Result::Ok(())
             }
+
+            #current
         }
 
         #searches
@@ -122,6 +154,28 @@ fn column(model: &Model<'_>, column: &Column<'_>) -> TokenStream {
         .as_ref()
         .map_or_else(|| quote!(#ident::#field.name()), |name| quote!(#name));
     let doc = format!("The encrypted column `{ident}::{field}`.");
+    let binding = binding(model, column);
+    let sources: Vec<_> = sources(column).collect();
+    let types: Vec<_> = sources.iter().map(|source| model.type_of(source)).collect();
+    let row = match types[..] {
+        [] => None,
+        [ty] => Some(quote!(#ty)),
+        _ => Some(quote!((#(#types),*))),
+    }
+    .map(|row| {
+        quote! {
+            #[automatically_derived]
+            impl ::laravel_waxjack::BoundSpec for #marker {
+                type Row = #row;
+            }
+        }
+    });
+    let reads = sources.iter().zip(&types).map(|(source, ty)| {
+        // With the place of the name in the attribute, so that an error about the type points there.
+        quote_spanned! {source.span()=>
+            |row, name| ::laravel_waxjack::__private::source(&row.try_get::<#ty>(name)?)
+        }
+    });
 
     quote! {
         #[doc = #doc]
@@ -140,7 +194,124 @@ fn column(model: &Model<'_>, column: &Column<'_>) -> TokenStream {
                     table: #key_table,
                     column: #key_column,
                 },
+                binding: #binding,
+                sources: &[#(::laravel_waxjack::__private::Source {
+                    column: #ident::#sources.name(),
+                    read: #reads,
+                }),*],
             };
+        }
+
+        #row
+    }
+}
+
+/// The parameter of a function that may not need it.
+fn unused_if(is_unused: bool, name: TokenStream) -> TokenStream {
+    if is_unused { quote!(_) } else { name }
+}
+
+/// The value of a column that another one is bound to. An error about its type points to the name in the attribute.
+fn source(model: &TokenStream, source: &Ident) -> TokenStream {
+    quote_spanned!(source.span()=> ::laravel_waxjack::__private::source(&#model.#source)?)
+}
+
+/// The fields that a column is bound to.
+fn sources<'a>(column: &'a Column<'_>) -> impl Iterator<Item = &'a Ident> {
+    column.options.binding.columns.iter().map(|source| &source.column)
+}
+
+/// What ties the values of a column to their row.
+fn binding(model: &Model<'_>, column: &Column<'_>) -> TokenStream {
+    let ident = model.ident;
+    let binding = &column.options.binding;
+    let literal = binding.literal.iter();
+    let names: Vec<_> = binding
+        .columns
+        .iter()
+        .map(|source| {
+            let field = &source.column;
+
+            source
+                .name
+                .as_ref()
+                .map_or_else(|| quote!(#ident::#field.name()), |name| quote!(#name))
+        })
+        .collect();
+    let context = binding.form == Form::Context;
+
+    match binding.form {
+        Form::None => quote!(::laravel_waxjack::engine::Binding::None),
+        Form::Context | Form::Fields => quote! {
+            ::laravel_waxjack::engine::Binding::Canonical {
+                columns: &[#(#names),*],
+                literals: &[#(#literal),*],
+                context: #context,
+            }
+        },
+        Form::Raw => match &names[..] {
+            [name] => quote!(::laravel_waxjack::engine::Binding::Column(#name)),
+            _ => quote!(::laravel_waxjack::engine::Binding::Literal(#(#literal)*)),
+        },
+    }
+}
+
+/// The description of a column that is bound to others.
+fn bound_column(model: &Model<'_>, column: &Column<'_>) -> TokenStream {
+    let ident = model.ident;
+    let field = column.ident;
+    let sources: Vec<_> = sources(column).collect();
+    let is_changed = |field: &Ident| {
+        let ty = model.type_of(field);
+
+        quote! {
+            |model, changes| {
+                ::laravel_waxjack::__private::is_changed::<#ty>(&model.#field, changes.old(#ident::#field))
+            }
+        }
+    };
+    let is_set = is_changed(field);
+    let values = sources.iter().map(|source| self::source(&quote!(model), source));
+    let are_changed = sources.iter().map(|source| is_changed(source));
+
+    quote! {
+        ::laravel_waxjack::__private::BoundColumn {
+            column: #ident::#field.name(),
+            is_changed: #is_set,
+            is_null: |model| ::laravel_waxjack::__private::is_null(&model.#field),
+            is_tied: |model| ::laravel_waxjack::__private::is_tied(&model.#field, || {
+                ::std::result::Result::Ok(::std::vec![#(#values),*])
+            }),
+            sources: &[#((#ident::#sources.name(), #are_changed)),*],
+        }
+    }
+}
+
+/// The function that reads bound columns, and those that they are bound to, for a model that is out of date.
+fn current(model: &Model<'_>) -> TokenStream {
+    let mut fields: Vec<&Ident> = Vec::new();
+    for column in &model.columns {
+        let mut sources = sources(column).peekable();
+        if sources.peek().is_some() {
+            fields.push(column.ident);
+        }
+        for source in sources {
+            if !fields.contains(&source) {
+                fields.push(source);
+            }
+        }
+    }
+
+    let row = unused_if(fields.is_empty(), quote!(row));
+
+    quote! {
+        fn __current(
+            #row: &::laravel::db::Row,
+        ) -> ::laravel::Result<::std::vec::Vec<::laravel_waxjack::__private::Patch<Self>>> {
+            let patches: [::std::option::Option<::laravel_waxjack::__private::Patch<Self>>; _] = [
+                #(::laravel_waxjack::__private::take(row, Self::#fields, |model| &mut model.#fields)?),*
+            ];
+            ::std::result::Result::Ok(patches.into_iter().flatten().collect())
         }
     }
 }

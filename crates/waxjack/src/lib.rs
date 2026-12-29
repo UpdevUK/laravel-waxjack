@@ -12,4 +12,4 @@ mod source;
 #[path = "../tests/support/mod.rs"]
 mod support;
 
-pub use schema::{KeyType, add_source, blind_indexes, only_ciphertext, only_ciphertext_with};
+pub use schema::{KeyType, add_source, blind_indexes, is_ciphertext, is_ciphertext_of};

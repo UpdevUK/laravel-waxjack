@@ -1,5 +1,5 @@
 use laravel::db::schema::Blueprint;
-use laravel::db::{self, col};
+use laravel::db::{self, Condition, col};
 
 /// The type of a model's key, for the `indexable_id` column of its index table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,6 +30,12 @@ pub enum KeyType {
 /// ```
 ///
 /// The table is the one that Spatie's PHP package creates, with one column more: see [`add_source`].
+///
+/// On MySQL and MariaDB:
+///
+/// - The table's name can have at most 24 characters, because the names of its indexes start with it.
+/// - Keys that are text (all types except [`KeyType::Integer`]) need the same collation as the key of the model's
+///   table. If that isn't the database's default, name it: `table.collation("utf8mb4_unicode_ci")`.
 pub fn blind_indexes(table: &mut Blueprint, key: KeyType) {
     table.string("indexable_type");
     match key {
@@ -65,31 +71,37 @@ pub fn add_source(table: &mut Blueprint) {
     table.text("source").nullable();
 }
 
-/// Makes the database refuse a value in `column` that isn't a ciphertext of CipherSweet. NULL is still accepted.
+/// The condition that a column holds a ciphertext of CipherSweet, or NULL. A check constraint with it makes the database
+/// refuse everything else.
 ///
 /// This catches code that writes to the column without encrypting. Add it once every row is encrypted, because the
 /// database checks the existing rows too.
 ///
 /// ```
 /// use laravel::db::Transaction;
-/// use laravel_waxjack::only_ciphertext;
+/// use laravel_waxjack::is_ciphertext;
 ///
 /// pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
 ///     tx.schema()
-///         .alter("users", |table| only_ciphertext(table, "email"))
+///         .alter("users", |table| {
+///             table.check("users_email_check", is_ciphertext("email"));
+///         })
 ///         .await
 /// }
 /// ```
-pub fn only_ciphertext(table: &mut Blueprint, column: &str) {
-    only_ciphertext_with(table, column, ["nacl:", "brng:", "fips:"]);
+///
+/// PostgreSQL 17 and older can't add it to a column with a nondeterministic collation. Give the column another one
+/// first: a ciphertext has no use for it.
+pub fn is_ciphertext(column: &str) -> Condition {
+    is_ciphertext_of(column, ["nacl:", "brng:", "fips:"])
 }
 
-/// [`only_ciphertext`] for an application with a backend of its own. `prefixes` lists all that the column may hold,
-/// such as `["nacl:", "acme:"]`.
-pub fn only_ciphertext_with<'a>(table: &mut Blueprint, column: &str, prefixes: impl IntoIterator<Item = &'a str>) {
-    let is_ciphertext = prefixes
-        .into_iter()
-        .map(|prefix| col(column).like_case_sensitive(format!("{prefix}%")));
-
-    table.check(format!("{column}_is_ciphertext"), db::any(is_ciphertext));
+/// [`is_ciphertext`] for an application with a backend of its own. `prefixes` lists all that the column may hold, such as
+/// `["nacl:", "acme:"]`.
+pub fn is_ciphertext_of<'a>(column: &str, prefixes: impl IntoIterator<Item = &'a str>) -> Condition {
+    db::any(
+        prefixes
+            .into_iter()
+            .map(|prefix| col(column).like_case_sensitive(format!("{prefix}%"))),
+    )
 }

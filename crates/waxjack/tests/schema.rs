@@ -5,12 +5,14 @@ mod support;
 
 use laravel::db::{self, IntoExpr, col, values};
 use laravel::str::{ulid, uuid7};
-use laravel_waxjack::{KeyType, add_source, blind_indexes, only_ciphertext, only_ciphertext_with};
+use laravel_waxjack::{KeyType, add_source, blind_indexes, is_ciphertext, is_ciphertext_of};
 
 support::on_each_database! {
     the_index_table_takes_every_type_of_key
+    an_index_table_can_have_a_name_of_24_characters
     add_source_keeps_the_rows_of_phps_table
     an_encrypted_column_refuses_plaintext
+    two_tables_can_have_an_encrypted_column_of_the_same_name
     existing_plaintext_stops_the_constraint
     the_constraint_takes_the_prefixes_of_custom_backends
 }
@@ -30,9 +32,9 @@ async fn check_index_table<K: IntoExpr + Clone>(name: &str, key: KeyType, ids: [
         .await?;
     assert!(connection.schema().has_index(name, ["name", "value"]).await?, "{name}");
 
-    let row = |id: &K, index: &str| {
+    let row = |id: &K, morph: &str, index: &str| {
         values! {
-            indexable_type: "App\\Models\\User",
+            indexable_type: morph,
             indexable_id: id.clone(),
             name: index,
             // The longest value there is, of 512 bits.
@@ -41,19 +43,29 @@ async fn check_index_table<K: IntoExpr + Clone>(name: &str, key: KeyType, ids: [
         }
     };
     let [one, two] = &ids;
+    let long = "i".repeat(255);
     db::table(name)
         .insert([
-            row(one, "email_index"),
-            row(one, "phone_index"),
-            row(two, "email_index"),
+            row(one, "App\\Models\\User", "email_index"),
+            row(one, "App\\Models\\User", &long),
+            row(two, "App\\Models\\User", "email_index"),
+            row(one, "App\\Models\\Customer", "email_index"),
         ])
         .await?;
-    let repeated = db::table(name).insert(row(one, "email_index")).await.unwrap_err();
+    let repeated = row(one, "App\\Models\\User", "email_index");
+    let repeated = db::table(name).insert(repeated).await.unwrap_err();
     assert!(db::is_unique_violation(&repeated), "{name}: {repeated:?}");
 
     let rows = db::table(name).filter(col("indexable_id").eq(one.clone()));
-    assert_eq!(rows.count().await?, 2, "{name}");
+    assert_eq!(rows.count().await?, 3, "{name}");
     Ok(())
+}
+
+async fn an_index_table_can_have_a_name_of_24_characters() -> laravel::Result<()> {
+    let name = "department_blind_indexes";
+    assert_eq!(name.len(), 24);
+
+    check_index_table(name, KeyType::Integer, [1, 2]).await
 }
 
 async fn add_source_keeps_the_rows_of_phps_table() -> laravel::Result<()> {
@@ -123,7 +135,9 @@ async fn an_encrypted_column_refuses_plaintext() -> laravel::Result<()> {
 
     db::default_connection()?
         .schema()
-        .alter("users", |table| only_ciphertext(table, "email"))
+        .alter("users", |table| {
+            table.check("users_email_check", is_ciphertext("email"))
+        })
         .await?;
 
     assert_eq!(db::table("users").count().await?, 2);
@@ -140,6 +154,27 @@ async fn an_encrypted_column_refuses_plaintext() -> laravel::Result<()> {
     Ok(())
 }
 
+async fn two_tables_can_have_an_encrypted_column_of_the_same_name() -> laravel::Result<()> {
+    let connection = db::default_connection()?;
+    for table in ["users", "customers"] {
+        connection
+            .schema()
+            .create(table, |blueprint| {
+                blueprint.id();
+                for column in ["email", "phone"] {
+                    blueprint.text(column).nullable();
+                    blueprint.check(format!("{table}_{column}_check"), is_ciphertext(column));
+                }
+            })
+            .await?;
+        for values in [values! { email: "rob@example.com" }, values! { phone: "01632 960001" }] {
+            let refused = db::table(table).insert(values).await.unwrap_err();
+            assert!(db::is_check_violation(&refused), "{table}: {refused:?}");
+        }
+    }
+    Ok(())
+}
+
 async fn existing_plaintext_stops_the_constraint() -> laravel::Result<()> {
     users_with_emails(&[Some("rob@example.com")]).await?;
 
@@ -147,7 +182,8 @@ async fn existing_plaintext_stops_the_constraint() -> laravel::Result<()> {
     assert!(
         connection
             .schema()
-            .alter("users", |table| only_ciphertext(table, "email"))
+            .alter("users", |table| table
+                .check("users_email_check", is_ciphertext("email")))
             .await
             .is_err()
     );
@@ -165,7 +201,7 @@ async fn the_constraint_takes_the_prefixes_of_custom_backends() -> laravel::Resu
     db::default_connection()?
         .schema()
         .alter("users", |table| {
-            only_ciphertext_with(table, "email", ["nacl:", "acme:"])
+            table.check("users_email_check", is_ciphertext_of("email", ["nacl:", "acme:"]));
         })
         .await?;
 

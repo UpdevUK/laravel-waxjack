@@ -30,6 +30,8 @@ mod json;
 mod key;
 mod place;
 mod ring;
+#[cfg(test)]
+mod tests;
 
 pub use backend::{Backend, Boring, FipsAlgorithms, Nacl};
 pub use binding::Binding;

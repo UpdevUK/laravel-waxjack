@@ -1,0 +1,86 @@
+//! Runs each test on SQLite, PostgreSQL, MySQL and MariaDB.
+
+use std::hash::{DefaultHasher, Hash, Hasher};
+
+use laravel::Application;
+use laravel::config::database::{ConnectionConfig, Database};
+use laravel::db::{AssertSqlSafe, DatabaseManager};
+
+/// Turns test functions into one test per database. Each gets an empty database of its own.
+///
+/// The servers come from `LARAVEL_TEST_POSTGRES_URL`, `LARAVEL_TEST_MYSQL_URL` and `LARAVEL_TEST_MARIADB_URL`. Their
+/// tests are ignored by default, so that `cargo test` works without a server. The tests create and drop databases
+/// whose names start with `waxjack_test_`.
+macro_rules! on_each_database {
+    ($($test:ident)*) => {
+        mod sqlite {
+            $(
+                #[tokio::test]
+                async fn $test() -> laravel::Result<()> {
+                    let app = $crate::support::app($crate::support::sqlite());
+                    app.scope(super::$test).await
+                }
+            )*
+        }
+
+        $crate::support::on_each_database!(
+            @server postgres "database-postgres" "LARAVEL_TEST_POSTGRES_URL" "requires a PostgreSQL server" $($test)*);
+        $crate::support::on_each_database!(
+            @server mysql "database-mysql" "LARAVEL_TEST_MYSQL_URL" "requires a MySQL server" $($test)*);
+        $crate::support::on_each_database!(
+            @server mariadb "database-mysql" "LARAVEL_TEST_MARIADB_URL" "requires a MariaDB server" $($test)*);
+    };
+    (@server $module:ident $feature:literal $variable:literal $reason:literal $($test:ident)*) => {
+        #[cfg(feature = $feature)]
+        mod $module {
+            $(
+                #[tokio::test]
+                #[ignore = $reason]
+                async fn $test() -> laravel::Result<()> {
+                    let test = concat!(module_path!(), "::", stringify!($test));
+                    let connection = $crate::support::empty_database($variable, test).await?;
+                    $crate::support::app(connection).scope(super::$test).await
+                }
+            )*
+        }
+    };
+}
+pub(crate) use on_each_database;
+
+pub fn app(connection: ConnectionConfig) -> Application {
+    Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_config(move |config, _| {
+            config.database.default = "app".into();
+            config.database.add_connection("app", connection);
+        })
+        .create()
+}
+
+pub fn sqlite() -> ConnectionConfig {
+    let mut connection = ConnectionConfig::new("sqlite::memory:");
+    // Each connection to it would open another empty database.
+    connection.max_connections = 1;
+
+    connection
+}
+
+/// Creates an empty database for a test, on the server that an environment variable names.
+pub async fn empty_database(variable: &str, test: &str) -> laravel::Result<ConnectionConfig> {
+    let url = std::env::var(variable).unwrap_or_else(|_| panic!("{variable} must name a server for tests"));
+    let mut hasher = DefaultHasher::new();
+    test.hash(&mut hasher);
+    let name = format!("waxjack_test_{:016x}", hasher.finish());
+
+    let server = DatabaseManager::new(&Database::default(), "/tmp").connect(ConnectionConfig::new(url.clone()))?;
+    for sql in [
+        format!("DROP DATABASE IF EXISTS {name}"),
+        format!("CREATE DATABASE {name}"),
+    ] {
+        server.query(AssertSqlSafe(sql)).statement().await?;
+    }
+    server.close().await;
+
+    let (server, _) = url.rsplit_once('/').expect("the URL names a database");
+    Ok(ConnectionConfig::new(format!("{server}/{name}")))
+}

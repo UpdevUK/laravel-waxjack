@@ -213,8 +213,10 @@ function indexes(CipherSweet $engine): array
     }
     // A higher cost than the default changes the index, and a lower one is raised to it.
     $higher = ['opslimit' => 5, 'memlimit' => 64 * 1024 * 1024, 'iterations' => 60_000];
+    // Argon2id works with blocks of 1 KiB, in groups of four.
+    $uneven = ['memlimit' => 32 * 1024 * 1024 + 7 * 1024 + 1];
     $lower = ['opslimit' => 1, 'memlimit' => 8 * 1024 * 1024, 'iterations' => 1_000];
-    foreach ([$higher, $lower] as $config) {
+    foreach ([$higher, $uneven, $lower] as $config) {
         $indexes[] = $index('123-45-6789', 256, false, $config);
     }
 
@@ -229,6 +231,9 @@ function compoundIndexes(CipherSweet $engine): array
         ['name' => '', 'age' => 0, 'member' => null],
         ['name' => null, 'age' => null, 'member' => null],
         ['name' => '42', 'age' => 42, 'member' => true],
+        // PHP leaves out a column that isn't in the row.
+        ['name' => 'Ann'],
+        ['name' => 'Ann', 'member' => true],
     ];
 
     $indexes = [];
@@ -239,14 +244,29 @@ function compoundIndexes(CipherSweet $engine): array
             ->addOptionalIntegerField('age')
             ->addOptionalBooleanField('member')
             ->addCompoundIndex($index);
-        $indexes[] = [
-            'values' => $values,
-            'input' => $index->getPacked($values),
-            'index' => $row->getBlindIndex('name_age_member', $values),
-        ];
+        $indexes[] = compoundIndex($row, $index, $values);
     }
 
+    // PHP escapes these names in the JSON that it hashes.
+    $values = ['a/b' => 'x', "gr\u{00f6}\u{00df}e \u{1f511}" => 'y', "\"\\\x08\f\n\r\t\x1f\x7f<&'" => 'z'];
+    $index = new CompoundIndex('odd_names', array_keys($values), 64, true);
+    $row = new EncryptedRow($engine, 'contacts');
+    foreach (array_keys($values) as $column) {
+        $row->addTextField($column);
+    }
+    $indexes[] = compoundIndex($row->addCompoundIndex($index), $index, $values);
+
     return $indexes;
+}
+
+function compoundIndex(EncryptedRow $row, CompoundIndex $index, array $values): array
+{
+    return [
+        'name' => $index->getName(),
+        'columns' => array_map(null, array_keys($values), array_values($values)),
+        'input' => $index->getPacked($values),
+        'index' => $row->getBlindIndex($index->getName(), $values),
+    ];
 }
 
 function transformations(): array

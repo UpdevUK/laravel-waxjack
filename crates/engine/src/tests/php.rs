@@ -112,16 +112,10 @@ impl Default for IndexConfig {
 
 #[derive(Deserialize)]
 struct CompoundIndex {
-    values: CompoundValues,
+    name: String,
+    columns: Vec<(String, serde_json::Value)>,
     input: String,
     index: String,
-}
-
-#[derive(Deserialize)]
-struct CompoundValues {
-    name: Option<String>,
-    age: Option<i64>,
-    member: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -431,12 +425,12 @@ fn transformations_equal_phps() {
 }
 
 #[test]
-fn blind_indexes_equal_phps_for_every_size_and_cost() {
+fn blind_indexes_equal_phps() {
     let vectors = vectors();
     for (backend, php, ..) in each_backend(&vectors) {
         let ring = KeyRing::new(Suite::new(backend, RootKey::parse(&vectors.root_key).unwrap()), []);
 
-        assert_eq!(php.indexes.len(), 81);
+        assert_eq!(php.indexes.len(), 82);
         for Index {
             value,
             bits,
@@ -480,20 +474,29 @@ fn compound_indexes_equal_phps() {
     for (backend, php, ..) in each_backend(&vectors) {
         let ring = KeyRing::new(Suite::new(backend, RootKey::parse(&vectors.root_key).unwrap()), []);
 
-        assert_eq!(php.compound_indexes.len(), 5);
+        assert_eq!(php.compound_indexes.len(), 8);
         for CompoundIndex {
-            values,
+            name,
+            columns,
             input: php_input,
             index,
         } in &php.compound_indexes
         {
-            let name = values
-                .name
-                .clone()
-                .map_or(Piece::Null, |name| Piece::Text(name.into_bytes().into()));
-            let age = values.age.map_or(Piece::Null, Piece::Integer);
-            let member = values.member.map_or(Piece::Null, Piece::Boolean);
-            let input = compound_input([("name", name), ("age", age), ("member", member)]);
+            let pieces: Vec<_> = columns
+                .iter()
+                .map(|(column, value)| {
+                    let piece = match value {
+                        serde_json::Value::String(text) => Piece::Text(text.clone().into_bytes().into()),
+                        serde_json::Value::Number(number) => Piece::Integer(number.as_i64().unwrap()),
+                        serde_json::Value::Bool(boolean) => Piece::Boolean(*boolean),
+                        serde_json::Value::Null => Piece::Null,
+                        other => panic!("{other}"),
+                    };
+
+                    (column.as_str(), piece)
+                })
+                .collect();
+            let input = compound_input(&pieces);
             assert_eq!(std::str::from_utf8(&input).unwrap(), php_input);
 
             let place = Place {
@@ -501,7 +504,7 @@ fn compound_indexes_equal_phps() {
                 column: COMPOUND_INDEXES,
             };
             let spec = IndexSpec {
-                name: "name_age_member",
+                name,
                 bits: 64,
                 hash: IndexHash::Fast,
             };

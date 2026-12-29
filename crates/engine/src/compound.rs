@@ -1,4 +1,5 @@
 use std::fmt;
+use std::io::Write;
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE;
@@ -29,28 +30,70 @@ impl fmt::Debug for Piece {
 /// Joins the columns of a compound index into the value to hash, as CipherSweet does.
 ///
 /// The result is a JSON object in the given order, such as `{"name":"0300000000000000QW5u","age":42}`. Text is written
-/// with its length and in base64. The names have to be plain ASCII, because PHP would escape anything else.
-pub fn compound_input<'a>(columns: impl IntoIterator<Item = (&'a str, Piece)>) -> Zeroizing<Vec<u8>> {
-    let mut input = Zeroizing::new(vec![b'{']);
+/// with its length and in base64. Each column may appear only once.
+///
+/// PHP's result depends on what its row holds at that moment. A column that isn't in the row is left out, which isn't
+/// the same as [`Piece::Null`]. The text `42` isn't the integer 42, and `true` isn't 1.
+pub fn compound_input(columns: &[(&str, Piece)]) -> Zeroizing<Vec<u8>> {
+    // A buffer that grows leaves copies of its content behind.
+    let mut input = Zeroizing::new(Vec::with_capacity(2 + columns.iter().map(longest).sum::<usize>()));
+    input.push(b'{');
     for (name, piece) in columns {
         if input.len() > 1 {
             input.push(b',');
         }
-        input.extend_from_slice(format!("\"{name}\":").as_bytes());
+        push_name(&mut input, name);
+        input.push(b':');
         match piece {
             Piece::Text(text) => {
                 input.push(b'"');
                 let length = (text.len() as u64).to_le_bytes();
                 input.extend_from_slice(base16ct::lower::encode_string(&length).as_bytes());
-                input.extend_from_slice(Zeroizing::new(URL_SAFE.encode(&*text)).as_bytes());
+                input.extend_from_slice(Zeroizing::new(URL_SAFE.encode(&**text)).as_bytes());
                 input.push(b'"');
             }
-            Piece::Integer(integer) => input.extend_from_slice(integer.to_string().as_bytes()),
-            Piece::Boolean(boolean) => input.extend_from_slice(boolean.to_string().as_bytes()),
+            Piece::Integer(integer) => push(&mut input, format_args!("{integer}")),
+            Piece::Boolean(boolean) => push(&mut input, format_args!("{boolean}")),
             Piece::Null => input.extend_from_slice(b"null"),
         }
     }
     input.push(b'}');
 
     input
+}
+
+/// How many bytes a column takes at most: six for each byte of its name, and the longest integer has 20.
+fn longest((name, piece): &(&str, Piece)) -> usize {
+    let value = match piece {
+        Piece::Text(text) => 2 + 16 + text.len().div_ceil(3) * 4,
+        _ => 20,
+    };
+
+    name.len() * 6 + 4 + value
+}
+
+/// Writes a column name as PHP's `json_encode` does.
+fn push_name(input: &mut Vec<u8>, name: &str) {
+    input.push(b'"');
+    for character in name.chars() {
+        match character {
+            '"' | '\\' | '/' => input.extend([b'\\', character as u8]),
+            '\u{8}' => input.extend(br"\b"),
+            '\u{c}' => input.extend(br"\f"),
+            '\n' => input.extend(br"\n"),
+            '\r' => input.extend(br"\r"),
+            '\t' => input.extend(br"\t"),
+            ' '..='\u{7f}' => input.push(character as u8),
+            _ => {
+                for unit in character.encode_utf16(&mut [0; 2]) {
+                    push(input, format_args!("\\u{unit:04x}"));
+                }
+            }
+        }
+    }
+    input.push(b'"');
+}
+
+fn push(input: &mut Vec<u8>, text: fmt::Arguments<'_>) {
+    input.write_fmt(text).expect("writing to memory doesn't fail");
 }

@@ -1,0 +1,13 @@
+{
+    "name": "updev/laravel-waxjack-interop",
+    "description": "Runs the PHP library that laravel-waxjack has to agree with",
+    "type": "project",
+    "license": "MIT",
+    "require": {
+        "php": "^8.3",
+        "paragonie/ciphersweet": "4.12.0"
+    },
+    "config": {
+        "sort-packages": true
+    }
+}

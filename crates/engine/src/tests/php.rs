@@ -5,9 +5,11 @@ use std::sync::Arc;
 
 use serde::Deserialize;
 
+use super::from_hex;
 use crate::backend::with_fixed_randomness;
 use crate::{
-    Backend, Binding, Boring, FieldKey, FipsAlgorithms, JsonKey, JsonPath, KeyRing, Nacl, Place, RootKey, Suite,
+    Backend, Binding, Boring, COMPOUND_INDEXES, FieldKey, FipsAlgorithms, JsonKey, JsonPath, KeyRing, Nacl, Place,
+    RootKey, Suite,
 };
 
 #[derive(Deserialize)]
@@ -19,7 +21,15 @@ struct Vectors {
 }
 
 #[derive(Deserialize)]
+struct Root {
+    text: String,
+    key: String,
+    id: String,
+}
+
+#[derive(Deserialize)]
 struct Keys {
+    roots: Vec<Root>,
     fields: Vec<Key>,
     indexes: Vec<Key>,
     json_leaves: Vec<Key>,
@@ -100,10 +110,6 @@ fn each_backend(vectors: &Vectors) -> [(Arc<dyn Backend>, &BackendVectors, usize
     ]
 }
 
-fn from_hex(text: &str) -> Vec<u8> {
-    base16ct::lower::decode_vec(text).unwrap()
-}
-
 /// Seals again with the randomness that PHP drew, which every ciphertext starts with.
 fn seal_like_php(
     seal_with: SealWith,
@@ -117,6 +123,24 @@ fn seal_like_php(
     let bytes = crate::backend::decode(body).unwrap();
 
     format!("{prefix}{}", seal_with(key, aad, plaintext, &bytes[..random]))
+}
+
+#[test]
+fn every_text_that_php_takes_for_a_key_gives_the_same_key() {
+    let roots = vectors().keys.roots;
+    assert_eq!(roots.len(), 8);
+
+    for Root { text, key, id } in roots {
+        let root = RootKey::parse(&text).unwrap();
+
+        // A file holds the bytes themselves.
+        assert_eq!(
+            root.id(),
+            RootKey::from_previous_file(from_hex(&key)).unwrap().id(),
+            "{text}"
+        );
+        assert_eq!(root.id(), id, "{text}");
+    }
 }
 
 #[test]
@@ -137,6 +161,7 @@ fn derived_keys_equal_phps() {
     assert_eq!(vectors.keys.indexes.len(), 2);
     for index in &vectors.keys.indexes {
         let name = index.index.as_deref().unwrap();
+        assert!(["ssn", COMPOUND_INDEXES].contains(&index.column.as_str()));
         assert_eq!(root.index(index.place(), name).expose()[..], from_hex(&index.key));
     }
 
@@ -195,9 +220,15 @@ fn every_form_of_row_binding_equals_phps() {
         literals: &["v2"],
         context: true,
     };
-    let forms: [(&str, Binding, &[&str]); 7] = [
+    const REPEATED: Binding = Binding::Canonical {
+        columns: &["id", "id"],
+        literals: &["v2", "table=users;field=email", "v2"],
+        context: true,
+    };
+    let forms: [(&str, Binding, &[&str]); 9] = [
         ("none", Binding::None, &[]),
         ("source_field", Binding::Column("id"), &["42"]),
+        ("literal", Binding::Literal("v2"), &[]),
         (
             "primary_key",
             Binding::Canonical {
@@ -227,6 +258,7 @@ fn every_form_of_row_binding_equals_phps() {
         ),
         ("two_columns_and_literal", BOTH, &["42", "Zürich"]),
         ("auto_bind_two_columns_and_literal", BOTH_IN_CONTEXT, &["42", "Zürich"]),
+        ("repeated_names_and_literals", REPEATED, &["42", "42"]),
     ];
     let place = Place {
         table: "users",

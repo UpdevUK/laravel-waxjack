@@ -25,6 +25,7 @@ use ParagonIE\CipherSweet\EncryptedRow;
 use ParagonIE\CipherSweet\JsonFieldMap;
 use ParagonIE\CipherSweet\KeyProvider\StringProvider;
 use ParagonIE\CipherSweet\Util;
+use ParagonIE\ConstantTime\Base64UrlSafe;
 
 const ROOT_KEY = 'FAKE-TEST-KEY-NOT-FOR-PRODUCTION';
 
@@ -38,7 +39,28 @@ function engine(object $backend): CipherSweet
 /** Keys don't depend on the backend. */
 function keys(CipherSweet $engine): array
 {
-    $keys = ['fields' => [], 'indexes' => [], 'json_leaves' => []];
+    $keys = ['roots' => [], 'fields' => [], 'indexes' => [], 'json_leaves' => []];
+
+    // Every text that a StringProvider takes, including base64url that doesn't stand for 32 bytes.
+    $texts = [
+        ROOT_KEY,
+        bin2hex(ROOT_KEY),
+        strtoupper(bin2hex(ROOT_KEY)),
+        Base64UrlSafe::encode(ROOT_KEY),
+        str_repeat('FAKE', 11),
+        str_repeat('FAKE', 10) . 'FA==',
+        str_repeat('FAKE', 10) . 'FAK=',
+        str_repeat('FAKE', 10) . 'FA-_',
+    ];
+    foreach ($texts as $text) {
+        $root = (new StringProvider($text))->getSymmetricKey()->getRawKey();
+        $keys['roots'][] = [
+            'text' => $text,
+            'key' => bin2hex($root),
+            // Our own label for a key, computed here a second time.
+            'id' => bin2hex(hash_hkdf('sha384', $root, 4, 'laravel-waxjack key id')),
+        ];
+    }
 
     foreach ([['contacts', 'ssn'], ['contacts', 'email'], ['users', 'ssn']] as [$table, $column]) {
         $keys['fields'][] = [
@@ -78,6 +100,7 @@ function bindings(CipherSweet $engine): array
     $forms = [
         'none' => fn (EncryptedRow $row) => $row,
         'source_field' => fn (EncryptedRow $row) => $row->setAadSourceField('email', 'id'),
+        'literal' => fn (EncryptedRow $row) => $row->setAadSourceField('email', AAD::literal('v2')),
         'primary_key' => fn (EncryptedRow $row) => $row->setPrimaryKeyColumnName('id'),
         'auto_bind' => fn (EncryptedRow $row) => $row->setAutoBindContext(true),
         'auto_bind_and_primary_key' => fn (EncryptedRow $row) => $row->setAutoBindContext(true)->setPrimaryKeyColumnName('id'),
@@ -85,6 +108,9 @@ function bindings(CipherSweet $engine): array
         'auto_bind_two_columns_and_literal' => fn (EncryptedRow $row) => $row
             ->setAutoBindContext(true)
             ->setAadSourceField('email', new AAD(['id', 'clinic'], ['v2'])),
+        'repeated_names_and_literals' => fn (EncryptedRow $row) => $row
+            ->setAutoBindContext(true)
+            ->setAadSourceField('email', new AAD(['id', 'id'], ['v2', 'table=users;field=email', 'v2'])),
     ];
 
     $canonicalize = new ReflectionMethod(EncryptedRow::class, 'canonicalizeAADForField');

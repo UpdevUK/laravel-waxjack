@@ -62,7 +62,7 @@ impl Binding {
             Self::Canonical { literals, context, .. } => {
                 let place = format!("table={};field={}", place.table, place.column);
                 let mut literals = literals.to_vec();
-                if *context {
+                if *context && !literals.contains(&place.as_str()) {
                     literals.push(&place);
                 }
 
@@ -75,9 +75,7 @@ impl Binding {
 /// CipherSweet's canonical form: how many parts there are, then each field and literal with its length.
 fn canonical(mut fields: Vec<(&str, &str)>, mut literals: Vec<&str>) -> Vec<u8> {
     fields.sort_unstable();
-    fields.dedup();
     literals.sort_unstable();
-    literals.dedup();
 
     let mut encoded = Vec::new();
     for count in [fields.len() + literals.len(), fields.len(), literals.len()] {

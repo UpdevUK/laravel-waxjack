@@ -28,6 +28,8 @@ pub struct RootKey(Zeroizing<Vec<u8>>);
 impl RootKey {
     /// Reads a key as an environment variable holds it: 64 hex digits, 44 base64url characters or 32 raw bytes.
     ///
+    /// Any 44 letters and digits are accepted, as in CipherSweet. They stand for 33 bytes, or 31 if they end in `==`.
+    ///
     /// Nothing is trimmed. The time it takes doesn't depend on the characters.
     ///
     /// # Errors
@@ -36,32 +38,31 @@ impl RootKey {
     pub fn parse(text: &str) -> Result<Self, KeyError> {
         let bytes = match text.len() {
             0 => return Err(KeyError::Empty),
-            64 => base16ct::mixed::decode_vec(text).map_err(|_| KeyError::Malformed)?,
-            44 => base64ct::Base64Url::decode_vec(text).map_err(|_| KeyError::Malformed)?,
-            KEY_LENGTH => text.as_bytes().to_vec(),
+            64 => {
+                let mut bytes = Zeroizing::new(vec![0; KEY_LENGTH]);
+                base16ct::mixed::decode(text, &mut bytes).map_err(|_| KeyError::Malformed)?;
+                bytes
+            }
+            44 => decode_base64url(text)?,
+            KEY_LENGTH => Zeroizing::new(text.as_bytes().to_vec()),
             _ => return Err(KeyError::Malformed),
         };
-        let bytes = Zeroizing::new(bytes);
 
-        // 44 base64url characters are 31, 32 or 33 bytes, depending on the padding.
-        if bytes.len() == KEY_LENGTH {
-            Ok(Self(bytes))
-        } else {
-            Err(KeyError::Malformed)
-        }
+        Ok(Self(bytes))
     }
 
     /// Takes the bytes of a key file as they are, a final newline included, as CipherSweet's `FileProvider` does.
     ///
     /// # Errors
     ///
-    /// If there are fewer than 32 bytes. CipherSweet accepts any length, even an empty file.
+    /// If there are fewer than 32 bytes. CipherSweet accepts shorter files too, but not an empty one.
     pub fn from_file(bytes: Vec<u8>) -> Result<Self, KeyError> {
-        match bytes.len() {
-            0 => Err(KeyError::Empty),
-            1..KEY_LENGTH => Err(KeyError::TooShort(bytes.len())),
-            _ => Ok(Self(Zeroizing::new(bytes))),
+        let key = Self::from_previous_file(bytes)?;
+        if key.0.len() < KEY_LENGTH {
+            return Err(KeyError::TooShort(key.0.len()));
         }
+
+        Ok(key)
     }
 
     /// Like [`Self::from_file`], for a key that only has to open old values. It may be shorter than 32 bytes, so that
@@ -90,9 +91,16 @@ impl RootKey {
         Ok(Self(bytes))
     }
 
-    /// The key itself as hex digits, for writing it to a configuration file.
-    pub fn expose_hex(&self) -> Zeroizing<String> {
-        Zeroizing::new(base16ct::lower::encode_string(&self.0))
+    /// The key itself as text that [`Self::parse`] reads back, for writing it to a configuration file.
+    ///
+    /// `None` if there is no such text, because the key came from a file and has another length.
+    pub fn expose_text(&self) -> Option<Zeroizing<String>> {
+        match self.0.len() {
+            KEY_LENGTH => Some(base16ct::lower::encode_string(&self.0)),
+            31 | 33 => Some(base64ct::Base64Url::encode_string(&self.0)),
+            _ => None,
+        }
+        .map(Zeroizing::new)
     }
 
     /// Eight hex digits that tell keys apart. They reveal nothing about the key.
@@ -172,6 +180,27 @@ impl fmt::Debug for IndexKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("IndexKey(..)")
     }
+}
+
+/// Decodes 44 base64url characters, of which the last two may be padding.
+///
+/// Like PHP's decoder, this ignores spare bits in the last character.
+fn decode_base64url(text: &str) -> Result<Zeroizing<Vec<u8>>, KeyError> {
+    let content = text.trim_end_matches('=');
+    let padding = text.len() - content.len();
+    if padding > 2 {
+        return Err(KeyError::Malformed);
+    }
+
+    // `A` stands for zero bits, so the bytes in front of it don't change.
+    let mut filled = Zeroizing::new(String::with_capacity(text.len()));
+    filled.push_str(content);
+    filled.push_str(&"AA"[..padding]);
+    let mut bytes = Zeroizing::new(vec![0; 33]);
+    base64ct::Base64Url::decode(filled.as_str(), &mut bytes).map_err(|_| KeyError::Malformed)?;
+    bytes.truncate(33 - padding);
+
+    Ok(bytes)
 }
 
 /// HKDF-SHA384 with 32 bytes of output.

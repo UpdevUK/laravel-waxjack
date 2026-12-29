@@ -6,6 +6,9 @@ use crate::covered::Covered;
 use crate::engine::{COMPOUND_INDEXES, IndexHash, IndexSpec, Pack, Piece, Place, Transform, compound_input};
 use crate::{key_ring, slow, source};
 
+/// A plain value, which is overwritten when it's dropped.
+pub(crate) type Bytes = Zeroizing<Vec<u8>>;
+
 /// A blind index of a model, as the derive declares it.
 #[doc(hidden)]
 #[derive(Debug)]
@@ -35,6 +38,7 @@ pub struct IndexColumn<M: 'static> {
     pub read: fn(&Row) -> laravel::Result<Covered>,
     /// Whether an update changes the column.
     pub is_changed: fn(&M, &Changes<M>) -> bool,
+    pub is_encrypted: bool,
     /// What happens to a value before it's hashed.
     pub steps: &'static [Transform],
 }
@@ -42,8 +46,8 @@ pub struct IndexColumn<M: 'static> {
 /// What an index row is made from.
 pub(crate) struct Input<M: 'static> {
     pub(crate) index: &'static Index<M>,
-    /// `None` if there is nothing to find, because the column is NULL.
-    value: Option<Zeroizing<Vec<u8>>>,
+    /// See [`Index::value`].
+    value: Option<Bytes>,
     /// `None` if the database holds plaintext, which doesn't tell one value from the next.
     source: Option<String>,
 }
@@ -64,6 +68,16 @@ impl<M: 'static> Index<M> {
         self.place.column == COMPOUND_INDEXES
     }
 
+    /// What is hashed for a model or a row.
+    pub(crate) fn value_of(
+        &self,
+        value_of: impl Fn(&IndexColumn<M>) -> laravel::Result<Covered>,
+    ) -> laravel::Result<Option<Bytes>> {
+        let pieces = self.columns.iter().map(|column| Ok(value_of(column)?.value));
+
+        Ok(self.value(pieces.collect::<laravel::Result<_>>()?))
+    }
+
     /// Takes the values of the columns from a model or a row.
     pub(crate) fn input(
         &'static self,
@@ -73,7 +87,7 @@ impl<M: 'static> Index<M> {
         let mut origins = Vec::with_capacity(self.columns.len());
         for column in self.columns {
             let Covered { value, origin } = value_of(column)?;
-            pieces.push((column.name, after(column.steps, value)));
+            pieces.push(value);
             origins.push(origin);
         }
 
@@ -82,12 +96,17 @@ impl<M: 'static> Index<M> {
 
         Ok(Input {
             index: self,
-            value: self.join(pieces),
+            value: self.value(pieces),
             source: source::describe(&label, &origins),
         })
     }
 
-    fn join(&self, mut pieces: Vec<(&str, Piece)>) -> Option<Zeroizing<Vec<u8>>> {
+    /// What is hashed for the values of its columns. It's `None` if there is nothing to find, because the column is NULL.
+    pub(crate) fn value(&self, pieces: Vec<Piece>) -> Option<Bytes> {
+        let pieces = self.columns.iter().zip(pieces);
+        let mut pieces: Vec<_> = pieces
+            .map(|(column, piece)| (column.name, after(column.steps, piece)))
+            .collect();
         if self.is_compound() {
             return Some(match self.pack {
                 Some(pack) => Zeroizing::new(pack(&pieces)),

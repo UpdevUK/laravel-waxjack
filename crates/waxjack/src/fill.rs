@@ -2,6 +2,7 @@ use std::borrow::Cow;
 use std::fmt;
 
 use laravel::model::FillValue;
+use laravel::str::{Ulid, Uuid};
 
 use crate::plaintext::Closed;
 use crate::{Ciphered, ColumnSpec, Plaintext, Sealed};
@@ -70,12 +71,12 @@ impl<V> fmt::Debug for Secret<V> {
     }
 }
 
-/// A value that [`secret`] accepts for a column that holds a `T`: a `T`, a reference to one, a `&str` or `Cow<str>` for a
+/// A value that [`secret`] and a search accept for a column that holds a `T`: a `T`, a reference to one, a `&str` or `Cow<str>` for a
 /// `String`, or a `&[u8]` for a `Vec<u8>`. For a nullable column, `T` is an `Option` and the value can be one too.
 ///
 /// Only this crate implements it.
 #[diagnostic::on_unimplemented(
-    message = "`secret` can't make a `{T}` of a `{Self}`",
+    message = "a `{Self}` can't be used as a `{T}`",
     label = "expected a value of the column's type, a reference to one, or an `Option` of these if it's nullable"
 )]
 pub trait IntoPlain<T>: Closed {
@@ -167,6 +168,41 @@ macro_rules! plain_values {
 }
 
 plain_values!(String Vec<u8> f64 bool i8 i16 i32 i64 u8 u16 u32);
+// A compound index can cover these in columns that aren't encrypted, so a search needs values for them.
+macro_rules! plain_keys {
+    ($($type:ty)+) => {$(
+        impl Closed for $type {}
+
+        impl Closed for &$type {}
+
+        impl IntoPlain<$type> for $type {
+            fn into_plain(self) -> $type {
+                self
+            }
+        }
+
+        impl IntoPlain<$type> for &$type {
+            fn into_plain(self) -> $type {
+                *self
+            }
+        }
+
+        impl IntoPlain<Option<$type>> for $type {
+            fn into_plain(self) -> Option<$type> {
+                Some(self)
+            }
+        }
+
+        impl IntoPlain<Option<$type>> for &$type {
+            fn into_plain(self) -> Option<$type> {
+                Some(*self)
+            }
+        }
+    )+};
+}
+
+plain_keys!(Ulid Uuid);
+
 plain_values! {
     &str => String, |value| value.to_owned();
     Cow<'_, str> => String, |value| value.into_owned();

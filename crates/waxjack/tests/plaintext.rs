@@ -33,7 +33,7 @@ pub struct User {
 
 #[model(hooks)]
 #[derive(Waxjack)]
-#[blind_index(all(columns(email, note, town), fast))]
+#[blind_index(all_columns(columns(email, note, town), fast))]
 pub struct Member {
     pub id: i64,
     pub town: String,

@@ -171,6 +171,13 @@ impl Index {
         }
     }
 
+    /// Whether the database can tell the rows with a value from all others, going by the size of the hash.
+    pub(crate) fn is_long(&self) -> bool {
+        self.bits
+            .as_ref()
+            .is_none_or(|bits| bits.base10_parse::<u16>().is_ok_and(|bits| bits >= 64))
+    }
+
     /// The name in the index table, which the index's key depends on.
     pub(crate) fn stored_name(&self) -> String {
         self.stored_name

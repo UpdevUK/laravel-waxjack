@@ -6,15 +6,12 @@ mod covered;
 mod fill;
 mod index;
 mod keys;
-#[cfg_attr(
-    not(all(test, feature = "database-sqlite")),
-    expect(dead_code, reason = "blind indexes will search with it")
-)]
 mod lookup;
 mod model;
 mod plaintext;
 mod provider;
 mod schema;
+mod search;
 mod slow;
 mod source;
 mod stored;
@@ -68,7 +65,20 @@ pub use laravel_waxjack_engine as engine;
 /// # Blind indexes
 ///
 /// `#[blind_index(email_index)]` makes a column searchable. Each index has a name and stores a keyed hash of the value in
-/// the [index table](blind_indexes). A NULL has no hash.
+/// the [index table](blind_indexes). A NULL has no hash. The model gets a constant with the name of the index, and
+/// [`BlindIndex`] says how to search with it:
+///
+/// ```
+/// # use laravel::model::model;
+/// # use laravel_waxjack::{Ciphered, Waxjack};
+/// # #[model(hooks)]
+/// # #[derive(Waxjack)]
+/// # pub struct User { pub id: i64, #[serde(skip)] #[blind_index(email_index)] pub email: Ciphered<String, UserEmail> }
+/// # async fn search() -> laravel::Result<()> {
+/// let user = User::email_index.first(User::query(), "rob@example.com").await?;
+/// # Ok(())
+/// # }
+/// ```
 ///
 /// Everything else about an index goes into parentheses after its name, as in
 /// `#[blind_index(email_index(lowercase, bits = 128))]`. Before hashing, a value can go through steps, so that a search
@@ -98,8 +108,8 @@ pub use laravel_waxjack_engine as engine;
 ///
 /// - `bits = 32`: the size of the hash from 1 to 512, 256 if you leave it out. Take a multiple of 8, because the bits
 ///   after the last whole byte can always be zero. Rows with equal values always have equal hashes. With few bits other
-///   values share them too, which tells less to someone who reads the database, and a search has to check what it
-///   finds.
+///   values share them too, which tells less to someone who reads the database, and a search has to
+///   [check what it finds](BlindIndex#when-matches-doesnt-compile).
 /// - `fast`: a quick hash, for values that can't be guessed, such as long random tokens. The slow one makes it take long
 ///   to try out many values with a stolen key. It doesn't protect a column with few possible values, such as the last
 ///   four digits of a number.
@@ -107,9 +117,10 @@ pub use laravel_waxjack_engine as engine;
 ///   backend it's `cost(iterations = 100_000)`, and the default is 50,000 rounds. A lower number has no effect.
 /// - `name = "email_index"`: the name in the index table. The hash depends on it, so set it when you rename the index.
 ///
-/// An index row says what the index looked like when it was made. If you change its steps or options, the rows from
-/// before don't match any more and have to be computed again, for example with [`sync()`]. The same goes for what a
-/// function in `with` or `pack` does, but that can't be seen from the row unless the function gets another name.
+/// If you change the steps or options of an index, the index rows from before have to be computed again, for example
+/// with [`sync()`]. Until then a search can miss rows, or find some by the old steps. An index row says what the index
+/// looked like when it was made. What a function in `with` or `pack` does isn't a part of that, unless the function gets
+/// another name.
 ///
 /// The index rows follow `create!`, `update!` and `delete` of a model. Other writes encrypt the columns but leave the
 /// index as it is: `insert`, `upsert`, `update_values`, an update or a delete with a query, and everything that is saved
@@ -178,7 +189,7 @@ pub use laravel_waxjack_engine as engine;
 /// - `#[waxjack(blind_indexes = "patient_indexes")]`: the table with the blind indexes, if it isn't
 ///   `blind_indexes`. Models with another type of key need another table.
 /// - `#[waxjack(shared_with_php)]`: PHP writes to the same tables. The index table then has no `source` column, so
-///   the database can't tell when an index row is out of date.
+///   the database can't tell when an index row is out of date, and `matches` isn't available.
 /// - `#[waxjack(own_hooks)]`: the model implements `Hooks` itself, and calls [`before_create`] and
 ///   [`before_update`] there.
 ///
@@ -197,6 +208,7 @@ pub use model::Waxjack;
 pub use plaintext::Plaintext;
 pub use provider::WaxjackServiceProvider;
 pub use schema::{KeyType, add_source, blind_indexes, is_ciphertext, is_ciphertext_of};
+pub use search::{BlindCondition, BlindIndex, Checked, Exact, SearchValue};
 pub use sync::{IntoSync, sync};
 pub use upkeep::{before_create, before_update};
 pub use value::{Ciphered, Sealed};

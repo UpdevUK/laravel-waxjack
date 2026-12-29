@@ -1,0 +1,23 @@
+error: `User::email` is a column already, so call the index `email_index`, or `email_index(name = "email")` if the index table has to hold this name
+  --> tests/mistakes/taken_index_name.rs:10:19
+   |
+10 |     #[blind_index(email)]
+   |                   ^^^^^
+
+error: `User::town` is a column already, so call the index `town_index`, or `town_index(name = "town")` if the index table has to hold this name
+ --> tests/mistakes/taken_index_name.rs:6:15
+  |
+6 | #[blind_index(town(columns(email, town)))]
+  |               ^^^^
+
+error[E0592]: duplicate definitions with name `all`
+  --> tests/mistakes/taken_index_name.rs:18:1
+   |
+16 |   #[model(hooks)]
+   |   --------------- other definition for `all`
+17 |   #[derive(Waxjack)]
+18 | / pub struct Guest {
+19 | |     pub id: i64,
+20 | |     #[serde(skip)]
+21 | |     #[blind_index(all)]
+   | |_____________________^ duplicate definitions for `all`

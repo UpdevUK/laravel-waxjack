@@ -46,6 +46,6 @@ pub use index::{IndexHash, IndexSpec, SlowCost};
 pub use json::{JsonKey, JsonPath};
 pub use key::{COMPOUND_INDEXES, FieldKey, IndexKey, RootKey};
 pub use place::Place;
-pub use ring::{KeyRing, Opened, Suite};
+pub use ring::{KeyRing, Opened, Suite, is_prefix};
 pub use transform::Transform;
 pub use value::Plaintext;

@@ -3,13 +3,12 @@ use std::sync::Arc;
 
 use zeroize::Zeroizing;
 
+use crate::backend::{BUILT_IN, is_built_in};
 use crate::index::first_bits;
 use crate::{
     Backend, BackendFault, FieldKey, IndexError, IndexHash, IndexSpec, JsonPath, OpenError, Place, RootKey, SealError,
+    check_backend,
 };
-
-/// The prefixes of the backends in this crate.
-const BUILT_IN: [&str; 3] = ["nacl:", "brng:", "fips:"];
 
 /// A backend and the key it uses.
 #[derive(Clone)]
@@ -90,6 +89,23 @@ impl KeyRing {
         }
 
         Ok(self)
+    }
+
+    /// Runs [`check_backend`] on each backend that isn't one of this crate's.
+    ///
+    /// # Errors
+    ///
+    /// The first requirement that one of them doesn't meet.
+    pub fn check_backends(&self) -> Result<(), BackendFault> {
+        let mut checked: Vec<&Arc<dyn Backend>> = Vec::new();
+        for Suite { backend, .. } in self.suites() {
+            if !is_built_in(&**backend) && !checked.iter().any(|other| Arc::ptr_eq(other, backend)) {
+                check_backend(&**backend)?;
+                checked.push(backend);
+            }
+        }
+
+        Ok(())
     }
 
     /// The suite that new values are written with.
@@ -290,7 +306,8 @@ fn unknown_prefix(text: &str) -> Option<&str> {
 /// configured any more.
 pub(crate) const MINIMUM_BODY: usize = 40;
 
-pub(crate) fn is_prefix(prefix: &str) -> bool {
+/// Whether a backend can have this prefix, such as `kms1:`: 2 to 16 lower-case letters or digits and a colon.
+pub fn is_prefix(prefix: &str) -> bool {
     prefix.strip_suffix(':').is_some_and(is_prefix_name)
 }
 

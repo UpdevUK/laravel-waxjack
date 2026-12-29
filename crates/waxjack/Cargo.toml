@@ -12,9 +12,15 @@ publish.workspace = true
 laravel = { package = "laravel-rust", version = "0.7", default-features = false, features = ["database"] }
 laravel-waxjack-engine.workspace = true
 laravel-waxjack-macros.workspace = true
+thiserror.workspace = true
+zeroize.workspace = true
 
 [dev-dependencies]
-tokio = { version = "1", features = ["macros", "rt"] }
+tokio = { version = "1", features = ["macros", "rt", "time"] }
+
+[[test]]
+name = "configuration"
+required-features = ["database-sqlite"]
 
 [[test]]
 name = "schema"

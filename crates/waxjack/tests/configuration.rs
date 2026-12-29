@@ -1,0 +1,472 @@
+//! The settings, where the keys come from, and which mistakes stop the application.
+#![allow(clippy::unwrap_used, reason = "a failed unwrap fails the test")]
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use laravel::Application;
+use laravel::container::Container;
+use laravel::foundation::{ApplicationBuilder, ServiceProvider};
+use laravel_waxjack::engine::{
+    Backend, Boring, FieldKey, IndexError, IndexKey, KeyRing, Nacl, OpenError, Place, RootKey, SealError, SlowCost,
+    Suite,
+};
+use laravel_waxjack::{
+    BackendName, KeyFileFormat, KeyProvider, ProviderName, WaxjackConfig, WaxjackServiceProvider, key_ring,
+};
+use zeroize::Zeroizing;
+
+const KEY: &str = "4e1c44f87b4cdf21808762970b356891db180a9dd9850e7baf2a79ff3ab8a2fc";
+const OLD_KEY: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+const OLDER_KEY: &str = "2222222222222222222222222222222222222222222222222222222222222222";
+const EMAIL: Place<'_> = Place {
+    table: "users",
+    column: "email",
+};
+
+fn configure<const N: usize>(variables: [(&str, &str); N]) -> ApplicationBuilder {
+    Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_envs(variables)
+        .with_providers(|providers| {
+            providers.add(WaxjackServiceProvider);
+        })
+}
+
+/// Starts an application and returns its keys.
+async fn keys(application: ApplicationBuilder) -> laravel::Result<Arc<KeyRing>> {
+    let app = application.create();
+    app.boot().await?;
+
+    app.scope(async || key_ring()).await
+}
+
+/// The message with which an application refuses to start.
+async fn refusal(application: ApplicationBuilder) -> String {
+    let app = match application.try_create() {
+        Ok(app) => app,
+        Err(error) => return error.to_string(),
+    };
+
+    app.boot().await.expect_err("the application starts").to_string()
+}
+
+fn key_id(text: &str) -> String {
+    RootKey::parse(text).unwrap().id()
+}
+
+fn key_file(name: &str, content: &[u8]) -> String {
+    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+    std::fs::write(&path, content).unwrap();
+
+    path.to_str().unwrap().to_owned()
+}
+
+#[test]
+fn the_settings_have_defaults() {
+    let app = configure([]).create();
+    let config = app.config().section::<WaxjackConfig>();
+
+    assert_eq!(config.key, None);
+    assert_eq!(config.backend, BackendName::Nacl);
+    assert_eq!(config.provider, ProviderName::String);
+    assert_eq!((&config.file_path, config.file_format), (&None, None));
+    assert!(config.require_transaction);
+    assert!(config.previous_keys.is_empty() && config.previous_file_paths.is_empty());
+    assert!(config.plaintext_columns.is_empty() && config.retired_prefixes.is_empty());
+}
+
+#[test]
+fn the_settings_come_from_the_environment() {
+    let app = configure([
+        ("WAXJACK_KEY", KEY),
+        ("WAXJACK_PREVIOUS_KEYS", "one, fips:two"),
+        ("WAXJACK_BACKEND", "boring"),
+        ("WAXJACK_PROVIDER", "file"),
+        ("WAXJACK_FILE_PATH", "/run/secrets/key"),
+        ("WAXJACK_PREVIOUS_FILE_PATHS", "/run/secrets/old,/run/secrets/older"),
+        ("WAXJACK_FILE_FORMAT", "exact"),
+        ("WAXJACK_REQUIRE_TRANSACTION", "false"),
+        ("WAXJACK_PLAINTEXT_COLUMNS", "users.email, users.phone"),
+        ("WAXJACK_RETIRED_PREFIXES", "kms1:"),
+    ])
+    .create();
+    let config = app.config().section::<WaxjackConfig>();
+
+    assert_eq!(config.key.as_deref(), Some(KEY));
+    assert_eq!(config.previous_keys, ["one", "fips:two"]);
+    assert_eq!(config.backend, BackendName::Boring);
+    assert_eq!(config.provider, ProviderName::File);
+    assert_eq!(config.file_path, Some("/run/secrets/key".into()));
+    assert_eq!(config.previous_file_paths, ["/run/secrets/old", "/run/secrets/older"]);
+    assert_eq!(config.file_format, Some(KeyFileFormat::Exact));
+    assert!(!config.require_transaction);
+    assert_eq!(config.plaintext_columns, ["users.email", "users.phone"]);
+    assert_eq!(config.retired_prefixes, ["kms1:"]);
+}
+
+#[tokio::test]
+async fn unknown_names_stop_the_application() {
+    let cases = [
+        ("WAXJACK_BACKEND", "`nacl`, `boring`, `fips`, `custom`"),
+        ("WAXJACK_PROVIDER", "`string`, `file`, `random`, `custom`"),
+        ("WAXJACK_FILE_FORMAT", "`text`, `exact`"),
+    ];
+    for (variable, names) in cases {
+        let message = refusal(configure([("WAXJACK_KEY", KEY), (variable, "modern")])).await;
+
+        assert!(message.contains(variable) && message.contains(names), "{message}");
+    }
+}
+
+#[tokio::test]
+async fn each_backend_can_be_chosen() -> laravel::Result<()> {
+    for (name, prefix) in [("nacl", "nacl:"), ("boring", "brng:"), ("fips", "fips:")] {
+        let ring = keys(configure([("WAXJACK_KEY", KEY), ("WAXJACK_BACKEND", name)])).await?;
+
+        assert_eq!(ring.current().backend().prefix(), prefix);
+        assert_eq!(ring.current().key().id(), key_id(KEY));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn without_a_usable_key_the_application_starts_and_reports_it() {
+    let cases = [
+        (configure([]), "`WAXJACK_KEY` isn't set"),
+        (configure([("WAXJACK_KEY", "")]), "`WAXJACK_KEY` isn't set"),
+        (configure([("WAXJACK_KEY", "too-short")]), "`WAXJACK_KEY` can't be used"),
+    ];
+    for (application, expected) in cases {
+        let reported = Arc::new(Mutex::new(Vec::new()));
+        let reports = Arc::clone(&reported);
+        let error = keys(application.with_errors(move |errors, _| {
+            errors.report_all(move |error| reports.lock().unwrap().push(error.to_string()));
+        }))
+        .await
+        .unwrap_err()
+        .to_string();
+
+        assert!(error.contains(expected) && !error.contains("too-short"), "{error}");
+        assert_eq!(*reported.lock().unwrap(), [error]);
+    }
+}
+
+#[tokio::test]
+async fn previous_keys_open_what_they_sealed() -> laravel::Result<()> {
+    let previous = format!("{OLD_KEY},fips:{OLDER_KEY}");
+    let old = keys(configure([("WAXJACK_KEY", OLD_KEY), ("WAXJACK_BACKEND", "boring")])).await?;
+    let older = keys(configure([("WAXJACK_KEY", OLDER_KEY), ("WAXJACK_BACKEND", "fips")])).await?;
+    let ring = keys(configure([
+        ("WAXJACK_KEY", KEY),
+        ("WAXJACK_BACKEND", "boring"),
+        ("WAXJACK_PREVIOUS_KEYS", &previous),
+    ]))
+    .await?;
+
+    for (sealed_by, is_current) in [(&ring, true), (&old, false), (&older, false)] {
+        let stored = sealed_by.seal(EMAIL, b"", b"rob@example.com")?;
+        let opened = ring.open(EMAIL, b"", &stored)?;
+        assert_eq!(
+            (&opened.bytes[..], opened.current),
+            (&b"rob@example.com"[..], is_current)
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_wrong_previous_key_stops_the_application() {
+    let cases = [
+        (format!("{OLD_KEY},secret"), "key 2 in `WAXJACK_PREVIOUS_KEYS`"),
+        (format!("modern:{OLD_KEY}"), "one of `nacl`, `boring`, `fips`, `custom`"),
+        ("fips:secret".to_owned(), "key 1 in `WAXJACK_PREVIOUS_KEYS`"),
+        (format!("custom:{OLD_KEY}"), "`WaxjackConfig::use_backend`"),
+    ];
+    for (previous, expected) in cases {
+        let message = refusal(configure([("WAXJACK_PREVIOUS_KEYS", &previous)])).await;
+
+        assert!(message.contains(expected), "{message}");
+        assert!(!message.contains("secret") && !message.contains(OLD_KEY), "{message}");
+    }
+}
+
+#[tokio::test]
+async fn a_key_file_is_read_as_its_format_says() -> laravel::Result<()> {
+    let from_bytes = |bytes: &[u8]| RootKey::from_file(bytes.to_vec()).unwrap().id();
+    let cases: [(&str, &[u8], Option<&str>, String); 5] = [
+        ("exactly-32", &[7; 32], None, from_bytes(&[7; 32])),
+        // `echo` writes a newline, which PHP takes for a part of the key.
+        (
+            "php",
+            b"0123456789abcdef0123456789abcdef\n",
+            Some("exact"),
+            from_bytes(b"0123456789abcdef0123456789abcdef\n"),
+        ),
+        ("text", KEY.as_bytes(), Some("text"), key_id(KEY)),
+        (
+            "text-line",
+            format!("{KEY}\n").leak().as_bytes(),
+            Some("text"),
+            key_id(KEY),
+        ),
+        (
+            "text-windows",
+            format!("{KEY}\r\n").leak().as_bytes(),
+            Some("text"),
+            key_id(KEY),
+        ),
+    ];
+    for (name, content, format, expected) in cases {
+        let ring = keys(configure([
+            ("WAXJACK_PROVIDER", "file"),
+            ("WAXJACK_FILE_PATH", &key_file(name, content)),
+            ("WAXJACK_FILE_FORMAT", format.unwrap_or("null")),
+        ]))
+        .await?;
+
+        assert_eq!(ring.current().key().id(), expected, "{name}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_key_file_that_gives_no_key_stops_the_application() {
+    let file = |name: &str, content: &[u8], format: &'static str| {
+        let path = key_file(name, content);
+        configure([
+            ("WAXJACK_PROVIDER", "file"),
+            ("WAXJACK_FILE_PATH", &path),
+            ("WAXJACK_FILE_FORMAT", format),
+        ])
+    };
+    let cases = [
+        (configure([("WAXJACK_PROVIDER", "file")]), "`WAXJACK_FILE_PATH`"),
+        (
+            configure([("WAXJACK_PROVIDER", "file"), ("WAXJACK_FILE_PATH", "/nowhere/key")]),
+            "`/nowhere/key` can't be read",
+        ),
+        (file("empty", b"", "null"), "the key is empty"),
+        (file("empty-exact", b"", "exact"), "the key is empty"),
+        (file("only-a-newline", b"\n", "text"), "the key is empty"),
+        (file("short", b"0123456789", "exact"), "needs at least 32"),
+        (file("without-format", KEY.as_bytes(), "null"), "`WAXJACK_FILE_FORMAT`"),
+        (file("not-text", &[0xff; 64], "text"), "the key isn't 64 hex digits"),
+    ];
+    for (application, expected) in cases {
+        let message = refusal(application).await;
+
+        assert!(message.contains(expected), "{message}");
+    }
+}
+
+#[tokio::test]
+async fn previous_key_files_may_be_short() -> laravel::Result<()> {
+    let files = format!("{},fips:{}", key_file("weak", b"weak"), key_file("old", &[7; 32]));
+    let ring = keys(configure([
+        ("WAXJACK_KEY", KEY),
+        ("WAXJACK_PREVIOUS_FILE_PATHS", &files),
+        ("WAXJACK_FILE_FORMAT", "exact"),
+    ]))
+    .await?;
+
+    let weak = Suite::new(Arc::new(Nacl), RootKey::from_previous_file(b"weak".to_vec())?);
+    let stored = KeyRing::new(weak, []).seal(EMAIL, b"", b"rob@example.com")?;
+    assert_eq!(*ring.open(EMAIL, b"", &stored)?.bytes, b"rob@example.com");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_random_key_lasts_as_long_as_the_application() -> laravel::Result<()> {
+    let app = configure([("WAXJACK_PROVIDER", "random")]).create();
+    app.boot().await?;
+    let [first, second] = [
+        app.scope(async || key_ring()).await?,
+        app.scope(async || key_ring()).await?,
+    ];
+    assert_eq!(first.current().key().id(), second.current().key().id());
+
+    let other = keys(configure([("WAXJACK_PROVIDER", "random")])).await?;
+    assert_ne!(first.current().key().id(), other.current().key().id());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_random_key_is_refused_in_production() {
+    let message = refusal(configure([("WAXJACK_PROVIDER", "random"), ("APP_ENV", "production")])).await;
+
+    assert!(message.contains("can't be used in production"), "{message}");
+}
+
+struct Vault {
+    answer: Result<&'static str, &'static str>,
+}
+
+impl KeyProvider for Vault {
+    async fn load(&self) -> laravel::Result<KeyRing> {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        let key = RootKey::parse(self.answer.map_err(laravel::Error::msg)?)?;
+
+        Ok(KeyRing::new(Suite::new(Arc::new(Boring), key), []))
+    }
+}
+
+fn with_vault(application: ApplicationBuilder, answer: Result<&'static str, &'static str>) -> ApplicationBuilder {
+    application.with_config(move |config, _| {
+        config.section_mut::<WaxjackConfig>().use_provider(Vault { answer });
+    })
+}
+
+#[tokio::test]
+async fn an_application_can_bring_its_own_key_provider() -> laravel::Result<()> {
+    let ring = keys(with_vault(configure([("WAXJACK_RETIRED_PREFIXES", "kms1:")]), Ok(KEY))).await?;
+
+    assert_eq!(ring.current().key().id(), key_id(KEY));
+    assert_eq!(ring.current().backend().prefix(), "brng:");
+    assert!(ring.prefixes().contains(&"kms1:"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_key_provider_that_fails_stops_the_application() {
+    let message = refusal(with_vault(configure([]), Err("the vault is sealed"))).await;
+    assert!(message.contains("the vault is sealed"), "{message}");
+
+    // A key that `WAXJACK_KEY` could correct later, but a vault can't.
+    let message = refusal(with_vault(configure([]), Ok("too-short"))).await;
+    assert!(message.contains("the key isn't 64 hex digits"), "{message}");
+
+    let message = refusal(configure([("WAXJACK_PROVIDER", "custom")])).await;
+    assert!(message.contains("`WaxjackConfig::use_provider`"), "{message}");
+}
+
+/// The `nacl` cipher under another prefix. It can forget to look at the row that a value belongs to.
+struct Own {
+    checks_the_row: bool,
+}
+
+impl Own {
+    fn bound_to<'a>(&self, aad: &'a [u8]) -> &'a [u8] {
+        if self.checks_the_row { aad } else { b"" }
+    }
+}
+
+impl Backend for Own {
+    fn prefix(&self) -> &'static str {
+        "own1:"
+    }
+
+    fn seal(&self, key: &FieldKey, aad: &[u8], plaintext: &[u8]) -> Result<String, SealError> {
+        Nacl.seal(key, self.bound_to(aad), plaintext)
+    }
+
+    fn open(&self, key: &FieldKey, aad: &[u8], body: &str) -> Result<Zeroizing<Vec<u8>>, OpenError> {
+        Nacl.open(key, self.bound_to(aad), body)
+    }
+
+    fn index_fast(&self, key: &IndexKey, input: &[u8], bits: u16) -> Result<Zeroizing<Vec<u8>>, IndexError> {
+        Nacl.index_fast(key, input, bits)
+    }
+
+    fn index_slow(
+        &self,
+        key: &IndexKey,
+        input: &[u8],
+        bits: u16,
+        cost: SlowCost,
+    ) -> Result<Zeroizing<Vec<u8>>, IndexError> {
+        Nacl.index_slow(key, input, bits, cost)
+    }
+}
+
+fn with_backend(checks_the_row: bool, then: fn(&mut WaxjackConfig)) -> ApplicationBuilder {
+    configure([("WAXJACK_KEY", KEY)]).with_config(move |config, _| {
+        then(
+            config
+                .section_mut::<WaxjackConfig>()
+                .use_backend(Own { checks_the_row }),
+        );
+    })
+}
+
+#[tokio::test]
+async fn an_application_can_bring_its_own_backend() -> laravel::Result<()> {
+    let ring = keys(with_backend(true, |_| {})).await?;
+    let stored = ring.seal(EMAIL, b"", b"rob@example.com")?;
+    assert!(stored.starts_with("own1:"));
+
+    let moved_on = with_backend(true, |config| {
+        config.backend = BackendName::Nacl;
+        config.previous_keys = vec![format!("custom:{KEY}")];
+    });
+    let opened = keys(moved_on).await?.open(EMAIL, b"", &stored)?;
+    assert_eq!((&opened.bytes[..], opened.current), (&b"rob@example.com"[..], false));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_custom_backend_that_breaks_a_rule_stops_the_application() {
+    let message = refusal(with_backend(false, |_| {})).await;
+    assert!(
+        message.contains("another binding must give `OpenError::NotAuthentic`"),
+        "{message}"
+    );
+
+    let message = refusal(configure([("WAXJACK_KEY", KEY), ("WAXJACK_BACKEND", "custom")])).await;
+    assert!(message.contains("`WaxjackConfig::use_backend`"), "{message}");
+}
+
+#[tokio::test]
+async fn malformed_lists_stop_the_application() {
+    let cases = [
+        ("WAXJACK_RETIRED_PREFIXES", "kms1:,KMS", "`KMS`"),
+        ("WAXJACK_PLAINTEXT_COLUMNS", "users.email,phone", "`phone`"),
+        ("WAXJACK_PLAINTEXT_COLUMNS", "users.", "`users.`"),
+    ];
+    for (variable, value, expected) in cases {
+        let message = refusal(configure([("WAXJACK_KEY", KEY), (variable, value)])).await;
+
+        assert!(message.contains(variable) && message.contains(expected), "{message}");
+    }
+}
+
+#[tokio::test]
+async fn nothing_that_can_be_printed_shows_a_key() -> laravel::Result<()> {
+    let app = configure([("WAXJACK_KEY", KEY), ("WAXJACK_PREVIOUS_KEYS", OLD_KEY)]).create();
+    app.boot().await?;
+    let ring = app.scope(async || key_ring()).await?;
+
+    let printed = format!("{:?} {ring:?}", app.config().section::<WaxjackConfig>());
+    assert!(printed.contains("[hidden]"));
+    assert!(
+        !printed.contains(&KEY[..8]) && !printed.contains(&OLD_KEY[..8]),
+        "{printed}"
+    );
+    Ok(())
+}
+
+struct Early;
+
+impl ServiceProvider for Early {
+    async fn boot(&self, _: &Container) -> laravel::Result<()> {
+        key_ring().map(drop)
+    }
+}
+
+#[tokio::test]
+async fn keys_need_the_service_provider() {
+    let application = || Application::configure().for_testing(env!("CARGO_MANIFEST_DIR"));
+    let error = keys(application()).await.unwrap_err().to_string();
+    assert!(error.contains("add `WaxjackServiceProvider`"), "{error}");
+
+    let message = refusal(application().with_providers(|providers| {
+        providers.add(Early);
+        providers.add(WaxjackServiceProvider);
+    }))
+    .await;
+    assert!(
+        message.contains("must come after `WaxjackServiceProvider`"),
+        "{message}"
+    );
+}

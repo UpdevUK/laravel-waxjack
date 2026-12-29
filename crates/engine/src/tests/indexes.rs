@@ -226,6 +226,8 @@ fn a_label_tells_how_an_index_was_made() {
         ),
         own.index_label(EMAIL, FAST, &[("email", custom)], &["normalize"]),
         own.index_label(EMAIL, FAST, &[("email", custom)], &["normalize_again"]),
+        // The function of the last one joins the columns.
+        own.index_label(EMAIL, FAST, &[("email", steps)], &["join"]),
     ];
     // A cost below the default isn't used.
     assert_eq!(label_of(&own, EMAIL, slow(1, 1, 1), &[("email", steps)]), labels[2]);

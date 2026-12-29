@@ -21,6 +21,23 @@ pub enum Piece {
     Null,
 }
 
+/// Joins the columns of a compound index in another way than [`compound_input`], as `addRowTransform` does in PHP.
+///
+/// It gets the name and the value of each column, and must always give the same result for the same values.
+pub type Pack = fn(&[(&str, Piece)]) -> Vec<u8>;
+
+impl Piece {
+    /// The bytes that CipherSweet writes for the value, or `None` for NULL.
+    pub fn into_bytes(self) -> Option<Zeroizing<Vec<u8>>> {
+        match self {
+            Self::Text(text) => Some(text),
+            Self::Integer(integer) => Some(Zeroizing::new(integer.to_le_bytes().to_vec())),
+            Self::Boolean(boolean) => Some(Zeroizing::new(vec![if boolean { 2 } else { 1 }])),
+            Self::Null => None,
+        }
+    }
+}
+
 impl fmt::Debug for Piece {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("Piece(..)")

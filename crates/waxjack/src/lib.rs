@@ -177,6 +177,8 @@ pub use laravel_waxjack_engine as engine;
 ///   this when you rename the table.
 /// - `#[waxjack(blind_indexes = "patient_indexes")]`: the table with the blind indexes, if it isn't
 ///   `blind_indexes`. Models with another type of key need another table.
+/// - `#[waxjack(shared_with_php)]`: PHP writes to the same tables. The index table then has no `source` column, so
+///   the database can't tell when an index row is out of date.
 /// - `#[waxjack(own_hooks)]`: the model implements `Hooks` itself, and calls [`before_create`] and
 ///   [`before_update`] there.
 ///

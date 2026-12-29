@@ -27,6 +27,8 @@ pub(crate) struct ModelOptions {
     pub(crate) table: Option<LitStr>,
     pub(crate) blind_indexes: Option<LitStr>,
     pub(crate) own_hooks: bool,
+    /// Whether PHP writes to the index table too.
+    pub(crate) shared_with_php: bool,
 }
 
 /// An encrypted column: `Ciphered<T, Marker>` or `Sealed<T, Marker>`, alone or in an `Option`.
@@ -179,8 +181,11 @@ impl ModelOptions {
             } else if meta.path.is_ident("own_hooks") {
                 options.own_hooks = true;
                 Ok(())
+            } else if meta.path.is_ident("shared_with_php") {
+                options.shared_with_php = true;
+                Ok(())
             } else {
-                Err(meta.error("expected `table = \"..\"`, `blind_indexes = \"..\"` or `own_hooks`"))
+                Err(meta.error("expected `table = \"..\"`, `blind_indexes = \"..\"`, `own_hooks` or `shared_with_php`"))
             }
         })?;
 

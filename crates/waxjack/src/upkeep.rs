@@ -266,14 +266,18 @@ async fn entries<M: Waxjack>(key: &M::Key, inputs: Vec<Input<M>>) -> laravel::Re
     for input in inputs {
         let Entry { name, value, source } = input.hash().await?;
         match value {
-            Some(value) => rows.push(
-                Values::new()
+            Some(value) => {
+                let row = Values::new()
                     .set("indexable_type", M::META.morph)
                     .set("indexable_id", key.clone())
                     .set("name", name)
-                    .set("value", value)
-                    .set("source", source),
-            ),
+                    .set("value", value);
+                rows.push(if M::SHARED_WITH_PHP {
+                    row
+                } else {
+                    row.set("source", source)
+                });
+            }
             None => unused.push(name),
         }
     }
@@ -282,10 +286,16 @@ async fn entries<M: Waxjack>(key: &M::Key, inputs: Vec<Input<M>>) -> laravel::Re
 }
 
 async fn write<M: Waxjack>(connection: &Connection, rows: Vec<Values>) -> laravel::Result<()> {
+    // PHP's save changes `value` alone, so in a table that it writes to, `source` would soon be wrong.
+    let updates = if M::SHARED_WITH_PHP {
+        vec!["value"]
+    } else {
+        vec!["value", "source"]
+    };
     if !rows.is_empty() {
         connection
             .table(M::INDEX_TABLE)
-            .upsert(rows, ["indexable_type", "indexable_id", "name"], ["value", "source"])
+            .upsert(rows, ["indexable_type", "indexable_id", "name"], updates)
             .await?;
     }
 

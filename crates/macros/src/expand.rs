@@ -46,6 +46,7 @@ pub(crate) fn model(model: &Model<'_>) -> TokenStream {
         );
     let checks = model.others.iter().map(|field| not_encrypted(field));
     let text_checks = on_text(model);
+    let is_shared = model.options.shared_with_php;
     let index_table = model
         .options
         .blind_indexes
@@ -76,6 +77,8 @@ pub(crate) fn model(model: &Model<'_>) -> TokenStream {
             const INDEX_TABLE: &'static str = #index_table;
 
             const INDEXES: &'static [::laravel_waxjack::__private::Index<Self>] = &[#(#indexes),*];
+
+            const SHARED_WITH_PHP: bool = #is_shared;
 
             fn __seal_again(draft: &mut ::laravel::model::Draft<Self>) -> ::laravel::Result<()> {
                 #(::laravel_waxjack::__private::seal_again(draft, Self::#fields)?;)*

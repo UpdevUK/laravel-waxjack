@@ -1,9 +1,11 @@
 //! Unit tests and not integration tests, because the comparison with PHP needs `with_fixed_randomness`.
 
 mod backends;
+mod indexes;
 mod keys;
 mod php;
 mod ring;
+mod values;
 
 use std::sync::Arc;
 

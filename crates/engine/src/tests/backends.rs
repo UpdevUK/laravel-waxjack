@@ -3,7 +3,9 @@
 use zeroize::Zeroizing;
 
 use super::backends;
-use crate::{Backend, BackendFault, Boring, FieldKey, OpenError, SealError, check_backend};
+use crate::{
+    Backend, BackendFault, Boring, FieldKey, IndexError, IndexKey, OpenError, SealError, SlowCost, check_backend,
+};
 
 /// A backend that works, except for one mistake.
 pub(super) struct Faulty(pub(super) Mistake);
@@ -25,6 +27,10 @@ pub(super) enum Mistake {
     IgnoresBinding,
     AcceptsCutText,
     IgnoresTag,
+    IndexIgnoresKey,
+    IndexIgnoresValue,
+    IndexTooShort,
+    SlowIndexFails,
 }
 
 impl Backend for Faulty {
@@ -72,6 +78,23 @@ impl Backend for Faulty {
                 result => result,
             },
             _ => Boring.open(key, aad, body),
+        }
+    }
+
+    fn index_fast(&self, key: &IndexKey, input: &[u8], bits: u16) -> Result<Vec<u8>, IndexError> {
+        match self.0 {
+            Mistake::IndexIgnoresKey => Ok([input, &[0; 32]].concat()),
+            Mistake::IndexIgnoresValue => Ok(key.expose().to_vec()),
+            Mistake::IndexTooShort => Ok(Boring.index_fast(key, input, bits)?[..31].to_vec()),
+            _ => Boring.index_fast(key, input, bits),
+        }
+    }
+
+    fn index_slow(&self, key: &IndexKey, input: &[u8], bits: u16, cost: SlowCost) -> Result<Vec<u8>, IndexError> {
+        if self.0 == Mistake::SlowIndexFails {
+            Err(IndexError::Failed)
+        } else {
+            Boring.index_slow(key, input, bits, cost)
         }
     }
 }
@@ -124,6 +147,10 @@ fn each_mistake_is_found() {
         (Mistake::IgnoresBinding, BackendFault::OtherBinding),
         (Mistake::AcceptsCutText, BackendFault::CutShort),
         (Mistake::IgnoresTag, BackendFault::Altered),
+        (Mistake::IndexIgnoresKey, BackendFault::BlindIndex),
+        (Mistake::IndexIgnoresValue, BackendFault::BlindIndex),
+        (Mistake::IndexTooShort, BackendFault::BlindIndex),
+        (Mistake::SlowIndexFails, BackendFault::BlindIndex),
     ];
     for (mistake, fault) in mistakes {
         assert_eq!(check_backend(&Faulty(mistake)), Err(fault));

@@ -1,0 +1,187 @@
+use std::fmt;
+use std::path::PathBuf;
+use std::str::FromStr;
+use std::sync::Arc;
+
+use laravel::config::Section;
+
+use crate::KeyProvider;
+use crate::engine::Backend;
+use crate::keys::CustomProvider;
+
+/// The settings of this package.
+///
+/// They come from the environment. Change them in the application's `with_config`:
+///
+/// ```
+/// use laravel::Application;
+/// use laravel_waxjack::{WaxjackConfig, WaxjackServiceProvider};
+///
+/// Application::configure()
+///     .with_providers(|providers| {
+///         providers.add(WaxjackServiceProvider);
+///     })
+///     .with_config(|config, _| {
+///         config.section_mut::<WaxjackConfig>().require_transaction = false;
+///     });
+/// ```
+#[derive(Clone, Section)]
+pub struct WaxjackConfig {
+    /// The key for new values: 64 hex digits, 44 base64url characters or 32 raw bytes.
+    ///
+    /// A missing or malformed key doesn't stop the application from starting, because the command that generates one
+    /// has to run. It's reported, and reading or writing an encrypted column fails.
+    #[env("WAXJACK_KEY")]
+    pub key: Option<String>,
+    /// Earlier keys, newest first. Values under them can be read and found until they are encrypted again.
+    ///
+    /// A key belongs to the current backend, unless the name of another one comes first, as in `fips:<key>`. A comma
+    /// separates the keys, so write a raw key that contains one as hex.
+    #[env("WAXJACK_PREVIOUS_KEYS", separator = ",")]
+    pub previous_keys: Vec<String>,
+    /// The cipher for new values.
+    #[env("WAXJACK_BACKEND", default = BackendName::Nacl)]
+    pub backend: BackendName,
+    /// Where the current key comes from.
+    #[env("WAXJACK_PROVIDER", default = ProviderName::String)]
+    pub provider: ProviderName,
+    /// The key file of [`ProviderName::File`].
+    #[env("WAXJACK_FILE_PATH")]
+    pub file_path: Option<PathBuf>,
+    /// Earlier key files, newest first. They come after [`Self::previous_keys`] and are written like them.
+    #[env("WAXJACK_PREVIOUS_FILE_PATHS", separator = ",")]
+    pub previous_file_paths: Vec<String>,
+    /// How to read key files. It may be left out for files of exactly 32 bytes.
+    #[env("WAXJACK_FILE_FORMAT")]
+    pub file_format: Option<KeyFileFormat>,
+    /// Whether a model with blind indexes may only be saved inside a database transaction, so that a value and its
+    /// index can't get apart.
+    #[env("WAXJACK_REQUIRE_TRANSACTION", default = true)]
+    pub require_transaction: bool,
+    /// Columns, such as `users.email`, whose plaintext may still be read while a table is being encrypted.
+    #[env("WAXJACK_PLAINTEXT_COLUMNS", separator = ",")]
+    pub plaintext_columns: Vec<String>,
+    /// The prefixes of custom backends that are no longer configured, such as `kms1:`. Their values are never taken
+    /// for plaintext.
+    #[env("WAXJACK_RETIRED_PREFIXES", separator = ",")]
+    pub retired_prefixes: Vec<String>,
+    pub(crate) custom_provider: Option<CustomProvider>,
+    pub(crate) custom_backend: Option<Arc<dyn Backend>>,
+}
+
+impl WaxjackConfig {
+    /// Takes the keys from a provider of the application's own, and sets [`Self::provider`] to
+    /// [`ProviderName::Custom`].
+    pub fn use_provider(&mut self, provider: impl KeyProvider) -> &mut Self {
+        self.custom_provider = Some(CustomProvider::new(provider));
+        self.provider = ProviderName::Custom;
+        self
+    }
+
+    /// Encrypts with a backend of the application's own, and sets [`Self::backend`] to [`BackendName::Custom`].
+    ///
+    /// The application doesn't start if the backend fails [`check_backend`](crate::engine::check_backend). To keep it
+    /// for old values only, set [`Self::backend`] to another one afterwards and write `custom:` in front of its key in
+    /// [`Self::previous_keys`].
+    pub fn use_backend(&mut self, backend: impl Backend) -> &mut Self {
+        self.custom_backend = Some(Arc::new(backend));
+        self.backend = BackendName::Custom;
+        self
+    }
+}
+
+/// Shows no key.
+impl fmt::Debug for WaxjackConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WaxjackConfig")
+            .field("key", &self.key.as_ref().map(|_| "[hidden]"))
+            .field("previous_keys", &vec!["[hidden]"; self.previous_keys.len()])
+            .field("backend", &self.backend)
+            .field("provider", &self.provider)
+            .field("file_path", &self.file_path)
+            .field("previous_file_paths", &self.previous_file_paths)
+            .field("file_format", &self.file_format)
+            .field("require_transaction", &self.require_transaction)
+            .field("plaintext_columns", &self.plaintext_columns)
+            .field("retired_prefixes", &self.retired_prefixes)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Writes an enum whose variants are the values of an environment variable.
+macro_rules! setting {
+    ($(#[$meta:meta])* $name:ident { $($(#[$variant_meta:meta])* $variant:ident = $text:literal,)+ }) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        #[non_exhaustive]
+        pub enum $name {
+            $($(#[$variant_meta])* $variant,)+
+        }
+
+        impl $name {
+            pub(crate) const NAMES: &[&str] = &[$($text),+];
+        }
+
+        impl FromStr for $name {
+            type Err = UnknownName;
+
+            fn from_str(text: &str) -> Result<Self, UnknownName> {
+                match text {
+                    $($text => Ok(Self::$variant),)+
+                    _ => Err(UnknownName(Self::NAMES)),
+                }
+            }
+        }
+    };
+}
+
+setting! {
+    /// A backend, by the name it has in the settings of the PHP package.
+    BackendName {
+        /// XChaCha20-Poly1305, the default. Choose this one unless there are rules that ask for another.
+        Nacl = "nacl",
+        /// XChaCha20 with BLAKE2b.
+        Boring = "boring",
+        /// AES-256-CTR with HMAC-SHA384. These are algorithms that FIPS 140 allows. This package isn't certified.
+        Fips = "fips",
+        /// The backend given to [`WaxjackConfig::use_backend`].
+        Custom = "custom",
+    }
+}
+
+setting! {
+    /// Where the current key comes from.
+    ProviderName {
+        /// [`WaxjackConfig::key`], the default.
+        String = "string",
+        /// [`WaxjackConfig::file_path`].
+        File = "file",
+        /// A new key each time the application starts, for tests. Nothing it encrypts can be read after that, so it's
+        /// refused in production.
+        Random = "random",
+        /// The provider given to [`WaxjackConfig::use_provider`].
+        Custom = "custom",
+    }
+}
+
+setting! {
+    /// How to read a key file.
+    KeyFileFormat {
+        /// The text of a key, as in `WAXJACK_KEY`. One newline at the end is ignored.
+        Text = "text",
+        /// The bytes of the file are the key, a newline at the end included. The PHP package reads files this way.
+        Exact = "exact",
+    }
+}
+
+/// A setting has a value that doesn't exist.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnknownName(&'static [&'static str]);
+
+impl fmt::Display for UnknownName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "use one of `{}`", self.0.join("`, `"))
+    }
+}
+
+impl std::error::Error for UnknownName {}

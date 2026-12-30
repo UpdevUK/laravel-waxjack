@@ -1,4 +1,4 @@
-error: expected `table = ".."`, `blind_indexes = ".."`, `own_hooks` or `shared_with_php`
+error: expected `table = ".."`, `blind_indexes = ".."`, `tenant = ".."`, `own_hooks` or `shared_with_php`
  --> tests/mistakes/unknown_options.rs:6:11
   |
 6 | #[waxjack(tabel = "members")]

@@ -480,6 +480,8 @@ pub use laravel_waxjack_engine as engine;
 ///   `blind_indexes`. Models with another type of key need another table.
 /// - `#[waxjack(shared_with_php)]`: PHP writes to the same tables. The index table then has no `source` column, so
 ///   the database can't tell when an index row is out of date, and `matches` isn't available. See below.
+/// - `#[waxjack(tenant = "clinic")]`: the field that names the [tenant](for_tenant) whose keys the row has. Rows of
+///   other tenants can't be created or updated then, and no row can go from one tenant to another.
 /// - `#[waxjack(own_hooks)]`: the model implements `Hooks` itself, and calls [`before_create`] and
 ///   [`before_update`] there.
 ///
@@ -530,4 +532,5 @@ pub mod __private {
     pub use crate::json::{JsonMap, Kind, Listed, Step, has_index, has_keys};
     pub use crate::model::{NotEncrypted, Probe, Registration};
     pub use crate::stored::{Stored, seal_again, settle};
+    pub use crate::tenant::{TenantColumn, of_new as tenant_of_new};
 }

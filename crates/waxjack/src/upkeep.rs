@@ -6,8 +6,9 @@ use laravel::event::{Dispatcher, Event};
 use laravel::model::{Changes, Created, Deleted, Draft, Updated};
 
 use crate::index::{Entry, Index, Input};
+use crate::tenant::When;
 use crate::transaction::{self, NoTransaction};
-use crate::{Waxjack, bound};
+use crate::{Waxjack, bound, tenant};
 
 /// What the `creating` hook of a model with encrypted columns has to do.
 ///
@@ -51,9 +52,10 @@ use crate::{Waxjack, bound};
 ///
 /// # Errors
 ///
-/// If the model has a blind index and there is no transaction, if an encrypted column would get plaintext, or if a column
-/// that an encrypted one is bound to isn't set.
+/// If the model has a blind index and there is no transaction, if an encrypted column would get plaintext, if a column
+/// that an encrypted one is bound to isn't set, or if the row belongs to another tenant than the active one.
 pub fn before_create<M: Waxjack>(draft: &mut Draft<M>) -> laravel::Result<()> {
+    tenant::check_new(draft)?;
     if let Some(column) = first_column::<M>()
         && transaction::is_required()
     {
@@ -81,8 +83,10 @@ pub fn before_create<M: Waxjack>(draft: &mut Draft<M>) -> laravel::Result<()> {
 /// # Errors
 ///
 /// If the update changes an indexed column, or has to read the row, and there is no transaction on the connection of the
-/// row. Also if an encrypted column would get plaintext or a value for another row.
+/// row. Also if an encrypted column would get plaintext or a value for another row, or if the row belongs to another tenant
+/// than the active one.
 pub async fn before_update<M: Waxjack>(model: &mut M, changes: &Changes<M>) -> laravel::Result<()> {
+    tenant::check_update(model, changes, When::Before)?;
     if !M::BOUND.is_empty() {
         let connection = connection_of(model)?;
         bound::catch_up(model, changes, &connection).await?;
@@ -108,7 +112,7 @@ pub async fn before_update<M: Waxjack>(model: &mut M, changes: &Changes<M>) -> l
 
 /// Makes the application keep the index rows of a model. The listeners run inside the transaction of the write.
 pub(crate) fn listen<M: Waxjack>(events: &mut Dispatcher) {
-    if !M::INDEXES.is_empty() || !M::BOUND.is_empty() {
+    if !M::INDEXES.is_empty() || !M::BOUND.is_empty() || M::TENANT.is_some() {
         events.listen_at_dispatch(created::<M>).listen_at_dispatch(updated::<M>);
     }
     if !M::INDEXES.is_empty() {
@@ -135,6 +139,7 @@ async fn created<M: Waxjack>(event: Event<Created<M>>) -> laravel::Result<()> {
         return Err(NoTransaction::undone_create::<M>(column, &connection).into());
     }
 
+    tenant::check_created(model)?;
     bound::check_new(model)?;
 
     // Values that are NULL have no index rows, and a new row can't have old ones. To look for them would make creates
@@ -147,6 +152,7 @@ async fn created<M: Waxjack>(event: Event<Created<M>>) -> laravel::Result<()> {
 async fn updated<M: Waxjack>(event: Event<Updated<M>>) -> laravel::Result<()> {
     let model = &event.model;
     let connection = connection_of(model)?;
+    tenant::check_update(model, &event.changes, When::After)?;
     bound::check_ties(model, &event.changes)?;
 
     let is_changed = |index: &&Index<M>| event.changes.columns().any(|column| index.covers(column));
@@ -216,7 +222,8 @@ async fn refresh_locked<M: Waxjack>(
     leftovers: Leftovers,
 ) -> laravel::Result<()> {
     let covered = indexes.iter().flat_map(|index| index.columns);
-    let columns = bound::with_sources::<M>(covered.map(|column| column.column));
+    let columns = covered.map(|column| column.column).chain(tenant::column::<M>());
+    let columns = bound::with_sources::<M>(columns);
     let row: Option<Reread<M>> = connection
         .table(M::META.table)
         .select(columns)
@@ -260,11 +267,13 @@ pub(crate) async fn store<M: Waxjack>(
     Ok(())
 }
 
-/// What a row has for each index whose columns the query selects.
+/// What a row of the active tenant has for each index whose columns the query selects.
 struct Reread<M: 'static>(Vec<Input<M>>);
 
 impl<M: Waxjack> FromRow for Reread<M> {
     fn from_row(row: &Row) -> laravel::Result<Self> {
+        // An index can cover nothing but NULLs, and then only this tells that the hash would be made with a wrong key.
+        tenant::check_row::<M>(row)?;
         let selected = row.column_names();
 
         M::INDEXES

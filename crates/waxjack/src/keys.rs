@@ -45,7 +45,7 @@ pub fn key_ring() -> laravel::Result<Arc<KeyRing>> {
 
     match keys.loaded()? {
         Loaded::ForAll(ring) => ring.clone(),
-        Loaded::ForEachTenant(_) => Ok(tenant::ring().ok_or(SetupError::NoTenant)?),
+        Loaded::ForEachTenant(_) => tenant::ring(),
     }
 }
 
@@ -347,12 +347,6 @@ enum SetupError {
     NotLoaded,
 
     #[error(
-        "the keys depend on the tenant, and none is active here. Run this inside `laravel_waxjack::for_tenant`. A job, \
-         a task that this one has started, and a stream that is read after the response has been returned need a scope of \
-         their own"
-    )]
-    NoTenant,
-    #[error(
         "`for_tenant` needs keys that depend on the tenant: pass a provider for them to \
          `WaxjackConfig::use_tenant_provider`"
     )]
@@ -489,6 +483,11 @@ impl WaxjackConfig {
             .as_ref()
             .ok_or(SetupError::NoCustomProvider)
             .map(Some)
+    }
+
+    /// Whether the keys depend on the tenant.
+    pub(crate) fn has_tenants(&self) -> bool {
+        self.tenant_provider().is_some()
     }
 
     fn tenant_provider(&self) -> Option<Arc<dyn DynTenantKeyProvider>> {

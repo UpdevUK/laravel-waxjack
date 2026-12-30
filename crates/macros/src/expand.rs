@@ -86,6 +86,7 @@ pub(crate) fn model(model: &Model<'_>) -> TokenStream {
     let text_checks = on_text(model);
     let searches = searches(model);
     let is_shared = model.options.shared_with_php;
+    let tenant = tenant(model);
     let index_table = model
         .options
         .blind_indexes
@@ -123,6 +124,8 @@ pub(crate) fn model(model: &Model<'_>) -> TokenStream {
             const BOUND: &'static [::laravel_waxjack::__private::BoundColumn<Self>] = &[#(#bound),*];
 
             const SHARED_WITH_PHP: bool = #is_shared;
+
+            const TENANT: ::std::option::Option<::laravel_waxjack::__private::TenantColumn<Self>> = #tenant;
 
             fn __query() -> ::laravel::db::Builder<Self> {
                 Self::query()
@@ -201,13 +204,7 @@ fn column(model: &Model<'_>, column: &Column<'_>) -> TokenStream {
             }
         }
     });
-    let described = sources.iter().zip(&types).map(|(source, ty)| {
-        // With the place of the name in the attribute, so that an error about the type points there.
-        let ty = at(source.span(), ty.to_token_stream());
-        quote_spanned! {source.span()=>
-            ::laravel_waxjack::__private::Source::of::<#ty>(#ident::#source.name())
-        }
-    });
+    let described = sources.iter().map(|source| described(model, source));
 
     quote! {
         #[doc = #doc]
@@ -277,6 +274,35 @@ fn unused_if(is_unused: bool, name: TokenStream) -> TokenStream {
 /// The value of a column that another one is bound to. An error about its type points to the name in the attribute.
 fn source(model: &TokenStream, source: &Ident) -> TokenStream {
     quote_spanned!(source.span()=> ::laravel_waxjack::__private::source(&#model.#source)?)
+}
+
+/// The description of a plain column that an attribute names.
+fn described(model: &Model<'_>, source: &Ident) -> TokenStream {
+    let ident = model.ident;
+    // With the place of the name in the attribute, so that an error about the type points there.
+    let ty = at(source.span(), model.type_of(source).to_token_stream());
+
+    quote_spanned! {source.span()=>
+        ::laravel_waxjack::__private::Source::of::<#ty>(#ident::#source.name())
+    }
+}
+
+/// The description of the column that says which tenant a row belongs to.
+fn tenant(model: &Model<'_>) -> TokenStream {
+    let Some(tenant) = &model.options.tenant else {
+        return quote!(::std::option::Option::None);
+    };
+    let ident = model.ident;
+    let source = described(model, tenant);
+
+    quote_spanned! {tenant.span()=>
+        ::std::option::Option::Some(::laravel_waxjack::__private::TenantColumn {
+            source: #source,
+            of_new: |draft| ::laravel_waxjack::__private::tenant_of_new(draft, #ident::#tenant),
+            of: |model| ::laravel_waxjack::__private::source(&model.#tenant),
+            of_old: |changes| ::laravel_waxjack::__private::source(changes.old(#ident::#tenant)),
+        })
+    }
 }
 
 /// The fields that a column is bound to.

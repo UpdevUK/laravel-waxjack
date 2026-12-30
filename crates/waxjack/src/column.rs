@@ -98,9 +98,9 @@ struct Unreadable<E: std::error::Error + 'static> {
 /// A value that is bound to other columns doesn't open with the values that these have.
 #[derive(Debug, Error)]
 #[error(
-    "can't read {name}{whose_keys}. It opens only with the {} that it was saved with, so look for an update with a query that has \
-     changed that, and for another column of the same name in this query. If the value is older than its binding or the \
-     name of the table, it doesn't open either. `waxjack:encrypt --help` says how to repair such values",
+    "can't read {name}{whose_keys}. It opens only with the {} that it was saved with, so look for an update with a query \
+     that has changed that, and for another column of the same name in this query. If the value is older than its binding \
+     or the name of the table, it doesn't open either. `waxjack:encrypt --help` says how to repair such values",
     names(.others)
 )]
 struct Elsewhere {
@@ -113,10 +113,10 @@ struct Elsewhere {
 /// The same for a key of a JSON document. That one is tied to its place in the document too.
 #[derive(Debug, Error)]
 #[error(
-    "can't read {name}{whose_keys}, because its key `{key}` opens only at its own place in the document and with the {} that it was \
-     saved with. So look for an update with a query that has moved the value or changed the other column, and for \
-     another column of the same name in this query. If the value is older than its binding or the name of the table, it \
-     doesn't open either. `waxjack:encrypt --help` says how to repair such values",
+    "can't read {name}{whose_keys}, because its key `{key}` opens only at its own place in the document and with the {} \
+     that it was saved with. So look for an update with a query that has moved the value or changed the other column, and \
+     for another column of the same name in this query. If the value is older than its binding or the name of the table, \
+     it doesn't open either. `waxjack:encrypt --help` says how to repair such values",
     names(.others)
 )]
 struct KeyElsewhere {

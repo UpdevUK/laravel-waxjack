@@ -4,7 +4,7 @@ use laravel::foundation::ServiceProvider;
 
 use crate::WaxjackConfig;
 use crate::keys::Keys;
-use crate::model::{self, check_models};
+use crate::model::{self, check_models, check_without_tenants};
 use crate::plaintext::Warned;
 
 /// Adds this package to an application.
@@ -39,10 +39,11 @@ impl ServiceProvider for WaxjackServiceProvider {
     async fn boot(&self, app: &Container) -> laravel::Result<()> {
         let config = app.config();
         check_models(&config.database.default)?;
+        let settings = config.section::<WaxjackConfig>();
+        if !settings.has_tenants() {
+            check_without_tenants()?;
+        }
 
-        config
-            .section::<Keys>()
-            .load(config.section::<WaxjackConfig>(), &config.app)
-            .await
+        config.section::<Keys>().load(settings, &config.app).await
     }
 }

@@ -178,7 +178,7 @@ tuples! {
 /// A column that another one can be bound to.
 #[doc(hidden)]
 #[diagnostic::on_unimplemented(
-    message = "an encrypted column can't be bound to a `{Self}`",
+    message = "a `{Self}` can't say which row or tenant an encrypted value belongs to",
     label = "expected a `String`, an integer, a `bool`, a `Date`, a `Uuid` or a `Ulid`",
     note = "for an enum, write `impl laravel_waxjack::IndexedEnum for ..`"
 )]

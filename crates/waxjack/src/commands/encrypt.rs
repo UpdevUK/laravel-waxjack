@@ -583,6 +583,15 @@ async fn run(
             outcome = Outcome::Unreadable;
         }
     }
+    for other in Registration::left_out_by(models, &laravel::config().database.default) {
+        console.warn(format!(
+            "`{}` has blind indexes of its own for the table `{}`, and they weren't {}. Run the command for it too, or its \
+             searches can miss rows.",
+            other.model,
+            other.table,
+            if options.writes { "updated" } else { "checked" }
+        ));
+    }
 
     Ok(outcome)
 }

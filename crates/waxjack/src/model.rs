@@ -119,6 +119,26 @@ impl Registration {
             && self.table != other.table
     }
 
+    /// The models of the same tables whose index rows stay as they are when a command goes through `models`.
+    pub(crate) fn left_out_by(models: &[&'static Self], default_connection: &str) -> Vec<&'static Self> {
+        let connection = |model: &Self| model.connection.unwrap_or(default_connection);
+        let is_other = |other: &&Self| {
+            let mut models = models.iter();
+            models.any(|model| model.table == other.table && connection(model) == connection(other))
+        };
+        let is_covered = |other: &Self| {
+            let of_same_rows = models
+                .iter()
+                .filter(|model| model.shares_index_rows_with(other, default_connection));
+            let covered: Vec<_> = of_same_rows.flat_map(|model| model.operations.definitions()).collect();
+            let mut definitions = other.operations.definitions().into_iter();
+            definitions.all(|definition| covered.contains(&definition))
+        };
+        let others = inventory::iter::<Self>.into_iter().filter(is_other);
+
+        others.filter(|other| !is_covered(other)).collect()
+    }
+
     /// The name of an index that both models have, with rows that the other one would take for outdated.
     fn conflicts_with(&self, other: &Self, default_connection: &str) -> Option<&'static str> {
         if self.table != other.table || !self.shares_index_rows_with(other, default_connection) {

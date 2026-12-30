@@ -1,9 +1,10 @@
 //! Keys for each tenant.
 
 use std::fmt;
+use std::marker::PhantomData;
 use std::sync::Arc;
 
-use laravel::db::{Builder, Row, Value, col};
+use laravel::db::{Builder, Connection, FromRow, Row, Value, col};
 use laravel::model::{Changes, Column, Draft};
 use thiserror::Error;
 
@@ -285,11 +286,45 @@ pub(crate) fn check_update<M: Waxjack>(model: &M, changes: &Changes<M>, when: Wh
     })
 }
 
+/// Fails if the row that an update is about to write belongs to another tenant, and locks it.
+///
+/// The model needn't know. It can be out of date, or somebody has assigned the field, which isn't saved. Then its values
+/// would have the keys of a tenant that the row doesn't belong to.
+pub(crate) async fn check_stored<M: Waxjack>(changes: &Changes<M>, connection: &Connection) -> laravel::Result<()> {
+    let Some(column) = column::<M>() else {
+        return Ok(());
+    };
+    let key = M::META.key;
+    // Without a row, the update won't find it either.
+    let checked: Option<Checked<M>> = connection
+        .table(M::META.table)
+        .select([column])
+        .filter(col(key.name()).eq(changes.old(key).clone()))
+        .lock_for_no_key_update()
+        .first()
+        .await?;
+
+    checked.map_or(Ok(()), |checked| checked.0)
+}
+
+/// The result of [`check_row`] for an update.
+struct Checked<M>(laravel::Result<()>, PhantomData<M>);
+
+impl<M: Waxjack> FromRow for Checked<M> {
+    fn from_row(row: &Row) -> laravel::Result<Self> {
+        Ok(Self(check_row_when::<M>(row, When::Before), PhantomData))
+    }
+}
+
 /// Fails if a stored row doesn't belong to the active tenant.
 pub(crate) fn check_row<M: Waxjack>(row: &Row) -> laravel::Result<()> {
+    check_row_when::<M>(row, When::Reading)
+}
+
+fn check_row_when<M: Waxjack>(row: &Row, when: When) -> laravel::Result<()> {
     M::TENANT.map_or(Ok(()), |column| {
         let value = (column.source.read)(row, column.source.column)?;
-        check::<M>(value, Problem::Other, When::Reading)
+        check::<M>(value, Problem::Other, when)
     })
 }
 

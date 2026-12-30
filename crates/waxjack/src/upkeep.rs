@@ -80,6 +80,8 @@ pub fn before_create<M: Waxjack>(draft: &mut Draft<M>) -> laravel::Result<()> {
 /// update. That takes a query first, which reads the row and locks it, because the model can be out of date. The model
 /// then gets the values that the row has now. The changes list them too if they are new.
 ///
+/// If the model has a [tenant](crate::for_tenant) column, an update that writes an encrypted value reads that column first.
+///
 /// # Errors
 ///
 /// If the update changes an indexed column, or has to read the row, and there is no transaction on the connection of the
@@ -87,11 +89,15 @@ pub fn before_create<M: Waxjack>(draft: &mut Draft<M>) -> laravel::Result<()> {
 /// than the active one.
 pub async fn before_update<M: Waxjack>(model: &mut M, changes: &Changes<M>) -> laravel::Result<()> {
     tenant::check_update(model, changes, When::Before)?;
+    let mut has_checked_row = false;
     if !M::BOUND.is_empty() {
         let connection = connection_of(model)?;
-        bound::catch_up(model, changes, &connection).await?;
+        has_checked_row = bound::catch_up(model, changes, &connection).await?;
     }
-    M::__settle(model, changes)?;
+    let is_written = M::__settle(model, changes)?;
+    if is_written && !has_checked_row {
+        tenant::check_stored(changes, &connection_of(model)?).await?;
+    }
 
     // The model and not the changes, because a hook of the application can have set more columns.
     let mut columns = M::INDEXES.iter().flat_map(|index| index.columns);

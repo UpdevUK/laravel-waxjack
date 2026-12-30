@@ -5,6 +5,7 @@
 mod support;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use laravel::config::database::ConnectionConfig;
 use laravel::db::{self, col};
@@ -31,6 +32,21 @@ pub struct Patient {
     pub town: Option<String>,
     #[serde(skip)]
     pub name: Option<Ciphered<String, PatientName>>,
+}
+
+/// Its text has no index, and is bound to the row and its account.
+#[model(hooks)]
+#[derive(Waxjack)]
+#[waxjack(tenant = "account_id")]
+pub struct Chart {
+    pub id: i64,
+    pub account_id: i64,
+    pub page: i64,
+    #[serde(skip)]
+    #[encrypted(bind(account_id, page))]
+    pub text: Option<Ciphered<String, ChartText>>,
+    #[serde(skip)]
+    pub remark: Option<Ciphered<String, ChartRemark>>,
 }
 
 /// Its tenant can be missing, and its hooks don't call those of the package.
@@ -110,6 +126,16 @@ async fn create_tables() -> laravel::Result<()> {
         .await?;
     connection
         .schema()
+        .create("charts", |table| {
+            table.id();
+            table.big_integer("account_id");
+            table.big_integer("page");
+            table.text("text").nullable();
+            table.text("remark").nullable();
+        })
+        .await?;
+    connection
+        .schema()
         .create("letters", |table| {
             table.id();
             table.string("letter_type").nullable();
@@ -134,7 +160,29 @@ async fn add(account: i64, name: &str) -> laravel::Result<Patient> {
     .await
 }
 
+async fn add_chart(id: i64, account: i64) -> laravel::Result<Chart> {
+    for_tenant(
+        account,
+        create!(Chart {
+            id,
+            account_id: account,
+            page: 1,
+            text: secret("Knee"),
+            remark: secret("Call back")
+        }),
+    )
+    .await
+}
+
 type Stored = (i64, i64, Option<String>, Option<String>);
+
+async fn stored_charts() -> laravel::Result<Vec<Stored>> {
+    db::table("charts")
+        .order_by(col("id"))
+        .select(["id", "account_id", "text", "remark"])
+        .get()
+        .await
+}
 
 async fn stored() -> laravel::Result<Vec<Stored>> {
     db::table("patients")
@@ -158,6 +206,9 @@ on_each_database! {
     a_row_is_created_for_its_own_tenant_only
     a_row_of_another_tenant_is_not_updated
     a_row_does_not_move_to_another_tenant
+    an_assigned_tenant_does_not_count
+    an_outdated_model_does_not_write_to_the_row_of_another_tenant
+    an_update_without_an_encrypted_value_does_not_read_the_row
     a_row_of_another_tenant_can_be_deleted
     the_index_rows_of_another_tenant_are_left_alone
     a_missing_tenant_is_none
@@ -274,6 +325,99 @@ async fn a_row_does_not_move_to_another_tenant() -> laravel::Result<()> {
         ],
     );
     assert_eq!((stored().await?, index_rows().await?), before);
+    Ok(())
+}
+
+/// The framework doesn't save a field that was assigned before `update!`.
+async fn an_assigned_tenant_does_not_count() -> laravel::Result<()> {
+    create_tables().await?;
+    let mut ann = add(1, "Ann").await?;
+    let mut chart = add_chart(1, 1).await?;
+    let before = (stored().await?, index_rows().await?, stored_charts().await?);
+
+    let parts = &[
+        "this one belongs to tenant `1`, but the keys of tenant `2` are active",
+        "Nothing was saved",
+    ];
+    ann.account_id = 2;
+    chart.account_id = 2;
+    assert_error(for_tenant(2, update!(ann { name: secret("Eve") })).await, parts);
+    assert_error(for_tenant(2, update!(ann { name: None })).await, parts);
+    assert_error(for_tenant(2, update!(chart { remark: secret("Eve") })).await, parts);
+    let bound = db::transaction(async |_| for_tenant(2, update!(chart { text: secret("Eve") })).await);
+    assert_error(bound.await, parts);
+
+    assert_eq!((stored().await?, index_rows().await?, stored_charts().await?), before);
+    Ok(())
+}
+
+async fn an_outdated_model_does_not_write_to_the_row_of_another_tenant() -> laravel::Result<()> {
+    create_tables().await?;
+    let mut outdated = add_chart(1, 1).await?;
+    for_tenant(1, async { Chart::find_or_fail(1).await?.delete().await }).await?;
+    add_chart(1, 2).await?;
+    let before = stored_charts().await?;
+
+    let parts = &[
+        "this one belongs to tenant `2`, but the keys of tenant `1` are active",
+        "Nothing was saved",
+    ];
+    assert_error(for_tenant(1, update!(outdated { remark: secret("Eve") })).await, parts);
+    assert_error(
+        for_tenant(1, update!(outdated { remark: secret("Eve") }).quietly()).await,
+        parts,
+    );
+    for quietly in [false, true] {
+        let mut outdated = outdated.clone();
+        let bound = db::transaction(async |_| {
+            for_tenant(1, async {
+                let update = update!(outdated { text: secret("Eve") });
+                if quietly { update.quietly().await } else { update.await }
+            })
+            .await
+        });
+        assert_error(bound.await, parts);
+    }
+    assert_eq!(stored_charts().await?, before);
+
+    // A row that is gone is left to the framework.
+    let gone = for_tenant(2, Chart::find_or_fail(1)).await?;
+    for_tenant(2, async { gone.clone().delete().await }).await?;
+    let mut gone = gone;
+    let _ = for_tenant(2, update!(gone { remark: secret("Eve") })).await;
+    assert_eq!(stored_charts().await?, []);
+    Ok(())
+}
+
+async fn an_update_without_an_encrypted_value_does_not_read_the_row() -> laravel::Result<()> {
+    create_tables().await?;
+    let mut chart = add_chart(1, 1).await?;
+    let mut letter = for_tenant(
+        "Work",
+        create!(Note {
+            r#type: Kind::Work,
+            text: "Hello"
+        }),
+    )
+    .await?;
+
+    let queries = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&queries);
+    db::listen(move |_| {
+        counter.fetch_add(1, Ordering::Relaxed);
+    });
+    let sent = || queries.swap(0, Ordering::Relaxed);
+    for_tenant(
+        1,
+        update!(chart {
+            remark: secret("Call back")
+        }),
+    )
+    .await?;
+    for_tenant("Work", update!(letter { text: "Hello" })).await?;
+    assert_eq!(sent(), 0, "the values are the same");
+    for_tenant("Work", update!(letter { text: "Goodbye" })).await?;
+    assert_eq!(sent(), 2, "the tenant is read, and the value is written");
     Ok(())
 }
 

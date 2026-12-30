@@ -43,8 +43,9 @@ pub trait Waxjack: Model {
     #[doc(hidden)]
     fn __seal_again(draft: &mut Draft<Self>) -> laravel::Result<()>;
 
+    /// Decides what an update writes to the encrypted columns, and returns whether it writes any.
     #[doc(hidden)]
-    fn __settle(&mut self, changes: &Changes<Self>) -> laravel::Result<()>;
+    fn __settle(&mut self, changes: &Changes<Self>) -> laravel::Result<bool>;
 
     /// Reads the bound columns that a query selects, and those that they are bound to.
     #[doc(hidden)]

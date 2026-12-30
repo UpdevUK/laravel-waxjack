@@ -11,7 +11,7 @@ use crate::column::{ColumnName, Field, NoSource, SourceValue};
 use crate::engine::Binding;
 use crate::stored::{self, Stored};
 use crate::transaction::{self, NoTransaction};
-use crate::{ColumnSpec, IndexedEnum, IntoPlain, Waxjack};
+use crate::{ColumnSpec, IndexedEnum, IntoPlain, Waxjack, tenant};
 
 /// What ties a ciphertext to its row.
 #[doc(hidden)]
@@ -471,22 +471,26 @@ pub(crate) fn make_key<M: Waxjack>(draft: &mut Draft<M>) {
 /// The model can be out of date. If another update has moved the row to another clinic since, a value that is sealed for
 /// the old clinic could never be read again. And if this update moves the row, the value that has to move with it is the
 /// one in the database.
+///
+/// Returns whether it had to, and then the row belongs to the active tenant.
 pub(crate) async fn catch_up<M: Waxjack>(
     model: &mut M,
     changes: &Changes<M>,
     connection: &Connection,
-) -> laravel::Result<()> {
+) -> laravel::Result<bool> {
     let key = M::META.key;
     let Some(unknown) = M::BOUND
         .iter()
         .find(|bound| !bound.is_known(model, changes, key.name()))
     else {
-        return Ok(());
+        return Ok(false);
     };
     // Whatever the setting says, because it's about indexes. Here, another update in between would cost the value.
     if transaction::is_checked() && !connection.in_transaction() {
         return Err(NoTransaction::on_bound_update::<M>(unknown.column, connection).into());
     }
+    // Before a value that another tenant's keys can't open is read.
+    tenant::check_stored(changes, connection).await?;
 
     // All of them, because two values can be bound to the same column. If only one of them were read with it, the update
     // would take the other one from the model and undo what somebody else has saved. The values that this update sets
@@ -505,7 +509,7 @@ pub(crate) async fn catch_up<M: Waxjack>(
         .await?;
     // Without a row, the update won't find it either.
     let Some(Current(patches)) = current else {
-        return Ok(());
+        return Ok(true);
     };
     let changed = changed(model, changes);
     for (column, patch) in patches {
@@ -514,7 +518,7 @@ pub(crate) async fn catch_up<M: Waxjack>(
         }
     }
 
-    Ok(())
+    Ok(true)
 }
 
 /// The bound columns that an update changes, and those that they are bound to.

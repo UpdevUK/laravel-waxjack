@@ -136,17 +136,18 @@ pub(crate) fn model(model: &Model<'_>) -> TokenStream {
                 ::std::result::Result::Ok(())
             }
 
-            fn __settle(&mut self, changes: &::laravel::model::Changes<Self>) -> ::laravel::Result<()> {
+            fn __settle(&mut self, changes: &::laravel::model::Changes<Self>) -> ::laravel::Result<bool> {
+                let mut is_written = false;
                 #(
                     let is_touched = #are_touched;
-                    ::laravel_waxjack::__private::settle(
+                    is_written |= ::laravel_waxjack::__private::settle(
                         &mut self.#fields,
                         changes.old(Self::#fields),
                         is_touched,
                         #of_model,
                     )?;
                 )*
-                ::std::result::Result::Ok(())
+                ::std::result::Result::Ok(is_written)
             }
 
             #current

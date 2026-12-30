@@ -184,23 +184,27 @@ impl<C: Stored> Stored for Option<C> {
 /// so the model can hold a value here that doesn't fit the row, and that must stay in the model.
 ///
 /// A value that the current key and backend didn't encrypt is written again, so that saving it moves it to them.
+///
+/// Returns whether the update writes the column.
 #[doc(hidden)]
 pub fn settle<C: Stored>(
     new: &mut C,
     old: &C,
     is_touched: bool,
     sources: impl FnOnce() -> laravel::Result<Vec<SourceValue>>,
-) -> laravel::Result<()> {
-    let Some(tie) = new.tie().filter(|_| is_touched) else {
-        return Ok(());
-    };
-    let aad = C::FIELD.aad(&sources()?)?;
-    tie.check(&C::FIELD, &aad)?;
-    if new.ciphertext() == old.ciphertext() && tie.aad() == aad {
-        return Ok(());
+) -> laravel::Result<bool> {
+    if !is_touched {
+        return Ok(false);
+    }
+    if let Some(tie) = new.tie() {
+        let aad = C::FIELD.aad(&sources()?)?;
+        tie.check(&C::FIELD, &aad)?;
+        if new.ciphertext() != old.ciphertext() || tie.aad() != aad {
+            new.settle(old, aad)?;
+        }
     }
 
-    new.settle(old, aad)
+    Ok(new.ciphertext() != old.ciphertext())
 }
 
 /// Gives the new row a ciphertext of its own, because the value can be a copy of another row's. `sources` reads the

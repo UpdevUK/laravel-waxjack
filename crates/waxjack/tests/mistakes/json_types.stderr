@@ -10,12 +10,18 @@ error[E0080]: evaluation panicked: a JSON column can't have a blind index, becau
 22 |     #[blind_index(profile_index(fast))]
    |                   ^^^^^^^^^^^^^ evaluation of `_` failed here
 
-error[E0277]: a compound index can't cover a `Ciphered<laravel::db::Json<serde_json::Value>, SearchedTogetherProfile>`
-  --> tests/mistakes/json_types.rs:28:40
+error[E0080]: evaluation panicked: a JSON column can't have a blind index, because one document can be written in several ways: keep the value to search for in a column of its own
+  --> tests/mistakes/json_types.rs:23:19
    |
-27 | #[derive(Waxjack)]
+23 |     #[blind_index(other_index(fast))]
+   |                   ^^^^^^^^^^^ evaluation of `_` failed here
+
+error[E0277]: a compound index can't cover a `Ciphered<laravel::db::Json<serde_json::Value>, SearchedTogetherProfile>`
+  --> tests/mistakes/json_types.rs:29:40
+   |
+28 | #[derive(Waxjack)]
    |          ------- required by a bound introduced by this call
-28 | #[blind_index(town_index(columns(town, profile), fast))]
+29 | #[blind_index(town_index(columns(town, profile), fast))]
    |                                        ^^^^^^^ expected text, bytes, an integer, a boolean, a `Date`, a `Uuid` or a `Ulid`
    |
    = help: the trait `laravel_waxjack::__private::Part` is not implemented for `Ciphered<laravel::db::Json<serde_json::Value>, SearchedTogetherProfile>`

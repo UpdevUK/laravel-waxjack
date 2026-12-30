@@ -6,6 +6,7 @@ use serde_json::Value;
 use crate::column::Field;
 use crate::engine::SealError;
 use crate::index::Bytes;
+use crate::json::JsonMap;
 use crate::{WaxjackConfig, engine};
 
 /// A type that an encrypted column can hold: `String`, `Vec<u8>`, `f64`, `bool`, `i8` to `i64`, `u8` to `u32`, and
@@ -42,9 +43,16 @@ pub trait Plaintext: Clone + PartialEq + Send + Sync + 'static + Closed {
     #[doc(hidden)]
     fn wipe(&mut self);
 
-    /// The document, for a column that encrypts some of its keys.
+    /// Whether this is the same value, so that the stored one can stay.
     #[doc(hidden)]
-    fn to_document(&self) -> laravel::Result<Value> {
+    fn is_same(&self, other: &Self) -> laravel::Result<bool> {
+        // As bytes, because a float that isn't a number doesn't equal itself.
+        Ok(self.to_bytes()? == other.to_bytes()?)
+    }
+
+    /// The document, for a column that encrypts some of its keys. It fails if the document couldn't be read again.
+    #[doc(hidden)]
+    fn to_document(&self, _: &JsonMap) -> laravel::Result<Value> {
         Err(SealError::Unrepresentable.into())
     }
 
@@ -129,11 +137,12 @@ number!(f64 i8 i16 i32 i64 u8 u16 u32);
 
 /// Whether `WAXJACK_PLAINTEXT_COLUMNS` lists the column. The first time it's asked for a listed column, it warns.
 pub(crate) fn is_allowed(field: &Field) -> bool {
-    let config = laravel::config();
-    let is_listed = config
-        .get::<WaxjackConfig>()
-        .is_some_and(|config| lists(&config.plaintext_columns, field));
-    if is_listed && config.get::<Warned>().is_some_and(|warned| warned.is_first(field)) {
+    let is_listed = is_listed(field);
+    if is_listed
+        && laravel::config()
+            .get::<Warned>()
+            .is_some_and(|warned| warned.is_first(field))
+    {
         tracing::warn!(
             "`{}.{}` holds plaintext. Encrypt the table, then remove the column from `WAXJACK_PLAINTEXT_COLUMNS`.",
             field.table,
@@ -142,6 +151,13 @@ pub(crate) fn is_allowed(field: &Field) -> bool {
     }
 
     is_listed
+}
+
+/// The same without the warning, for a column that may turn out to be encrypted.
+pub(crate) fn is_listed(field: &Field) -> bool {
+    laravel::config()
+        .get::<WaxjackConfig>()
+        .is_some_and(|config| lists(&config.plaintext_columns, field))
 }
 
 fn lists(columns: &[String], field: &Field) -> bool {

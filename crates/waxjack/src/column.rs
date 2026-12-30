@@ -7,7 +7,7 @@ use zeroize::Zeroize;
 
 use crate::bound::Tie;
 use crate::engine::{Binding, OpenError, Place};
-use crate::json::{JsonMap, Unencrypted};
+use crate::json::{ClosedKey, JsonMap, Unencrypted};
 use crate::{Plaintext, key_ring, plaintext};
 
 /// One encrypted column of a model. `#[derive(Waxjack)]` declares a type for each, such as `UserEmail`.
@@ -86,6 +86,21 @@ struct Unreadable<E: std::error::Error + 'static> {
 )]
 struct Elsewhere {
     name: ColumnName,
+    others: &'static [Source],
+    source: OpenError,
+}
+
+/// The same for a key of a JSON document. That one is tied to its place in the document too.
+#[derive(Debug, Error)]
+#[error(
+    "can't read {name}, because its key `{key}` opens only at its own place in the document and with the {} that it was \
+     saved with. Look for an update with a query that has moved the value or changed that, or for another column of the \
+     same name in this query",
+    names(.others)
+)]
+struct KeyElsewhere {
+    name: ColumnName,
+    key: String,
     others: &'static [Source],
     source: OpenError,
 }
@@ -212,7 +227,7 @@ impl Field {
         let ring = key_ring()?;
 
         match &self.json {
-            Some(map) => map.seal(&ring, self.place, aad, value.to_document()?),
+            Some(map) => map.seal(&ring, self.place, aad, value.to_document(map)?),
             None => Ok(ring.seal(self.place, aad, &value.to_bytes()?)?),
         }
     }
@@ -226,10 +241,12 @@ impl Field {
             Unencrypted::Nothing => return Ok(Read::Ciphertext(text, Tie::of_row(self, row, index)?)),
         };
         let value = if self.json.is_some() {
-            self.open(&text, tie.aad())?.value
-        } else if let Some(value) = T::from_text(&text) {
-            value
+            self.open(&text, tie.aad()).ok().map(|opened| opened.value)
         } else {
+            T::from_text(&text)
+        };
+        // Opening it says what is wrong with it. The rest of the row can be read.
+        let Some(value) = value else {
             return Ok(Read::Ciphertext(text, Tie::of_row(self, row, index)?));
         };
         text.zeroize();
@@ -246,9 +263,8 @@ impl Field {
     fn unencrypted(&self, text: &str) -> laravel::Result<Unencrypted> {
         let ring = key_ring()?;
         let found = match &self.json {
-            Some(map) => map
-                .unencrypted(&ring, text)
-                .with_context(|| format!("can't read {}", self.name()))?,
+            Some(map) if plaintext::is_listed(self) => map.unencrypted(&ring, text).unwrap_or(Unencrypted::Nothing),
+            Some(_) => Unencrypted::Nothing,
             None if ring.is_ciphertext(text) => Unencrypted::Nothing,
             None => Unencrypted::Everything,
         };
@@ -266,12 +282,7 @@ impl Field {
                 .chain()
                 .any(|cause| cause.downcast_ref() == Some(&OpenError::NotAuthentic));
             if self.is_row_bound() && is_elsewhere {
-                Elsewhere {
-                    name: self.name(),
-                    others: self.sources,
-                    source: OpenError::NotAuthentic,
-                }
-                .into()
+                self.elsewhere(error.downcast_ref())
             } else if let Some(source) = error.downcast_ref::<OpenError>() {
                 self.unreadable(source.clone())
             } else {
@@ -300,6 +311,22 @@ impl Field {
                 Err(OpenError::WrongType { expected: T::NAME }.into())
             }
             Err(error) => Err(error.into()),
+        }
+    }
+
+    /// The error for a value that isn't where it was saved.
+    fn elsewhere(&self, key: Option<&ClosedKey>) -> laravel::Error {
+        let (name, others, source) = (self.name(), self.sources, OpenError::NotAuthentic);
+
+        match key {
+            Some(ClosedKey { key, .. }) => KeyElsewhere {
+                name,
+                key: key.clone(),
+                others,
+                source,
+            }
+            .into(),
+            None => Elsewhere { name, others, source }.into(),
         }
     }
 

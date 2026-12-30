@@ -4,16 +4,17 @@
 
 mod support;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use laravel::Application;
 use laravel::config::database::ConnectionConfig;
 use laravel::db::{self, Json, col, values};
-use laravel::model::{create, model, row, update};
+use laravel::model::{Fill, create, model, row, update};
 use laravel_waxjack::engine::{Boring, JsonKey, JsonPath, KeyRing, OpenError, Place, RootKey, Suite};
 use laravel_waxjack::{Ciphered, KeyType, Sealed, Waxjack, blind_indexes, key_ring, secret, sync};
-use serde::{Deserialize, Serialize};
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 
 support::on_each_database! {
@@ -35,6 +36,16 @@ support::on_each_database! {
     a_document_of_a_previous_key_is_replaced_when_it_is_set
     damaged_keys_are_named
     other_columns_keep_their_indexes
+    a_list_from_php_is_read_at_each_position
+    a_quoted_position_can_stand_for_a_list
+    a_type_that_can_not_read_the_document_again_is_refused
+    a_strict_column_needs_its_positions
+    a_sealed_document_fails_only_when_it_is_opened
+    an_equal_document_keeps_its_ciphertext
+    every_float_is_read_as_it_was_saved
+    an_error_has_no_value_from_the_document
+    keys_can_have_any_name
+    every_way_to_fill_a_document_works
 }
 
 mod plaintext {
@@ -49,7 +60,7 @@ fn plaintext_app(connection: ConnectionConfig) -> Application {
     support::configure(connection)
         .with_env(
             "WAXJACK_PLAINTEXT_COLUMNS",
-            "people.profile,people.bound_profile,people.contact,people.open_settings",
+            "people.profile,people.bound_profile,people.contact,people.open_settings,forms.sealed",
         )
         .create()
 }
@@ -112,6 +123,79 @@ pub struct Settings {
     pub limits: BTreeMap<String, u64>,
 }
 
+/// Documents that depend on their Rust type.
+#[model(hooks)]
+#[derive(Waxjack)]
+#[waxjack(table = "people")]
+pub struct Form {
+    pub id: i64,
+    #[serde(skip)]
+    #[encrypted(leaves(name, tags["0"]))]
+    pub tagged: Option<Ciphered<Json<Tagged>, FormTagged>>,
+    #[serde(skip)]
+    #[encrypted(leaves(stars = float))]
+    pub rating: Option<Ciphered<Json<Rating>, FormRating>>,
+    #[serde(skip)]
+    #[encrypted(leaves(first[0], nested[0].name, answers[*].text), strict)]
+    pub complete: Option<Ciphered<Json<Value>, FormComplete>>,
+    #[serde(skip)]
+    #[encrypted(leaves(ssn), clear(theme))]
+    pub sealed: Option<Sealed<Json<Value>, FormSealed>>,
+    #[serde(skip)]
+    #[encrypted(leaves(ssn), clear(limits))]
+    pub limited: Option<Ciphered<Json<Limited>, FormLimited>>,
+    #[serde(skip)]
+    #[encrypted(leaves(r#type, contact."home-phone", "größe" = int), clear(contact["a.b"]))]
+    pub named: Option<Ciphered<Json<Value>, FormNamed>>,
+    #[serde(skip)]
+    pub caller: Option<Ciphered<Json<Caller>, FormCaller>>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Caller {
+    pub phone: Option<Phone>,
+    /// JSON has no keys like these.
+    pub calls: BTreeMap<(u8, u8), u8>,
+}
+
+/// It puts its value into its errors, in the style of Serde's own.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Phone(String);
+
+impl<'de> Deserialize<'de> for Phone {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let phone = String::deserialize(deserializer)?;
+        match phone.len() {
+            5 => Ok(Self(phone)),
+            6 => Err(D::Error::custom(format!(
+                "invalid length 6, expected 5 digits, found {phone}"
+            ))),
+            7 => Err(D::Error::custom(format!(
+                "invalid value: a phone, expected struct {phone} or less"
+            ))),
+            8 => Err(D::Error::custom(format!("missing field `area` in {phone}"))),
+            _ => Err(D::Error::custom(phone)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Tagged {
+    pub name: String,
+    pub tags: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Rating {
+    pub stars: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Limited {
+    pub ssn: String,
+    pub limits: HashMap<String, f64>,
+}
+
 /// It has a document that can't be NULL, next to a searchable column.
 #[model(hooks)]
 #[derive(Waxjack)]
@@ -158,6 +242,19 @@ async fn create_tables() -> laravel::Result<()> {
             table.jsonb("answers").nullable();
             table.text("settings").nullable();
             table.json("open_settings").nullable();
+        })
+        .await?;
+    connection
+        .schema()
+        .create("forms", |table| {
+            table.id();
+            table.text("tagged").nullable();
+            table.text("rating").nullable();
+            table.text("complete").nullable();
+            table.text("sealed").nullable();
+            table.jsonb("limited").nullable();
+            table.json("named").nullable();
+            table.text("caller").nullable();
         })
         .await?;
     connection
@@ -224,7 +321,10 @@ async fn documents_from_php_are_read() -> laravel::Result<()> {
             .chain()
             .any(|cause| cause.downcast_ref() == Some(&OpenError::NotAuthentic))
     );
-    assert!(error.to_string().contains("only with the `id`"), "{error}");
+    assert!(
+        error.to_string().contains("with the `id` that it was saved with"),
+        "{error}"
+    );
     Ok(())
 }
 
@@ -375,16 +475,39 @@ async fn a_key_that_is_not_listed_is_refused() -> laravel::Result<()> {
 
 async fn a_value_of_another_type_is_refused() -> laravel::Result<()> {
     create_tables().await?;
-    for (document, key, kind) in [
-        (json!({ "ssn": 271_828 }), "ssn", "text"),
-        (json!({ "ssn": { "271828": 1 } }), "ssn", "text"),
-        (json!({ "age": "271828" }), "age", "int"),
-        (json!({ "age": 271_828.5 }), "age", "int"),
-        (json!({ "codes": [1, 2, u64::MAX] }), "codes[2]", "int"),
-        (json!({ "weight": "271828" }), "weight", "float"),
+    for (document, key, kind, found) in [
+        (json!({ "ssn": 271_828 }), "ssn", "text", "that is `= int`"),
+        (
+            json!({ "ssn": { "271828": 1 } }),
+            "ssn",
+            "text",
+            "list the keys inside it",
+        ),
+        (json!({ "ssn": [271_828] }), "ssn", "text", "list its positions"),
+        (json!({ "age": "271828" }), "age", "int", "that is `= text`"),
+        (json!({ "age": 271_828.5 }), "age", "int", "that is `= float`"),
+        (json!({ "age": true }), "age", "int", "that is `= bool`"),
+        (
+            json!({ "codes": [1, 2, u64::MAX] }),
+            "codes[2]",
+            "int",
+            "too large for `int`",
+        ),
+        (json!({ "weight": "271828" }), "weight", "float", "that is `= text`"),
         // A float has no room for it.
-        (json!({ "weight": 9_007_199_254_740_993_i64 }), "weight", "float"),
-        (json!({ "smoker": 271_828 }), "smoker", "bool"),
+        (
+            json!({ "weight": 9_007_199_254_740_993_i64 }),
+            "weight",
+            "float",
+            "that is `= int`",
+        ),
+        (
+            json!({ "weight": u64::MAX - 1 }),
+            "weight",
+            "float",
+            "too large for `float`",
+        ),
+        (json!({ "smoker": 271_828 }), "smoker", "bool", "that is `= int`"),
     ] {
         let error = printed(
             &create!(Person {
@@ -397,6 +520,7 @@ async fn a_value_of_another_type_is_refused() -> laravel::Result<()> {
             error.contains(&format!("`{key}` can't be encrypted as `{kind}`")),
             "{error}"
         );
+        assert!(error.contains(found), "{error}");
         assert!(!error.contains("271828"), "{error}");
     }
     assert_eq!(db::table("people").count().await?, 0);
@@ -577,7 +701,11 @@ async fn a_document_that_json_can_not_hold_is_refused() -> laravel::Result<()> {
     })
     .await
     .unwrap_err();
-    assert!(printed(&error).contains("can't save `Person.profile`"), "{error:?}");
+    let error = printed(&error);
+    assert!(
+        error.contains("can't save `Person.profile`") && error.contains("it has more than 127 levels"),
+        "{error}"
+    );
     assert_eq!(db::table("people").count().await?, 0);
     create!(Person {
         profile: secret(json!({ "theme": deep(90) }))
@@ -593,7 +721,7 @@ async fn a_document_that_does_not_fit_is_named() -> laravel::Result<()> {
         column: "settings",
     };
     for (id, bytes, reason) in [
-        (1, &br#"{"theme":"271828"}"#[..], "missing field `zoom`"),
+        (1, &br#"{"theme":"271828"}"#[..], "the field `zoom` is missing"),
         (2, br#"{"theme":"a","zoom":"271828"}"#, "a value isn't f64"),
         (3, br#"{"theme":"271828"#, "it can't be read as this type"),
     ] {
@@ -762,6 +890,16 @@ async fn damaged_keys_are_named() -> laravel::Result<()> {
         bound_profile: secret(&document)
     })
     .await?;
+    // A value of another key belongs to the same row, so that isn't the only place to look.
+    let mut moved = stored(1, "bound_profile").await?;
+    moved["ssn"] = moved["age"].clone();
+    store(1, "bound_profile", &moved).await?;
+    let person = Person::find(1).await?.unwrap();
+    let error = printed(&person.bound_profile.unwrap().open().unwrap_err());
+    assert!(
+        error.contains("its key `ssn` opens only at its own place in the document and with the `id`"),
+        "{error}"
+    );
     // The row isn't to blame if the value of a bound column is damaged.
     let mut damaged = stored(1, "bound_profile").await?;
     damaged["ssn"] = "nacl:AAAA".into();
@@ -893,6 +1031,14 @@ async fn plaintext_is_read_key_by_key() -> laravel::Result<()> {
     assert!(is_ciphertext(&stored(1, "profile").await?["ssn"]));
     assert!(is_ciphertext(&stored(1, "open_settings").await?["zoom"]));
 
+    // What can't be encrypted doesn't keep the rest of the row from being read.
+    db::table("forms")
+        .insert(values! { id: 1, sealed: r#"{"ssn":5}"# })
+        .await?;
+    let form = Form::find(1).await?.unwrap();
+    let error = printed(&form.sealed.unwrap().open().unwrap_err());
+    assert!(error.contains("`ssn` can't be encrypted as `text`"), "{error}");
+
     // A value of another type is no plaintext of this column.
     let mut wrong = document.clone();
     wrong["age"] = "42".into();
@@ -914,5 +1060,348 @@ async fn plaintext_is_read_key_by_key() -> laravel::Result<()> {
             .any(|cause| cause.downcast_ref() == Some(&OpenError::NotAuthentic)),
         "{error:?}"
     );
+    Ok(())
+}
+
+/// What `EncryptedRow` makes of lists. Its map names each position.
+const LISTS_FROM_PHP: &str = r#"{"answers":[{"text":"nacl:scp_6xL9mvmdDKHpZATcAhW98c11nLqv-qlI2HV1g4HXB2ulrjR5xhoy4Q==","score":"nacl:Gmu2046rRub3_M8Pz5YDJyd4nKDJY4-Edw_uof-Tfe9Zc3A9Taec3rTn-fpfbjmb","at":"x"},{"text":"nacl:aszvOiMVTK8F56Fndq_BkIo_GHx_ODuSulSPKgL8Qx7jmUOxvG0GbTE="},{"text":"nacl:WZCn0xswR-CR7VvJU0aKMYH0FYWM0alcTPuhpaM8kPEX1bkKSxA4hqw=","score":"nacl:EuvchP4Wv2HU-kwiLhnhsVExwgyr89VAHj0B3Pnjt3cNn0smEPMVl2qSXLsKLETX"}],"notes":[["nacl:81DhNYwP6pxPeY614adCMIRnrR5rh5q5d4qXdvZieLg_vMBo9TaotvU=","nacl:m3-XBRljidG4qw4Bi6b5knINn-H0SZL0jJitwanz1QB5Q3meEnQZVqo="],[],["nacl:nC2sOpX-fNoZfCzkI2MYvd6lCW-LjByTj5yglU5zBm3TmjJvrW-ERHU="]]}"#;
+
+/// The same for a float that JSON doesn't have.
+const INFINITY_FROM_PHP: &str =
+    r#"{"zoom":"nacl:RYpOjtf6aqt9menuwkPcFTTu189iS8339nA_uF5I6Q6gL2D1NUeCs2gBDxeYHRv5","theme":"dark","limits":[]}"#;
+
+/// Documents of [`Tagged`], whose map has the position as a text.
+const TAGGED_FROM_PHP: [&str; 2] = [
+    r#"{"name":"nacl:9Z7QWCo5C9Swy3dBlT0UXTX17nxtItbiVJKVhL7I2xs67AF9T-V-BZE=","tags":[]}"#,
+    r#"{"name":"nacl:hqOVN9MytxQTzPZPAb4CXYSKASbzP6FYB6lu4O02WCq7Xeu0AiDdthw=","tags":["nacl:VzyHMj9LcCryYSj4EDkvr7tkDZcdVMeq-s9JYL2_NJh0LSW3KdEdzzM="]}"#,
+];
+
+async fn a_list_from_php_is_read_at_each_position() -> laravel::Result<()> {
+    create_tables().await?;
+    db::table("people")
+        .insert(values! { id: 1, answers: LISTS_FROM_PHP })
+        .await?;
+    assert_eq!(
+        Person::find(1).await?.unwrap().answers.unwrap().0,
+        json!({
+            "answers": [
+                { "text": " a\n", "score": 9_007_199_254_740_993_i64, "at": "x" },
+                { "text": "b" },
+                { "text": "c", "score": -3 },
+            ],
+            "notes": [["d", "e"], [], ["f"]],
+        })
+    );
+
+    store(1, "answers", &json!({ "answers": [[], []] })).await?;
+    assert_eq!(
+        Person::find(1).await?.unwrap().answers.unwrap().0,
+        json!({ "answers": [{}, {}] })
+    );
+
+    db::table("people")
+        .insert(values! { id: 2, open_settings: INFINITY_FROM_PHP })
+        .await?;
+    let error = printed(&Person::find(2).await.unwrap_err());
+    assert!(error.contains("its key `zoom`"), "{error}");
+    Ok(())
+}
+
+async fn a_quoted_position_can_stand_for_a_list() -> laravel::Result<()> {
+    create_tables().await?;
+    for (id, (document, tags)) in (1..).zip(TAGGED_FROM_PHP.into_iter().zip([vec![], vec!["b".to_owned()]])) {
+        db::table("forms").insert(values! { id: id, tagged: document }).await?;
+        let mut form = Form::find(id).await?.unwrap();
+        let tagged = Tagged { name: "a".into(), tags };
+        assert_eq!(form.tagged.as_ref().unwrap().0, tagged);
+
+        let new = Tagged {
+            name: "c".into(),
+            ..tagged
+        };
+        update!(form { tagged: secret(&new) }).await?;
+        assert_eq!(Form::find(id).await?.unwrap().tagged.unwrap().0, new);
+    }
+
+    // Without a type, it stays what it is.
+    db::table("people")
+        .insert(values! { id: 1, answers: r#"{"numbered":[]}"# })
+        .await?;
+    assert_eq!(
+        Person::find(1).await?.unwrap().answers.unwrap().0,
+        json!({ "numbered": [] })
+    );
+    Ok(())
+}
+
+async fn a_type_that_can_not_read_the_document_again_is_refused() -> laravel::Result<()> {
+    create_tables().await?;
+    // `= float` gives back `5.0`, and an integer doesn't take that.
+    let error = create!(Form {
+        rating: secret(Rating { stars: 5 })
+    })
+    .await
+    .unwrap_err();
+    let error = printed(&error);
+    assert!(
+        error.contains("Form.rating") && error.contains("its type couldn't read it again"),
+        "{error}"
+    );
+    assert_eq!(db::table("forms").count().await?, 0);
+    Ok(())
+}
+
+async fn a_strict_column_needs_its_positions() -> laravel::Result<()> {
+    create_tables().await?;
+    for document in [
+        json!({ "first": ["a"], "nested": [{ "name": "b" }], "answers": [] }),
+        json!({ "first": ["a"], "nested": [{ "name": null }], "answers": [{ "text": "c" }, { "text": "d" }] }),
+    ] {
+        let form = create!(Form {
+            complete: secret(&document)
+        })
+        .await?;
+        assert_eq!(form.complete.unwrap().0, document);
+    }
+
+    for (document, missing) in [
+        (
+            json!({ "first": [], "nested": [{ "name": "b" }], "answers": [] }),
+            "first[0]",
+        ),
+        (json!({ "first": ["a"], "nested": [], "answers": [] }), "nested[0].name"),
+        (
+            json!({ "first": ["a"], "nested": [{}], "answers": [] }),
+            "nested[0].name",
+        ),
+        (
+            json!({ "first": ["a"], "nested": [{ "name": "b" }] }),
+            "answers[*].text",
+        ),
+        (
+            json!({ "first": ["a"], "nested": [{ "name": "b" }], "answers": [{ "text": "c" }, {}] }),
+            "answers[*].text",
+        ),
+    ] {
+        let error = create!(Form {
+            complete: secret(&document)
+        })
+        .await
+        .unwrap_err();
+        let error = printed(&error);
+        assert!(
+            error.contains(&format!("the document has no `{missing}`")),
+            "{document}: {error}"
+        );
+    }
+    Ok(())
+}
+
+async fn a_sealed_document_fails_only_when_it_is_opened() -> laravel::Result<()> {
+    create_tables().await?;
+    for (id, document) in (1..).zip([
+        r#"{"ssn":null,"new_key":1}"#,
+        r#"{"ssn":"271828"}"#,
+        r#"{"ssn":"#,
+        "5",
+        "",
+    ]) {
+        db::table("forms").insert(values! { id: id, sealed: document }).await?;
+    }
+
+    let forms = Form::query().order_by(Form::id).get().await?;
+    assert_eq!(forms.len(), 5);
+    for mut form in forms {
+        let error = printed(&form.sealed.as_ref().unwrap().open().unwrap_err());
+        assert!(error.contains("Form.sealed") && !error.contains("271828"), "{error}");
+
+        // Setting it is the way out.
+        update!(form {
+            sealed: secret(json!({ "ssn": "a" }))
+        })
+        .await?;
+        let form = Form::find(form.id).await?.unwrap();
+        assert_eq!(form.sealed.unwrap().open()?.0, json!({ "ssn": "a" }));
+    }
+    Ok(())
+}
+
+async fn an_equal_document_keeps_its_ciphertext() -> laravel::Result<()> {
+    create_tables().await?;
+    let limits = |last: f64| {
+        let limits = (0..20).map(|number| (format!("limit {number}"), f64::from(number)));
+        Limited {
+            ssn: "AB 12".into(),
+            limits: limits.chain([("last".to_owned(), last)]).collect(),
+        }
+    };
+    let ciphertext = async || -> laravel::Result<Value> {
+        let document: Json<Value> = db::table("forms").value(col("limited")).await?.unwrap();
+        Ok(document["ssn"].clone())
+    };
+    create!(Form {
+        id: 1,
+        limited: secret(limits(0.5))
+    })
+    .await?;
+    let first = ciphertext().await?;
+
+    // Each `HashMap` has an order of its own, and some databases have another one.
+    let mut form = Form::find(1).await?.unwrap();
+    update!(form {
+        limited: secret(limits(0.5))
+    })
+    .await?;
+    assert_eq!(ciphertext().await?, first);
+    // A clear key has changed.
+    update!(form {
+        limited: secret(limits(1.5))
+    })
+    .await?;
+    assert_ne!(ciphertext().await?, first);
+    assert_eq!(Form::find(1).await?.unwrap().limited.unwrap().0, limits(1.5));
+
+    let document = json!({ "ssn": "a", "theme": "dark", "age": 1 });
+    create!(Person {
+        id: 1,
+        profile: secret(&document)
+    })
+    .await?;
+    let first = stored(1, "profile").await?;
+    let mut person = Person::find(1).await?.unwrap();
+    update!(person {
+        profile: secret(json!({ "age": 1, "theme": "dark", "ssn": "a" }))
+    })
+    .await?;
+    assert_eq!(stored(1, "profile").await?, first);
+    // PHP and JSON tell these apart.
+    update!(person {
+        profile: secret(json!({ "ssn": "a", "theme": "dark", "age": null }))
+    })
+    .await?;
+    assert_ne!(stored(1, "profile").await?["ssn"], first["ssn"]);
+    Ok(())
+}
+
+async fn every_float_is_read_as_it_was_saved() -> laravel::Result<()> {
+    create_tables().await?;
+    for zoom in [123_456_789.123_456_79, 0.1, 5e-324, f64::MAX, -1.0 / 3.0] {
+        let settings = Settings {
+            zoom,
+            ..Settings::default()
+        };
+        let person = create!(Person {
+            settings: secret(&settings),
+            open_settings: secret(&settings),
+        })
+        .await?;
+        let person = Person::find(person.id).await?.unwrap();
+        assert_eq!(person.settings.unwrap().0, settings);
+        assert_eq!(person.open_settings.unwrap().0, settings);
+
+        // In a text column, because MySQL's `json` type rounds the first of them.
+        let form = create!(Form {
+            sealed: secret(json!({ "theme": zoom }))
+        })
+        .await?;
+        let form = Form::find(form.id).await?.unwrap();
+        assert_eq!(form.sealed.unwrap().open()?.0, json!({ "theme": zoom }));
+    }
+    Ok(())
+}
+
+async fn an_error_has_no_value_from_the_document() -> laravel::Result<()> {
+    create_tables().await?;
+    for phone in ["271828", "2718281", "27182818", "271828182"] {
+        let caller = Caller {
+            phone: Some(Phone(phone.to_owned())),
+            ..Caller::default()
+        };
+        let error = create!(Form {
+            caller: secret(&caller)
+        })
+        .await
+        .unwrap_err();
+        let error = printed(&error);
+        assert!(error.contains("its type couldn't read it again"), "{error}");
+        assert!(!error.contains("271828"), "{error}");
+    }
+
+    let caller = Caller {
+        phone: None,
+        calls: BTreeMap::from([((27, 18), 28)]),
+    };
+    let error = printed(
+        &create!(Form {
+            caller: secret(&caller)
+        })
+        .await
+        .unwrap_err(),
+    );
+    assert!(
+        error.contains("it can't be written as JSON: key must be a string"),
+        "{error}"
+    );
+    assert_eq!(db::table("forms").count().await?, 0);
+    Ok(())
+}
+
+async fn keys_can_have_any_name() -> laravel::Result<()> {
+    create_tables().await?;
+    let document = json!({ "type": " a\n", "contact": { "home-phone": "b", "a.b": "c" }, "größe": 180 });
+    create!(Form {
+        id: 1,
+        named: secret(&document)
+    })
+    .await?;
+    let stored: Json<Value> = db::table("forms").value(col("named")).await?.unwrap();
+    for path in ["/type", "/contact/home-phone", "/größe"] {
+        assert!(is_ciphertext(stored.pointer(path).unwrap()), "{path}: {}", stored.0);
+    }
+    assert_eq!(stored["contact"]["a.b"], "c");
+    assert_eq!(Form::find(1).await?.unwrap().named.unwrap().0, document);
+    Ok(())
+}
+
+#[derive(Fill)]
+#[fills(Member)]
+struct NewMember {
+    id: i64,
+    email: String,
+    settings: Json<Settings>,
+}
+
+async fn every_way_to_fill_a_document_works() -> laravel::Result<()> {
+    create_tables().await?;
+    let document = json!({ "ssn": "a" });
+    for (id, document) in [(1, Some(document.clone())), (2, None)] {
+        let in_json = document.clone().map(Json);
+        let person = create!(Person {
+            id: id,
+            profile: secret(&document),
+            bound_profile: secret(&in_json),
+        })
+        .await?;
+        assert_eq!(person.profile.map(|profile| profile.0.clone()), document);
+        let bound = person.bound_profile.map(|profile| profile.open()).transpose()?;
+        assert_eq!(bound, in_json);
+    }
+
+    let settings = Json(settings());
+    let new = NewMember {
+        id: 1,
+        email: "rob@example.com".into(),
+        settings: settings.clone(),
+    };
+    let filled = create!(Member { ..&new }).await?;
+    let given = create!(Member {
+        id: 2,
+        email: "ann@example.com",
+        settings: &settings
+    })
+    .await?;
+    for member in [filled, given] {
+        assert_eq!(*member.settings, settings);
+    }
     Ok(())
 }

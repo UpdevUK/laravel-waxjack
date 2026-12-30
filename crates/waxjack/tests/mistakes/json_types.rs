@@ -20,6 +20,7 @@ pub struct Searched {
     pub id: i64,
     #[serde(skip)]
     #[blind_index(profile_index(fast))]
+    #[blind_index(other_index(fast))]
     pub profile: Ciphered<Json<Value>, SearchedProfile>,
 }
 

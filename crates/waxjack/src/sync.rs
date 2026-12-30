@@ -10,8 +10,7 @@ use crate::upkeep::{self, Leftovers, connection, connection_of};
 ///
 /// The index follows `create!`, `update!` and `delete`. Some writes don't tell the package about the rows that they
 /// change: `insert`, `upsert`, `update_values`, an update or a delete with a query, and everything that is saved `quietly`
-/// or while events are faked. The columns are encrypted then too, but a search doesn't find the rows until this function
-/// has run for them:
+/// or while events are faked. A search doesn't find these rows until this function has run for them:
 ///
 /// ```
 /// # use laravel::model::{create, model, row, update};

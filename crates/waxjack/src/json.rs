@@ -49,9 +49,9 @@ where
     const IS_JSON: bool = true;
 
     fn to_bytes(&self) -> laravel::Result<Bytes> {
-        let bytes = Zeroizing::new(serde_json::to_vec(&self.0).map_err(|error| Unsaved::new(&error))?);
+        let bytes = Zeroizing::new(serde_json::to_vec(&self.0).map_err(|error| Unsaved::unwritten(&error))?);
         // A document that can't be read again, such as one with a number that isn't finite, would be lost.
-        serde_json::from_slice::<T>(&bytes).map_err(|error| Unsaved::new(&error))?;
+        serde_json::from_slice::<T>(&bytes).map_err(|error| Unsaved::unreadable(&error))?;
 
         Ok(bytes)
     }
@@ -68,9 +68,18 @@ where
 
     fn wipe(&mut self) {}
 
-    fn to_document(&self) -> laravel::Result<Value> {
-        let document = serde_json::to_value(&self.0).map_err(|error| Unsaved::new(&error))?;
-        T::deserialize(&document).map_err(|error| Unsaved::new(&error))?;
+    /// As the framework compares its JSON columns. The order of the keys doesn't count, because a `HashMap` has another
+    /// one each time, and some databases change it.
+    fn is_same(&self, other: &Self) -> laravel::Result<bool> {
+        let document = |json: &Self| serde_json::to_value(&json.0).map_err(|error| Unsaved::unwritten(&error));
+
+        Ok(document(self)? == document(other)?)
+    }
+
+    fn to_document(&self, map: &JsonMap) -> laravel::Result<Value> {
+        let mut document = serde_json::to_value(&self.0).map_err(|error| Unsaved::unwritten(&error))?;
+        map.make_as_read(&mut document)?;
+        T::deserialize(&document).map_err(|error| Unsaved::unreadable(&error))?;
 
         Ok(document)
     }
@@ -82,14 +91,30 @@ where
     }
 }
 
-/// A document that wouldn't fit its type any more after it's written and read.
+/// A document that can't be written, or that couldn't be read again.
 #[derive(Debug, Error)]
-#[error("the document can't be saved, because its type couldn't read it again: {0}")]
+#[error("the document can't be saved, because {0}")]
 struct Unsaved(String);
 
 impl Unsaved {
-    fn new(error: &serde_json::Error) -> Self {
-        Self(reason(error))
+    fn unwritten(error: &serde_json::Error) -> Self {
+        // The other texts can come from the document's own type.
+        let known = ["key must be a string", "float key must be finite"];
+        let message = error.to_string();
+        let reason = known.iter().find(|known| message.starts_with(**known));
+
+        Self(reason.map_or_else(
+            || "it can't be written as JSON".to_owned(),
+            |reason| format!("it can't be written as JSON: {reason}"),
+        ))
+    }
+
+    fn unreadable(error: &serde_json::Error) -> Self {
+        if error.to_string().starts_with("recursion limit exceeded") {
+            return Self("it has more than 127 levels".to_owned());
+        }
+
+        Self(format!("its type couldn't read it again: {}", reason(error)))
     }
 }
 
@@ -110,23 +135,63 @@ impl Misfit {
     }
 }
 
-/// What an error of Serde says about the type. The rest of it can have a value from the document, which must not get into
-/// a log.
+/// What an error of Serde says about the type. The rest of it, and any text that an application's own type writes, can have
+/// a value from the document, which must not get into a log.
 fn reason(error: &serde_json::Error) -> String {
     let message = error.to_string();
-    if message.starts_with("missing field `") {
-        return message;
+    if let Some((field, _)) = message
+        .strip_prefix("missing field `")
+        .and_then(|rest| rest.split_once('`'))
+    {
+        return format!("the field `{field}` is missing");
     }
-    let expected = ["invalid type: ", "invalid value: ", "invalid length "]
+
+    ["invalid type: ", "invalid value: ", "invalid length "]
         .iter()
         .any(|start| message.starts_with(start))
         .then(|| message.rsplit_once(", expected "))
-        .flatten();
+        .flatten()
+        .and_then(|(_, expected)| known_type(expected))
+        .map_or_else(
+            || "it can't be read as this type".to_owned(),
+            |expected| format!("a value isn't {expected}"),
+        )
+}
 
-    expected.map_or_else(
-        || "it can't be read as this type".to_owned(),
-        |(_, expected)| format!("a value isn't {expected}"),
-    )
+/// The start of a text, if that is how Serde names a type.
+fn known_type(text: &str) -> Option<&str> {
+    const WORDS: [&str; 9] = [
+        "a string",
+        "a borrowed string",
+        "a character",
+        "a boolean",
+        "a sequence",
+        "a map",
+        "a tuple",
+        "an array",
+        "unit",
+    ];
+    const NUMBERS: [&str; 14] = [
+        "i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128", "usize", "f32", "f64",
+    ];
+    // `from_str` puts the place in the text behind it.
+    let text = text.split_once(" at line ").map_or(text, |(text, _)| text);
+    if WORDS.contains(&text) || NUMBERS.contains(&text) {
+        return Some(text);
+    }
+
+    // `struct Contact with 2 elements`
+    let name = ["struct ", "tuple struct ", "unit struct ", "enum "]
+        .iter()
+        .find_map(|kind| text.strip_prefix(kind))?;
+    let end = name.find(' ').unwrap_or(name.len());
+    let is_name = !name[..end].is_empty()
+        && name[..end]
+            .chars()
+            .all(|character| character == '_' || character.is_alphanumeric());
+    let is_whole = name[end..].is_empty() || name[end..].starts_with(" with ");
+
+    (is_name && is_whole).then(|| &text[..text.len() - name.len() + end])
 }
 
 /// Which keys of a JSON column are encrypted, from `#[encrypted(leaves(..), clear(..))]`.
@@ -194,6 +259,20 @@ pub(crate) enum Unencrypted {
 }
 
 impl JsonMap {
+    /// Makes a new document what it will be when it's read again.
+    fn make_as_read(&self, document: &mut Value) -> laravel::Result<()> {
+        self.restore_objects(document);
+
+        self.each_leaf(document, &mut |mut leaf| {
+            // `5` comes back as `5.0`. The other kinds stay as they are.
+            if matches!(leaf.kind, Kind::Float) {
+                *leaf.value = leaf.kind.read(&leaf.take_bytes()?)?;
+            }
+
+            Ok(())
+        })
+    }
+
     /// Encrypts the listed keys of a document.
     pub(crate) fn seal(
         &self,
@@ -202,11 +281,8 @@ impl JsonMap {
         aad: &[u8],
         mut document: Value,
     ) -> laravel::Result<String> {
-        self.each_leaf(&mut document, &mut |leaf| {
-            let bytes = leaf.kind.to_bytes(leaf.value.take()).ok_or_else(|| WrongKind {
-                key: leaf.name(),
-                kind: leaf.kind,
-            })?;
+        self.each_leaf(&mut document, &mut |mut leaf| {
+            let bytes = leaf.take_bytes()?;
             *leaf.value = ring
                 .seal_json_leaf(place, JsonPath(&leaf.path), aad, &bytes)
                 .map(Value::String)?;
@@ -216,7 +292,7 @@ impl JsonMap {
 
         let text = document.to_string();
         // Serde builds a deeper document than it reads.
-        serde_json::from_str::<Value>(&text).map_err(|error| Unsaved::new(&error))?;
+        serde_json::from_str::<Value>(&text).map_err(|error| Unsaved::unreadable(&error))?;
 
         Ok(text)
     }
@@ -232,9 +308,16 @@ impl JsonMap {
         is_plaintext_allowed: impl Fn() -> bool,
     ) -> laravel::Result<(Value, bool)> {
         let mut document = self.read(text)?;
+        // A key that isn't listed says more than one that can't be decrypted.
+        self.each_leaf(&mut document, &mut |_| Ok(()))?;
         let mut is_current = true;
-        self.each_leaf(&mut document, &mut |leaf| {
+        self.each_leaf(&mut document, &mut |mut leaf| {
             if !is_ciphertext(ring, leaf.value) && is_plaintext_allowed() {
+                // It has to be one that can be encrypted.
+                let value = leaf.value.clone();
+                leaf.take_bytes()?;
+                *leaf.value = value;
+
                 return Ok(());
             }
             let text = leaf.value.as_str().ok_or(OpenError::NotCiphertext);
@@ -276,17 +359,20 @@ impl JsonMap {
         })
     }
 
-    /// Reads a stored document. PHP writes `[]` for an object without keys, so that becomes an object again wherever the
-    /// attribute lists keys.
     fn read(&self, text: &str) -> laravel::Result<Value> {
         let mut document = serde_json::from_str(text).map_err(|_| OpenError::WrongType {
             expected: "JSON document",
         })?;
-        for listed in self.listed {
-            restore_objects(&mut document, listed.path);
-        }
+        self.restore_objects(&mut document);
 
         Ok(document)
+    }
+
+    /// PHP writes `[]` for an object without keys, so that becomes an object again wherever the attribute lists keys.
+    fn restore_objects(&self, document: &mut Value) {
+        for listed in self.listed {
+            restore_objects(document, listed.path);
+        }
     }
 
     /// Visits the encrypted keys of a document that aren't null. It fails if the document has a key that isn't listed.
@@ -388,7 +474,8 @@ fn restore_objects(value: &mut Value, path: &[Step]) {
         return;
     };
     match (step, value) {
-        (Step::Key(_), value) if value.as_array().is_some_and(Vec::is_empty) => {
+        // In PHP, `"0"` is a position too, so that one can be meant for a list.
+        (Step::Key(key), value) if !is_position(key) && value.as_array().is_some_and(Vec::is_empty) => {
             *value = Value::Object(serde_json::Map::new());
         }
         (Step::Key(key), Value::Object(object)) => {
@@ -407,6 +494,10 @@ fn restore_objects(value: &mut Value, path: &[Step]) {
     }
 }
 
+fn is_position(key: &str) -> bool {
+    key.parse::<u64>().is_ok_and(|position| position.to_string() == key)
+}
+
 fn is_ciphertext(ring: &KeyRing, value: &Value) -> bool {
     value.as_str().is_some_and(|text| ring.is_ciphertext(text))
 }
@@ -414,6 +505,18 @@ fn is_ciphertext(ring: &KeyRing, value: &Value) -> bool {
 impl Leaf<'_> {
     fn name(&self) -> String {
         Path(self.at).to_string()
+    }
+
+    /// Takes the value out of the document, to encrypt it.
+    fn take_bytes(&mut self) -> laravel::Result<Bytes> {
+        let found = Found::of(self.value, self.kind);
+        let bytes = self.kind.to_bytes(self.value.take());
+
+        Ok(bytes.ok_or_else(|| WrongKind {
+            key: self.name(),
+            kind: self.kind,
+            found,
+        })?)
     }
 }
 
@@ -549,16 +652,86 @@ struct Missing(String);
 struct NotAnObject(String);
 
 #[derive(Debug, Error)]
-#[error("`{key}` can't be encrypted as `{kind}`, because it holds something else. In `leaves(..)`, name its type")]
+#[error("`{key}` can't be encrypted as `{kind}`, because it holds {found}")]
 struct WrongKind {
     key: String,
     kind: Kind,
+    found: Found,
+}
+
+/// What is in the place of a value that can't be encrypted, and what to do about it.
+#[derive(Debug)]
+enum Found {
+    Object,
+    List,
+    Other(Kind),
+    NoRoom(Kind),
+}
+
+impl Found {
+    fn of(value: &Value, wanted: Kind) -> Self {
+        match (value, wanted) {
+            (Value::Object(_), _) => Self::Object,
+            (Value::Array(_), _) => Self::List,
+            (Value::Bool(_), _) => Self::Other(Kind::Bool),
+            (Value::Number(number), Kind::Int) if number.is_f64() => Self::Other(Kind::Float),
+            (Value::Number(_), Kind::Int) => Self::NoRoom(Kind::Int),
+            (Value::Number(number), _) if number.is_f64() => Self::Other(Kind::Float),
+            (Value::Number(number), _) if number.is_i64() => Self::Other(Kind::Int),
+            (Value::Number(_), kind) => Self::NoRoom(kind),
+            (Value::String(_) | Value::Null, _) => Self::Other(Kind::Text),
+        }
+    }
+}
+
+impl fmt::Display for Found {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Object => f.write_str("an object. In `leaves(..)`, list the keys inside it"),
+            Self::List => f.write_str("a list. In `leaves(..)`, list its positions, with `[*]` for all of them"),
+            Self::Other(kind) => write!(f, "another type. In `leaves(..)`, that is `= {kind}`"),
+            Self::NoRoom(kind) => write!(f, "a number that is too large for `{kind}`"),
+        }
+    }
 }
 
 /// An encrypted key that can't be read.
 #[derive(Debug, Error)]
 #[error("its key `{key}`")]
-struct ClosedKey {
-    key: String,
+pub(crate) struct ClosedKey {
+    pub(crate) key: String,
     source: OpenError,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::known_type;
+
+    #[test]
+    fn only_names_of_types_are_kept() {
+        for text in [
+            "a string",
+            "u64",
+            "unit",
+            "struct Contact",
+            "enum Kind",
+            "tuple struct Pair",
+        ] {
+            assert_eq!(known_type(text), Some(text));
+        }
+        assert_eq!(known_type("struct Pair with 2 elements"), Some("struct Pair"));
+        assert_eq!(known_type("i64 at line 1 column 9"), Some("i64"));
+
+        for text in [
+            "",
+            "11 digits, found 5",
+            "a string like 5",
+            "struct ",
+            "struct 5, 6",
+            "struct Pair or 5",
+            "5",
+        ] {
+            assert_eq!(known_type(text), None, "{text}");
+        }
+    }
 }

@@ -62,10 +62,7 @@ impl<T: Plaintext, S: ColumnSpec<Value = T>> Stored for Ciphered<T, S> {
     }
 
     fn settle(&mut self, old: &Self, aad: Vec<u8>) -> laravel::Result<()> {
-        let is_kept = !old.uses_previous_key()
-            && old.tie().aad() == aad
-            // As bytes, because a float that isn't a number doesn't equal itself.
-            && self.plaintext()? == old.plaintext()?;
+        let is_kept = !old.uses_previous_key() && old.tie().aad() == aad && (**self).is_same(old)?;
         *self = if is_kept {
             old.clone()
         } else {

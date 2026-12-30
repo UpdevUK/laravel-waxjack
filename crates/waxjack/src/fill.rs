@@ -12,7 +12,7 @@ use crate::{BoundSpec, Ciphered, ColumnSpec, IndexedEnum, Plaintext, RowValue, S
 /// A plain value on its way into an encrypted column.
 ///
 /// A nullable column needs it, because Rust doesn't let this crate teach `Option` to encrypt. Any other encrypted column
-/// takes the plain value itself.
+/// takes the plain value itself, or for a JSON column the value in a [`Json`](struct@laravel::db::Json).
 ///
 /// ```
 /// # use laravel::model::{create, model};
@@ -121,7 +121,8 @@ impl<V> fmt::Debug for Secret<V> {
 
 /// A value that [`secret`] and a search accept for a column that holds a `T`: a `T`, a reference to one unless it's an
 /// enum, a `&str` or `Cow<str>` for a `String`, a `&[u8]` for a `Vec<u8>`, or the document itself for a `Json`. For a
-/// nullable column, `T` is an `Option` and the value can be one too.
+/// nullable column, `T` is an `Option` and the value can be one too. So a function that takes a `phone` for a nullable
+/// column has the parameter `phone: impl IntoPlain<Option<String>>`.
 ///
 /// It isn't meant to be implemented by applications.
 #[diagnostic::on_unimplemented(

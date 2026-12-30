@@ -40,6 +40,9 @@ pub(crate) trait Table: fmt::Debug + Sync {
 
     /// See [`prune::delete`].
     fn prune<'a>(&'a self, found: &'a Pruned, goes_on: &'a (dyn Fn() -> bool + Sync)) -> Work<'a, Pruned>;
+
+    /// See [`prune::delete_morph`].
+    fn prune_morph<'a>(&'a self, morph: &'a str, goes_on: &'a (dyn Fn() -> bool + Sync)) -> Work<'a, u64>;
 }
 
 pub(crate) struct TableOf<M>(PhantomData<fn() -> M>);
@@ -97,6 +100,12 @@ impl<M: Waxjack> Table for TableOf<M> {
     fn prune<'a>(&'a self, found: &'a Pruned, goes_on: &'a (dyn Fn() -> bool + Sync)) -> Work<'a, Pruned> {
         Box::pin(async move { prune::delete::<M>(&upkeep::connection(M::META.connection)?, found, goes_on).await })
     }
+
+    fn prune_morph<'a>(&'a self, morph: &'a str, goes_on: &'a (dyn Fn() -> bool + Sync)) -> Work<'a, u64> {
+        Box::pin(
+            async move { prune::delete_morph::<M>(&upkeep::connection(M::META.connection)?, morph, goes_on).await },
+        )
+    }
 }
 
 /// Stands for the table of a model that is never looked at.
@@ -139,6 +148,10 @@ impl Table for Nothing {
     }
 
     fn prune<'a>(&'a self, _: &'a Pruned, _: &'a (dyn Fn() -> bool + Sync)) -> Work<'a, Pruned> {
+        unreachable!()
+    }
+
+    fn prune_morph<'a>(&'a self, _: &'a str, _: &'a (dyn Fn() -> bool + Sync)) -> Work<'a, u64> {
         unreachable!()
     }
 }

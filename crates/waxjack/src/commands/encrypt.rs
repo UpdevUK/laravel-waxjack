@@ -53,6 +53,9 @@ async fn encrypt(
     /// Delete the rows of this index, for a model that shares its index table with a PHP application.
     #[arg(long, value_name = "INDEX")]
     prune_index: Vec<String>,
+    /// Delete the index rows that the model had under this name, before `morph` or the name of the model changed.
+    #[arg(long, value_name = "NAME")]
+    prune_morph: Option<String>,
     /// The name that the table had when values were encrypted. They are encrypted again for the present one.
     #[arg(long, value_name = "TABLE")]
     from_table: Option<String>,
@@ -76,6 +79,7 @@ async fn encrypt(
     let prunes = Prunes {
         unused: prune,
         indexes: prune_index,
+        morph: prune_morph,
     };
     if let Err(misuse) = prunes.check(&models) {
         return Ok(misuse.report(console));
@@ -236,7 +240,9 @@ enum Misuse {
         "`{0}`, or another model with the same name in the index table, has a blind index `{1}`, so its rows are in use"
     )]
     IndexInUse(&'static str, String),
-    #[error("`--from-table` and `--from-binding` are about one model, so name it")]
+    #[error("`{1}` is the morph name of `{0}`, so its index rows are in use")]
+    MorphInUse(&'static str, String),
+    #[error("`--from-table`, `--from-binding` and `--prune-morph` are about one model, so name it")]
     ManyModels,
     #[error(transparent)]
     Repair(#[from] Mistake),
@@ -483,6 +489,8 @@ struct Prunes {
     /// Whether to delete all that nothing uses.
     unused: bool,
     indexes: Vec<String>,
+    /// A morph name that the model had.
+    morph: Option<String>,
 }
 
 impl Prunes {
@@ -495,15 +503,31 @@ impl Prunes {
                 return Err(Misuse::IndexInUse(model.model, name.clone()));
             }
         }
+        if let Some(morph) = &self.morph {
+            let [model] = models else {
+                return Err(Misuse::ManyModels);
+            };
+            if let Some(user) = model.user_of_morph(morph) {
+                return Err(Misuse::MorphInUse(user.model, morph.clone()));
+            }
+        }
 
         Ok(())
     }
 
     async fn run(&self, models: &[Model], shutdown: &Shutdown, console: &mut Console) -> laravel::Result<()> {
+        let goes_on = || !shutdown.is_requested();
+        if let (Some(morph), [model]) = (&self.morph, models) {
+            let deleted = model.operations.prune_morph(morph, &goes_on).await?;
+            console.info(format!(
+                "`{}`: deleted {} of `{morph}`.",
+                model.model,
+                count(deleted, "index row")
+            ));
+        }
         if !self.unused && self.indexes.is_empty() {
             return Ok(());
         }
-        let goes_on = || !shutdown.is_requested();
         let mut unknown = self.indexes.clone();
         let mut others = Vec::new();
         for model in models {

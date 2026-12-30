@@ -8,13 +8,13 @@ use std::sync::Arc;
 
 use laravel::Application;
 use laravel::config::database::ConnectionConfig;
-use laravel::db::{self, Connection, Json, col, values};
+use laravel::db::{self, Connection, Json, Values, col, values};
 use laravel::model::{create, model};
 use laravel_waxjack::engine::{Backend, Binding, Boring, JsonKey, JsonPath, KeyRing, Nacl, Place, RootKey, Suite};
 use laravel_waxjack::{Ciphered, KeyType, Waxjack, blind_indexes, secret};
 use serde_json::{Value, json};
 use support::commands::{run, set_app};
-use support::{KEY, PREVIOUS_KEY};
+use support::{KEY, PREVIOUS_KEY, index_rows};
 
 support::on_each_database! {
     with crate::application;
@@ -24,6 +24,7 @@ support::on_each_database! {
     values_are_bound_to_what_a_query_has_set
     every_value_that_a_column_had_can_be_named
     a_plaintext_prefix_is_no_mark_of_a_ciphertext
+    index_rows_of_an_old_morph_name_are_pruned
 }
 
 /// Its table was called `users`.
@@ -478,6 +479,44 @@ async fn a_plaintext_prefix_is_no_mark_of_a_ciphertext() -> laravel::Result<()> 
     Ok(())
 }
 
+fn index_row(morph: &str, id: i64, name: &str) -> Values {
+    values! { indexable_type: morph, indexable_id: id, name: name, value: "0123", source: None::<String> }
+}
+
+async fn index_rows_of_an_old_morph_name_are_pruned() -> laravel::Result<()> {
+    create_members(&db::default_connection()?).await?;
+    for id in 1..=2 {
+        let email = format!("{id}@example.com");
+        db::table("members").insert(values! { email: email }).await?;
+    }
+    let mut rows: Vec<_> = (1..=600).map(|id| index_row("user", id, "email_index")).collect();
+    rows.push(index_row("user", 1, "old_index"));
+    rows.push(index_row("patient", 1, "name_index"));
+    rows.push(index_row("guest", 1, "email_index"));
+    db::table("blind_indexes").insert(rows).await?;
+
+    for name in ["patient", "member"] {
+        let text = run(&format!("encrypt Member --prune-morph={name}"), 2).await;
+        assert!(text.contains(&format!("`{name}` is the morph name of")), "{text}");
+        assert_eq!(index_rows().await?.len(), 603);
+    }
+    let text = run("encrypt Member --prune-morph=user", 0).await;
+    assert!(text.contains("`Member`: deleted 601 index rows of `user`."), "{text}");
+    let left = index_rows().await?.into_iter();
+    let left: Vec<_> = left.map(|row| (row.indexable_type, row.indexable_id)).collect();
+    let expected = [
+        ("guest", 1),
+        ("member", 1),
+        ("member", 1),
+        ("member", 2),
+        ("member", 2),
+        ("patient", 1),
+    ];
+    assert_eq!(left, expected.map(|(morph, id)| (morph.to_owned(), id)));
+    run("check Member", 0).await;
+    Ok(())
+}
+
 /// A repair that can't have an effect is a mistake.
 #[tokio::test]
 async fn repairs_that_make_no_sense_are_refused() -> laravel::Result<()> {
@@ -491,6 +530,7 @@ async fn repairs_that_make_no_sense_are_refused() -> laravel::Result<()> {
                 ("Member --from-table=members", "belong to the table name `members` already"),
                 ("--from-table=users", "are about one model"),
                 ("Member Patient --from-binding=clinic=north", "are about one model"),
+                ("--prune-morph=user", "are about one model"),
                 ("Member --from-unbound", "no encrypted column is bound to anything"),
                 ("Member --from-binding=clinic=north", "None is bound to anything"),
                 (

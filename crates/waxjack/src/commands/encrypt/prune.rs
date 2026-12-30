@@ -80,6 +80,19 @@ pub(super) async fn delete<M: Waxjack>(
     Ok(pruned)
 }
 
+/// Deletes the index rows that the model had under another morph name, as long as `goes_on` says so.
+pub(super) async fn delete_morph<M: Waxjack>(
+    connection: &Connection,
+    morph: &str,
+    goes_on: &(dyn Fn() -> bool + Sync),
+) -> laravel::Result<u64> {
+    if !connection.schema().has_table(M::INDEX_TABLE).await? {
+        return Ok(0);
+    }
+
+    delete_in_pages::<M>(|| rows_of::<M>(connection, morph), goes_on).await
+}
+
 /// Deletes the rows of a query in small steps, so that others never wait for long.
 async fn delete_in_pages<M: Waxjack>(
     rows: impl Fn() -> Builder,
@@ -150,10 +163,14 @@ fn orphans<M: Waxjack>(connection: &Connection) -> Builder {
 
 /// All index rows of the model.
 fn index_rows<M: Waxjack>(connection: &Connection) -> Builder {
+    rows_of::<M>(connection, M::META.morph)
+}
+
+fn rows_of<M: Waxjack>(connection: &Connection, morph: &str) -> Builder {
     connection
         .table(M::INDEX_TABLE)
         .use_write_connection()
-        .filter(column::<M>("indexable_type").eq(M::META.morph))
+        .filter(column::<M>("indexable_type").eq(morph.to_owned()))
 }
 
 /// The full name of a column, for queries that name the model's table too.

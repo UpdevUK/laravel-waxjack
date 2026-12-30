@@ -6,6 +6,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+readme = "../../README.md"
 publish.workspace = true
 
 [dependencies]
@@ -54,6 +55,14 @@ required-features = ["database-sqlite"]
 
 [[test]]
 name = "encrypt"
+required-features = ["database-sqlite"]
+
+[[test]]
+name = "guide"
+required-features = ["database-sqlite"]
+
+[[test]]
+name = "guide_keys"
 required-features = ["database-sqlite"]
 
 [[test]]

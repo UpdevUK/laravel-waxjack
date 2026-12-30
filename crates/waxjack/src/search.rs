@@ -212,8 +212,8 @@ impl<M: Waxjack, V: 'static, K: IndexKind> BlindIndex<M, V, K> {
     ///
     /// The query can have filters, an order, a limit, an offset and relations to load. The limit and the offset count
     /// the rows that match. A row with a value that can't be decrypted is reported and left out, while it would make any
-    /// other query fail. A model that doesn't fit its table is still an error, such as one with a required column that
-    /// has a NULL.
+    /// other query fail. In a relation that the query loads, such a value is still an error. So is a model that doesn't
+    /// fit its table, such as one with a required column that has a NULL.
     ///
     /// For a [`Checked`] index, this reads the rows with the same hash first, until it has enough for the limit. If the
     /// index has few bits, that can be a large part of the table. If the query locks its rows, all the rows with the same
@@ -267,14 +267,15 @@ impl<M: Waxjack, V: 'static, K: IndexKind> BlindIndex<M, V, K> {
 
         let mut reported = HashSet::new();
         let mut found = Vec::new();
-        for _ in 0..ATTEMPTS {
+        for attempt in 1..=ATTEMPTS {
             let keys = self.matching_keys(&query, value.as_ref(), page, &mut reported).await?;
             let wanted = keys.len().saturating_sub(page.offset);
             found = match models(&query, &keys, page).await {
                 Ok(models) if models.len() == wanted && self.are_matches(&models, value.as_ref()) => return Ok(models),
                 // A row has changed since. Without another look, one that still matches could be missing for it.
                 Ok(models) => models,
-                Err(error) if is_unreadable(&error) => Vec::new(),
+                // The keys are those of rows that can be read, so either one has changed or a relation can't be loaded.
+                Err(error) if is_unreadable(&error) && attempt < ATTEMPTS => Vec::new(),
                 Err(error) => return Err(error),
             };
         }

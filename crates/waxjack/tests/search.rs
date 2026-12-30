@@ -36,6 +36,7 @@ support::on_each_database! { with crate::app;
     an_outdated_index_row_finds_nothing
     an_index_row_from_php_can_be_outdated
     a_row_that_cannot_be_read_is_reported_and_left_out
+    an_unreadable_value_in_a_relation_is_an_error
     a_row_that_does_not_fit_the_model_is_an_error
     a_changed_index_table_does_not_fool_first
     a_row_that_changes_during_a_search_is_left_out
@@ -940,6 +941,45 @@ async fn unreadable_rows() -> laravel::Result<()> {
             .is_err()
     );
     assert!(User::first_short.get(broken_query, "Rob").await.is_err());
+    Ok(())
+}
+
+/// An empty result would say that there is no such user.
+async fn an_unreadable_value_in_a_relation_is_an_error() -> laravel::Result<()> {
+    create_tables().await?;
+    let user = create_user("rob@example.com", "Rob").await?;
+    create_user("rob@example.com", "Rob").await?;
+    create!(Note {
+        user_id: user.id,
+        text: "Hello"
+    })
+    .await?;
+    let query = || User::query().with(User::notes);
+    let searches = async || {
+        [
+            User::email_index.get(query(), "rob@example.com").await,
+            User::first_short.get(query(), "Rob").await,
+            User::email_index
+                .first(query().order_by(User::id), "rob@example.com")
+                .await
+                .map(Vec::from_iter),
+        ]
+    };
+    let found = searches().await.map(|users| users.unwrap().len());
+    assert_eq!(found, [2, 2, 1]);
+
+    let text: String = db::table("notes").value("text").await?.unwrap();
+    db::table("notes")
+        .update(values! { text: text.replacen("nacl:", "nacl:AAAA", 1) })
+        .await?;
+    for users in searches().await {
+        let message = format!("{:#}", users.unwrap_err());
+        assert!(message.contains("can't read `Note.text`"), "{message}");
+    }
+
+    // Without the relation, the users are fine.
+    let users = User::email_index.get(User::query(), "rob@example.com").await?;
+    assert_eq!(users.len(), 2);
     Ok(())
 }
 

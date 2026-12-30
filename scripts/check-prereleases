@@ -1,0 +1,19 @@
+#!/bin/sh
+# Fails when a dependency of ours is an alpha, beta or release candidate. What only laravel-rust brings in is the
+# framework's choice, so for the package itself just the direct dependencies count.
+set -eu
+
+# Joined with `&&` and kept in a variable, so that a failing `cargo tree` fails the check instead of finding nothing.
+tree=$(
+    cargo tree --locked --package laravel-waxjack-engine --edges normal,build --prefix none &&
+        cargo tree --locked --package laravel-waxjack-macros --edges normal,build --prefix none &&
+        cargo tree --locked --package laravel-waxjack --all-features --edges normal,build --prefix none --depth 1
+)
+
+found=$(echo "$tree" | awk '$2 ~ /^v[0-9]+\.[0-9]+\.[0-9]+-/ { print $1, $2 }' | sort -u)
+
+if [ -n "$found" ]; then
+    echo "Pre-release dependencies:" >&2
+    echo "$found" >&2
+    exit 1
+fi

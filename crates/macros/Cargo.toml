@@ -1,0 +1,15 @@
+[package]
+name = "laravel-waxjack-macros"
+description = "The derive macro of laravel-waxjack"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+proc-macro = true
+
+[lints]
+workspace = true

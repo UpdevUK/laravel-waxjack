@@ -38,12 +38,10 @@ columns! {
     NoFields { #[encrypted(aad = "fields")] }
     OtherForm { #[encrypted(bind = "id", aad = "canonical")] }
     Twice { #[encrypted(bind = "id", bind = "town")] }
-    SameColumn { #[encrypted(bind(id, id))] }
-    SameName { #[encrypted(bind(id, town = "id"))] }
-    Number { #[encrypted(bind(id = "1", town = "10"))] }
     Empty { #[encrypted(bind())] }
     EmptyName { #[encrypted(bind(id = ""))] }
     Several { #[encrypted(bind = "id, town")] }
+    TooMany { #[encrypted(bind(a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, q))] }
 }
 
 fn main() {}

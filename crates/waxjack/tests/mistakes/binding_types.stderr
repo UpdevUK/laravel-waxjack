@@ -8,22 +8,16 @@ error[E0277]: a `(i64, &str)` doesn't name the row of this column
    |     expected a `(std::string::String, i64)`, in the order of `bind(..)`
    |
    = help: the trait `RowValue<(std::string::String, i64)>` is not implemented for `(i64, &str)`
-help: the following other types implement trait `RowValue<R>`
-  --> src/bound.rs
-   |
-   |           impl<$($type: Binds, $given: IntoPlain<$type>),+> RowValue<($($type,)+)> for ($($given,)+) {
-   |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-   |           |
-   |           `(X1, X2)` implements `RowValue<(T1, T2)>`
-   |           `(X1, X2, X3)` implements `RowValue<(T1, T2, T3)>`
-   |           `(X1, X2, X3, X4)` implements `RowValue<(T1, T2, T3, T4)>`
-...
-   | / tuples! {
-   | |     (X1 x1 T1, X2 x2 T2)
-   | |     (X1 x1 T1, X2 x2 T2, X3 x3 T3)
-   | |     (X1 x1 T1, X2 x2 T2, X3 x3 T3, X4 x4 T4)
-   | | }
-   | |_- in this macro invocation
+   = help: the following other types implement trait `RowValue<R>`:
+             `(X1, X2)` implements `RowValue<(T1, T2)>`
+             `(X1, X2, X3)` implements `RowValue<(T1, T2, T3)>`
+             `(X1, X2, X3, X4)` implements `RowValue<(T1, T2, T3, T4)>`
+             `(X1, X2, X3, X4, X5)` implements `RowValue<(T1, T2, T3, T4, T5)>`
+             `(X1, X2, X3, X4, X5, X6)` implements `RowValue<(T1, T2, T3, T4, T5, T6)>`
+             `(X1, X2, X3, X4, X5, X6, X7)` implements `RowValue<(T1, T2, T3, T4, T5, T6, T7)>`
+             `(X1, X2, X3, X4, X5, X6, X7, X8)` implements `RowValue<(T1, T2, T3, T4, T5, T6, T7, T8)>`
+             `(X1, X2, X3, X4, X5, X6, X7, X8, X9)` implements `RowValue<(T1, T2, T3, T4, T5, T6, T7, T8, T9)>`
+           and $N others
    = note: required for `SecretForRow<&str, (i64, &str)>` to implement `FillValue<Ciphered<std::string::String, UserEmail>>`
    = note: required for `SecretForRow<&str, (i64, &str)>` to implement `UpdateValue<Ciphered<std::string::String, UserEmail>>`
 note: required by a bound in `UserMassUpdate::email`
@@ -31,12 +25,61 @@ note: required by a bound in `UserMassUpdate::email`
    |
 16 |     pub email: Ciphered<String, UserEmail>,
    |                ^^^^^^^^ required by this bound in `UserMassUpdate::email`
-   = note: this error originates in the macro `tuples` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: a `&str` doesn't name the row of this column
+  --> tests/mistakes/binding_types.rs:28:5
+   |
+28 |     update!(User::query() { email: secret("rob@example.com").for_row("York") }).await?;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected a `(std::string::String, i64)`, in the order of `bind(..)`
+   |
+   = help: the trait `RowValue<(std::string::String, i64)>` is not implemented for `&str`
+   = help: the following other types implement trait `RowValue<R>`:
+             `(X1, X2)` implements `RowValue<(T1, T2)>`
+             `(X1, X2, X3)` implements `RowValue<(T1, T2, T3)>`
+             `(X1, X2, X3, X4)` implements `RowValue<(T1, T2, T3, T4)>`
+             `(X1, X2, X3, X4, X5)` implements `RowValue<(T1, T2, T3, T4, T5)>`
+             `(X1, X2, X3, X4, X5, X6)` implements `RowValue<(T1, T2, T3, T4, T5, T6)>`
+             `(X1, X2, X3, X4, X5, X6, X7)` implements `RowValue<(T1, T2, T3, T4, T5, T6, T7)>`
+             `(X1, X2, X3, X4, X5, X6, X7, X8)` implements `RowValue<(T1, T2, T3, T4, T5, T6, T7, T8)>`
+             `(X1, X2, X3, X4, X5, X6, X7, X8, X9)` implements `RowValue<(T1, T2, T3, T4, T5, T6, T7, T8, T9)>`
+           and $N others
+   = note: required for `SecretForRow<&str, &str>` to implement `FillValue<Ciphered<std::string::String, UserEmail>>`
+   = note: required for `SecretForRow<&str, &str>` to implement `UpdateValue<Ciphered<std::string::String, UserEmail>>`
+note: required by a bound in `UserMassUpdate::email`
+  --> tests/mistakes/binding_types.rs:16:16
+   |
+16 |     pub email: Ciphered<String, UserEmail>,
+   |                ^^^^^^^^ required by this bound in `UserMassUpdate::email`
+
+error[E0277]: a `(&str, i64, i64)` doesn't name the row of this column
+  --> tests/mistakes/binding_types.rs:29:5
+   |
+29 |     update!(User::query() { email: secret("rob@example.com").for_row(("York", 1_i64, 2_i64)) }).await?;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected a `(std::string::String, i64)`, in the order of `bind(..)`
+   |
+   = help: the trait `RowValue<(std::string::String, i64)>` is not implemented for `(&str, i64, i64)`
+   = help: the following other types implement trait `RowValue<R>`:
+             `(X1, X2)` implements `RowValue<(T1, T2)>`
+             `(X1, X2, X3)` implements `RowValue<(T1, T2, T3)>`
+             `(X1, X2, X3, X4)` implements `RowValue<(T1, T2, T3, T4)>`
+             `(X1, X2, X3, X4, X5)` implements `RowValue<(T1, T2, T3, T4, T5)>`
+             `(X1, X2, X3, X4, X5, X6)` implements `RowValue<(T1, T2, T3, T4, T5, T6)>`
+             `(X1, X2, X3, X4, X5, X6, X7)` implements `RowValue<(T1, T2, T3, T4, T5, T6, T7)>`
+             `(X1, X2, X3, X4, X5, X6, X7, X8)` implements `RowValue<(T1, T2, T3, T4, T5, T6, T7, T8)>`
+             `(X1, X2, X3, X4, X5, X6, X7, X8, X9)` implements `RowValue<(T1, T2, T3, T4, T5, T6, T7, T8, T9)>`
+           and $N others
+   = note: required for `SecretForRow<&str, (&str, i64, i64)>` to implement `FillValue<Ciphered<std::string::String, UserEmail>>`
+   = note: required for `SecretForRow<&str, (&str, i64, i64)>` to implement `UpdateValue<Ciphered<std::string::String, UserEmail>>`
+note: required by a bound in `UserMassUpdate::email`
+  --> tests/mistakes/binding_types.rs:16:16
+   |
+16 |     pub email: Ciphered<String, UserEmail>,
+   |                ^^^^^^^^ required by this bound in `UserMassUpdate::email`
 
 error[E0277]: `UserName` isn't bound to other columns of its row
-  --> tests/mistakes/binding_types.rs:28:26
+  --> tests/mistakes/binding_types.rs:34:26
    |
-28 |     create!(User { name: secret("Rob").for_row(1_i64) }).await?;
+34 |     create!(User { name: secret("Rob").for_row(1_i64) }).await?;
    |                    ----  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ leave out `for_row`, or add `#[encrypted(bind = "..")]` to the column
    |                    |
    |                    required by a bound introduced by this call
@@ -77,7 +120,9 @@ error[E0277]: an encrypted column can't be bound to a `f64`
              i8
              u16
              u32
+             u64
              u8
+             usize
    = note: required for `f64` to implement `laravel_waxjack::bound::Binds`
 note: required by a bound in `laravel_waxjack::__private::source`
   --> src/bound.rs
@@ -103,7 +148,9 @@ error[E0277]: an encrypted column can't be bound to a `f64`
              i8
              u16
              u32
+             u64
              u8
+             usize
    = note: required for `f64` to implement `laravel_waxjack::bound::Binds`
 note: required by a bound in `laravel_waxjack::__private::source`
   --> src/bound.rs
@@ -126,7 +173,9 @@ error[E0277]: an encrypted column can't be bound to a `f64`
              i8
              u16
              u32
+             u64
              u8
+             usize
    = note: required for `f64` to implement `laravel_waxjack::bound::Binds`
 note: required by a bound in `laravel_waxjack::__private::source_of`
   --> src/bound.rs

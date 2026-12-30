@@ -24,6 +24,12 @@ async fn wrong_order() -> laravel::Result<()> {
     Ok(())
 }
 
+async fn wrong_number() -> laravel::Result<()> {
+    update!(User::query() { email: secret("rob@example.com").for_row("York") }).await?;
+    update!(User::query() { email: secret("rob@example.com").for_row(("York", 1_i64, 2_i64)) }).await?;
+    Ok(())
+}
+
 async fn not_bound() -> laravel::Result<()> {
     create!(User { name: secret("Rob").for_row(1_i64) }).await?;
     Ok(())

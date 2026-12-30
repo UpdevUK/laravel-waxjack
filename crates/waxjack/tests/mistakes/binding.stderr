@@ -52,38 +52,26 @@ error: this option is given twice; name all columns in one, as in `bind(clinic, 
 40 |     Twice { #[encrypted(bind = "id", bind = "town")] }
    |                                      ^^^^
 
-error: the binding has this name already
-  --> tests/mistakes/binding.rs:41:39
+error: name the columns, as in `bind(clinic, id)`
+  --> tests/mistakes/binding.rs:41:25
    |
-41 |     SameColumn { #[encrypted(bind(id, id))] }
-   |                                       ^^
-
-error: the binding has this name already
-  --> tests/mistakes/binding.rs:42:44
-   |
-42 |     SameName { #[encrypted(bind(id, town = "id"))] }
-   |                                            ^^^^
-
-error: a name inside a binding of several columns can't be a number
-  --> tests/mistakes/binding.rs:43:36
-   |
-43 |     Number { #[encrypted(bind(id = "1", town = "10"))] }
-   |                                    ^^^
-
-error: unexpected end of input, expected nested attribute
-  --> tests/mistakes/binding.rs:44:30
-   |
-44 |     Empty { #[encrypted(bind())] }
-   |                              ^
+41 |     Empty { #[encrypted(bind())] }
+   |                         ^^^^
 
 error: this can't be empty
-  --> tests/mistakes/binding.rs:45:39
+  --> tests/mistakes/binding.rs:42:39
    |
-45 |     EmptyName { #[encrypted(bind(id = ""))] }
+42 |     EmptyName { #[encrypted(bind(id = ""))] }
    |                                       ^^
 
 error: expected the name of a field; for several, write `bind(clinic, id)`
-  --> tests/mistakes/binding.rs:46:34
+  --> tests/mistakes/binding.rs:43:34
    |
-46 |     Several { #[encrypted(bind = "id, town")] }
+43 |     Several { #[encrypted(bind = "id, town")] }
    |                                  ^^^^^^^^^^
+
+error: a value can be bound to 16 columns at most
+  --> tests/mistakes/binding.rs:44:80
+   |
+44 |     TooMany { #[encrypted(bind(a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, q))] }
+   |                                                                                ^

@@ -18,7 +18,7 @@ serde = { version = "1", default-features = false, features = ["std"] }
 # Without `float_roundtrip`, a number in a document can be read as its neighbour.
 serde_json = { version = "1", default-features = false, features = ["std", "float_roundtrip"] }
 thiserror.workspace = true
-tokio = { version = "1", default-features = false, features = ["sync"] }
+tokio = { version = "1", default-features = false, features = ["rt", "sync", "time"] }
 tracing = { version = "0.1", default-features = false }
 zeroize.workspace = true
 
@@ -46,6 +46,14 @@ required-features = ["database-sqlite"]
 
 [[test]]
 name = "derive"
+required-features = ["database-sqlite"]
+
+[[test]]
+name = "different_indexes"
+required-features = ["database-sqlite"]
+
+[[test]]
+name = "encrypt"
 required-features = ["database-sqlite"]
 
 [[test]]
@@ -94,6 +102,10 @@ required-features = ["database-sqlite"]
 
 [[test]]
 name = "transaction_rule"
+required-features = ["database-sqlite"]
+
+[[test]]
+name = "two_connections"
 required-features = ["database-sqlite"]
 
 [[test]]

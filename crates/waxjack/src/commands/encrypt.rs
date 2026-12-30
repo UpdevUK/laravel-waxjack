@@ -1,0 +1,505 @@
+//! The commands that encrypt the rows that exist already, and that check them.
+
+mod pass;
+mod preflight;
+mod prune;
+mod row;
+mod table;
+
+use std::fmt;
+
+use laravel::config::app::Environment;
+use laravel::console::{Console, Shutdown, command};
+use thiserror::Error;
+
+use self::pass::{End, Options, Report};
+use self::prune::Pruned;
+use crate::engine::RootKey;
+use crate::model::Registration;
+use crate::{ProviderName, WaxjackConfig, key_ring};
+
+pub use self::row::AnyColumn;
+#[cfg(test)]
+pub(crate) use self::table::Nothing;
+pub(crate) use self::table::{Table, TableOf};
+
+/// The exit code for arguments that make no sense. Clap uses it too.
+const MISUSE: u8 = 2;
+
+/// The exit code of a run that somebody has stopped.
+const STOPPED: u8 = 130;
+
+/// Encrypt existing rows with the current key, and bring their blind indexes up to date.
+///
+/// It encrypts what isn't encrypted yet, moves what a previous key has encrypted to the current one, and adds what is
+/// missing in the blind indexes. The rest stays as it is, so it can run again at any time, also while the application is
+/// in use.
+#[command("waxjack:encrypt")]
+async fn encrypt(
+    /// The names of the models, such as `User`, or of their tables. Without one, all models are encrypted.
+    models: Vec<String>,
+    /// Start with the highest key.
+    #[arg(long)]
+    desc: bool,
+    /// Write all index rows again, also those that seem to be right. Needed after a change to a function that an index
+    /// uses.
+    #[arg(long)]
+    rebuild_indexes: bool,
+    /// Delete the rows of indexes that no model has any more, and of rows that are gone.
+    #[arg(long)]
+    prune: bool,
+    /// Delete the rows of this index, for a model that shares its index table with a PHP application.
+    #[arg(long, value_name = "INDEX")]
+    prune_index: Vec<String>,
+    console: &mut Console,
+) -> laravel::Result<u8> {
+    let is_all = models.is_empty();
+    let models = match select(&models) {
+        Ok(models) => models,
+        Err(misuse) => return Ok(misuse.report(console)),
+    };
+    let prunes = Prunes {
+        unused: prune,
+        indexes: prune_index,
+    };
+    if let Err(misuse) = prunes.check(&models) {
+        return Ok(misuse.report(console));
+    }
+    if is_key_lost() {
+        console.error(
+            "With `WAXJACK_PROVIDER=random` the key is lost when this command ends, and nothing could read the values \
+             any more. Nothing was changed.",
+        );
+        return Ok(1);
+    }
+    // Every model, before the first one is changed.
+    if !is_ready(&models, console).await? {
+        console.error("Nothing was changed.");
+        return Ok(1);
+    }
+
+    let options = Options {
+        writes: true,
+        desc,
+        rebuild_indexes,
+    };
+    let shutdown = console.trap_shutdown()?;
+    let is_clean = match run(&models, options, &shutdown, console).await? {
+        Outcome::Stopped => return Ok(STOPPED),
+        Outcome::Clean => true,
+        Outcome::Unreadable => false,
+    };
+    prunes.run(&models, &shutdown, console).await?;
+    if shutdown.is_requested() {
+        console.info("Stopped. Run the command again to do the rest.");
+        return Ok(STOPPED);
+    }
+
+    if is_clean {
+        console.success(format!("{} with the current key.", encrypted(&models, is_all)));
+        Ok(0)
+    } else {
+        console.error("Some rows were left unchanged. Correct them, and run the command again.");
+        Ok(1)
+    }
+}
+
+/// Check that existing rows are encrypted with the current key and that their blind indexes are up to date.
+///
+/// It changes nothing. It succeeds only if `waxjack:encrypt` has nothing left to do. Run it for all models before you
+/// remove a previous key.
+#[command("waxjack:check")]
+async fn check(
+    /// The names of the models, such as `User`, or of their tables. Without one, all models are checked.
+    models: Vec<String>,
+    console: &mut Console,
+) -> laravel::Result<u8> {
+    let is_all = models.is_empty();
+    let models = match select(&models) {
+        Ok(models) => models,
+        Err(misuse) => return Ok(misuse.report(console)),
+    };
+    if !is_ready(&models, console).await? {
+        return Ok(1);
+    }
+
+    let shutdown = console.trap_shutdown()?;
+    let outcome = run(&models, Options::default(), &shutdown, console).await?;
+    for model in &models {
+        notice_signals().await;
+        if shutdown.is_requested() {
+            return Ok(STOPPED);
+        }
+        let unused = unused(model).await?;
+        if !unused.is_empty() {
+            console.info(format!(
+                "`{}` has index rows that no model of this application uses: {unused}. `waxjack:encrypt` deletes them \
+                 with `--prune`{}.",
+                model.model,
+                if model.is_shared_with_php {
+                    " and `--prune-index`"
+                } else {
+                    ""
+                }
+            ));
+        }
+    }
+
+    Ok(match outcome {
+        Outcome::Clean => {
+            let key = key_ring()?.current().key().id();
+            console.success(format!(
+                "{} with the current key (`{key}`).",
+                encrypted(&models, is_all)
+            ));
+            0
+        }
+        Outcome::Unreadable => {
+            console.error("Not everything is as it should be. Run `waxjack:encrypt`.");
+            1
+        }
+        Outcome::Stopped => STOPPED,
+    })
+}
+
+type Model = &'static Registration;
+
+/// Whether nobody can read what this process encrypts. A test can run the command inside the application's own process.
+fn is_key_lost() -> bool {
+    let config = laravel::config();
+
+    config.section::<WaxjackConfig>().provider == ProviderName::Random && config.app.env != Environment::Testing
+}
+
+/// What can be said after a run without a problem.
+fn encrypted(models: &[Model], is_all: bool) -> String {
+    if is_all {
+        return "Everything is encrypted".to_owned();
+    }
+    let names: Vec<_> = models.iter().map(|model| format!("`{}`", model.model)).collect();
+
+    match &names[..] {
+        [name] => format!("{name} is encrypted"),
+        names => format!("{} are encrypted", names.join(" and ")),
+    }
+}
+
+/// Arguments that can't be followed.
+#[derive(Debug, Error)]
+enum Misuse {
+    #[error(
+        "this command takes no key, because the arguments of a command can be seen by others and end up in the history of \
+         the shell. Set the new key with `waxjack:generate-key --rotate`, which keeps the old one readable. If this \
+         key is in use, replace it"
+    )]
+    Key,
+    #[error("there is no model with encrypted columns that is called `{0}`, and none has such a table. There is {1}")]
+    Unknown(String, Names),
+    #[error("more than one model with encrypted columns fits `{0}`. There is {1}")]
+    Ambiguous(String, Names),
+    #[error("no model of the application has encrypted columns")]
+    NoModels,
+    #[error(
+        "`{0}`, or another model with the same name in the index table, has a blind index `{1}`, so its rows are in use"
+    )]
+    IndexInUse(&'static str, String),
+}
+
+impl Misuse {
+    fn report(&self, console: &mut Console) -> u8 {
+        console.error(self.to_string());
+        MISUSE
+    }
+}
+
+/// The models that there are.
+#[derive(Debug)]
+struct Names(Vec<Model>);
+
+impl fmt::Display for Names {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let names = self.0.iter();
+        let names: Vec<_> = names
+            .map(|model| format!("`{}` (table `{}`)", model.model, model.table))
+            .collect();
+
+        f.write_str(&names.join(", "))
+    }
+}
+
+/// Finds the models that the arguments name.
+fn select(names: &[String]) -> Result<Vec<Model>, Misuse> {
+    let mut all: Vec<Model> = inventory::iter::<Registration>.into_iter().collect();
+    all.sort_by_key(|model| (model.model, model.table));
+    if all.is_empty() {
+        return Err(Misuse::NoModels);
+    }
+    if names.is_empty() {
+        return Ok(all);
+    }
+
+    let mut selected: Vec<Model> = Vec::new();
+    for name in names {
+        let find = |is_it: fn(Model) -> &'static str| -> Vec<Model> {
+            all.iter().copied().filter(|model| is_it(model) == name).collect()
+        };
+        let mut found = find(|model| model.model);
+        if found.is_empty() {
+            found = find(|model| model.table);
+        }
+        match found[..] {
+            [model] => {
+                if !selected.iter().any(|other| std::ptr::eq(*other, model)) {
+                    selected.push(model);
+                }
+            }
+            // Every text of 32 characters is a key.
+            [] if is_key(name) => return Err(Misuse::Key),
+            [] => return Err(Misuse::Unknown(name.clone(), Names(all))),
+            _ => return Err(Misuse::Ambiguous(name.clone(), Names(all))),
+        }
+    }
+
+    Ok(selected)
+}
+
+/// Whether an argument is a key, as `WAXJACK_KEY` or `WAXJACK_PREVIOUS_KEYS` has it.
+fn is_key(argument: &str) -> bool {
+    let without_backend = argument.split_once(':').map(|(_, key)| key);
+
+    [Some(argument), without_backend]
+        .into_iter()
+        .flatten()
+        .any(|key| RootKey::parse(key).is_ok())
+}
+
+/// Whether nothing stands in the way of a run. If something does, it says what.
+async fn is_ready(models: &[Model], console: &mut Console) -> laravel::Result<bool> {
+    let mut is_ready = true;
+    for model in models {
+        let mut obstacles = model.operations.obstacles().await?;
+        // Without the columns there is nothing to try the key on.
+        if obstacles.is_empty() && model.operations.has_wrong_key().await? {
+            obstacles.push(
+                "no configured key opens any of the encrypted values that were tried, so the key is probably wrong. If \
+                 it was replaced, add the old one to `WAXJACK_PREVIOUS_KEYS`"
+                    .to_owned(),
+            );
+        }
+        for obstacle in obstacles {
+            console.error(format!("`{}`: {obstacle}.", model.model));
+            is_ready = false;
+        }
+    }
+
+    Ok(is_ready)
+}
+
+/// Lets the console take note of Ctrl+C. It can do so only while the command waits, and a fast database never makes it wait.
+async fn notice_signals() {
+    tokio::task::yield_now().await;
+}
+
+/// How a run has ended.
+enum Outcome {
+    /// Nothing is left to do.
+    Clean,
+    Unreadable,
+    Stopped,
+}
+
+async fn run(
+    models: &[Model],
+    options: Options,
+    shutdown: &Shutdown,
+    console: &mut Console,
+) -> laravel::Result<Outcome> {
+    let mut outcome = Outcome::Clean;
+    for model in models {
+        let rows = model.operations.count().await?;
+        let title = if options.writes { "Encrypting" } else { "Checking" };
+        let mut progress = console.progress(rows, format!("{title} `{}`", model.model))?;
+        let mut goes_on = || {
+            progress.advance(1);
+            !shutdown.is_requested()
+        };
+        let report = model.operations.run(options, &mut goes_on).await?;
+        progress.finish(format!("`{}`: {}", model.model, Summary(&report, options)))?;
+
+        for problem in &report.problems {
+            console.warn(format!("`{}` {problem}", model.model));
+        }
+        if report.nulls > 0 && model.is_shared_with_php {
+            console.warn(format!(
+                "`{}`: PHP can read a NULL that isn't encrypted only if it declares the boolean column with \
+                 `addOptionalBooleanField`",
+                model.model
+            ));
+        }
+        let hidden = report.unreadable - report.problems.len() as u64;
+        if hidden > 0 {
+            console.warn(format!("`{}`: {}", model.model, count(hidden, "more row")));
+        }
+        match report.end {
+            End::Stopped => {
+                console.info("Stopped. Run the command again to do the rest.");
+                return Ok(Outcome::Stopped);
+            }
+            End::Refused => console.error(format!(
+                "`{}`: too many rows in a row couldn't be written, so the rest wasn't tried",
+                model.model
+            )),
+            End::Done => {}
+        }
+        if !report.is_clean() || (!options.writes && !report.is_current()) {
+            outcome = Outcome::Unreadable;
+        }
+    }
+
+    Ok(outcome)
+}
+
+/// What a run has found, in one line.
+struct Summary<'a>(&'a Report, Options);
+
+impl fmt::Display for Summary<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self(report, options) = self;
+        let [plaintext, previous, nulls, indexes, leftovers, problems, nothing] = if options.writes {
+            [
+                "encrypted",
+                "moved to the current key",
+                "replaced",
+                "written",
+                "deleted",
+                "left unchanged",
+                "nothing to do",
+            ]
+        } else {
+            [
+                "not encrypted",
+                "not under the current key",
+                "to replace",
+                "missing or out of date",
+                "to delete",
+                "unreadable",
+                "nothing wrong",
+            ]
+        };
+
+        f.write_str(&count(report.rows, "row"))?;
+        let mut is_empty = true;
+        for (number, noun, what) in [
+            (report.plaintext, "value", plaintext),
+            (report.previous, "value", previous),
+            (report.nulls, "encrypted NULL", nulls),
+            (report.indexes, "index row", indexes),
+            (report.leftovers, "index row", leftovers),
+            (report.unreadable, "row", problems),
+        ] {
+            if number > 0 {
+                write!(f, ", {} {what}", count(number, noun))?;
+                is_empty = false;
+            }
+        }
+        if is_empty {
+            write!(f, ", {nothing}")?;
+        }
+
+        Ok(())
+    }
+}
+
+fn count(number: u64, noun: &str) -> String {
+    format!("{number} {noun}{}", if number == 1 { "" } else { "s" })
+}
+
+/// The index rows of a model that nothing uses.
+async fn unused(model: Model) -> laravel::Result<Pruned> {
+    let Some(names) = model.index_names() else {
+        return Ok(Pruned::default());
+    };
+    let mut unused = model.operations.unused(&names).await?;
+    if model.meets_another_table() {
+        // The index rows of the other table have no row in this one.
+        unused.orphans = 0;
+    }
+
+    Ok(unused)
+}
+
+/// Which index rows to delete.
+struct Prunes {
+    /// Whether to delete all that nothing uses.
+    unused: bool,
+    indexes: Vec<String>,
+}
+
+impl Prunes {
+    fn check(&self, models: &[Model]) -> Result<(), Misuse> {
+        for model in models {
+            let used = model.index_names().unwrap_or_default();
+            // MySQL doesn't tell `email` from `Email`.
+            let is_used = |name: &&String| used.iter().any(|used| used.eq_ignore_ascii_case(name));
+            if let Some(name) = self.indexes.iter().find(is_used) {
+                return Err(Misuse::IndexInUse(model.model, name.clone()));
+            }
+        }
+
+        Ok(())
+    }
+
+    async fn run(&self, models: &[Model], shutdown: &Shutdown, console: &mut Console) -> laravel::Result<()> {
+        if !self.unused && self.indexes.is_empty() {
+            return Ok(());
+        }
+        let goes_on = || !shutdown.is_requested();
+        let mut unknown = self.indexes.clone();
+        let mut others = Vec::new();
+        for model in models {
+            notice_signals().await;
+            if !goes_on() {
+                return Ok(());
+            }
+            let mut found = unused(model).await?;
+            unknown.retain(|name| !found.indexes.iter().any(|(found, _)| found == name));
+            others.extend(found.indexes.iter().map(|(name, _)| format!("`{name}`")));
+            let is_named = |name: &String| self.indexes.contains(name);
+            if !self.unused {
+                found.orphans = 0;
+            }
+            if model.is_shared_with_php || !self.unused {
+                found.indexes.retain(|(name, _)| is_named(name));
+            }
+
+            let pruned = model.operations.prune(&found, &goes_on).await?;
+            if !pruned.is_empty() {
+                console.info(format!("`{}`: deleted index rows: {pruned}.", model.model));
+            }
+            if model.is_shared_with_php && self.unused {
+                let kept = unused(model).await?;
+                if !kept.is_empty() {
+                    console.warn(format!(
+                        "`{}` shares its index table with a PHP application, which can have indexes of its own. These \
+                         index rows were kept: {kept}. `--prune-index` deletes those of one index.",
+                        model.model
+                    ));
+                }
+            }
+        }
+        others.sort();
+        others.dedup();
+        for name in unknown {
+            console.warn(format!(
+                "There are no index rows of `{name}`. {}",
+                if others.is_empty() {
+                    "Every index in the table is in use.".to_owned()
+                } else {
+                    format!("The indexes that no model has are {}.", others.join(", "))
+                }
+            ));
+        }
+
+        Ok(())
+    }
+}

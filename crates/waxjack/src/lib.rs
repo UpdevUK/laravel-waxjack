@@ -338,6 +338,10 @@ pub use laravel_waxjack_engine as engine;
 ///   put the column into `WAXJACK_PLAINTEXT_COLUMNS`. Don't move a key from `leaves` to `clear`: it would be read as
 ///   its ciphertext. Copy the documents to a new column instead, also to go from `leaves` to a whole document or back.
 ///
+/// Serde ignores a field that the struct doesn't have, so `update!` with a whole document loses it. Put
+/// `#[serde(deny_unknown_fields)]` on the struct to have such a document refused, or keep the rest of it in a
+/// `#[serde(flatten)]` map. Updates of other columns and `waxjack:encrypt` leave the document as it is.
+///
 /// The database can still see how many elements a list has, which keys are `null`, and about how long a text is.
 ///
 /// A text column holds documents of up to 127 levels. The `json` type of MySQL refuses more than 100 levels, and that of
@@ -387,9 +391,56 @@ pub use laravel_waxjack_engine as engine;
 /// # Ok::<_, serde_json::Error>(())
 /// ```
 ///
+/// If PHP declares the column with `addNullableJsonField` and without the strict mode, it stores a NULL as `[]`. If your
+/// struct can't read that, set those rows to NULL: `update patients set profile = null where profile = '[]'`, with
+/// `profile::text = '[]'` on PostgreSQL.
+///
 /// PHP can't read a document with `null` where the map of the column has keys below. So leave an `Option` out if it holds
 /// listed keys, with `#[serde(skip_serializing_if = "Option::is_none")]`. For no document at all, make the column
 /// nullable and set it to `None`.
+///
+/// # Tables that have rows already
+///
+/// `laravel waxjack:encrypt User` makes the rows of a model what the model says. Without a name it does all models.
+/// It encrypts plaintext, moves what a previous key has encrypted to the current one, and adds what is missing in the
+/// blind indexes. The rest stays as it is. So run it whenever a column gets encrypted, also if other columns of the table
+/// are encrypted already, when a column gets a blind index, and when you have [replaced the key](WaxjackConfig).
+///
+/// A column that gets encrypted has to become a text column first. In a migration, that is
+/// `table.text("age").nullable().change()`, without `nullable` if the column can't be NULL. Drop an index or a unique
+/// index of the column before that. It's no use for ciphertexts, and MySQL refuses it. A column of bytes is an exception:
+/// encrypt its values with code of your own, because their text doesn't tell which bytes they stand for.
+///
+/// The application can go on while the command runs. `WAXJACK_PLAINTEXT_COLUMNS=users.email` lets it read the rows
+/// that aren't encrypted yet. A search finds a row as soon as the command has done it. A row is written together with its
+/// index rows, and only if nobody has changed it meanwhile. No events are dispatched, and `updated_at` stays the same.
+/// You can stop the command at any time and run it again.
+///
+/// If a value can't be read, or isn't one of the column's type, the command leaves the whole row unchanged. It names the
+/// row, goes on, and fails at the end. If no key opens any of the encrypted values that it looks at first, it stops
+/// before it changes anything.
+///
+/// | Option | What it does |
+/// |---|---|
+/// | `--desc` | Starts with the highest key |
+/// | `--rebuild-indexes` | Writes all index rows again. Use it after you have changed a function that an index uses, because nothing in the database shows that |
+/// | `--prune` | Deletes the index rows of indexes that no model has any more, and of rows that are gone |
+/// | `--prune-index=email_index` | Deletes the rows of one such index. With `shared_with_php` it's the only way, because the other indexes can be PHP's |
+///
+/// `--prune` knows only the models of this application. If another one has index rows in the same table under the same
+/// morph names, its indexes count as unused. Delete yours with `--prune-index` then.
+///
+/// `laravel waxjack:check User` tells what the command would do, and changes nothing. It succeeds only if nothing is
+/// left to do. Run it before you add a check constraint with [`is_ciphertext`], and without a name before you remove a
+/// previous key. By then, no instance may write with that key any more. Don't change the keys of rows while it runs,
+/// because it could miss one that moves.
+///
+/// - On MySQL and MariaDB, a `text` column holds a value of up to 49,000 bytes, because the ciphertext is longer. Use
+///   `table.medium_text(..)` for more.
+/// - On PostgreSQL, run `analyze blind_indexes` after the first run, and once in between if it takes long. Without
+///   statistics, searches and `waxjack:check` can be very slow in a table that has just been filled.
+/// - In PHP the command takes the new key, and you set it afterwards. Here you set it first and keep the old one in
+///   `WAXJACK_PREVIOUS_KEYS`, so that the application can read every row at any time.
 ///
 /// # Options of the model
 ///
@@ -398,9 +449,18 @@ pub use laravel_waxjack_engine as engine;
 /// - `#[waxjack(blind_indexes = "patient_indexes")]`: the table with the blind indexes, if it isn't
 ///   `blind_indexes`. Models with another type of key need another table.
 /// - `#[waxjack(shared_with_php)]`: PHP writes to the same tables. The index table then has no `source` column, so
-///   the database can't tell when an index row is out of date, and `matches` isn't available.
+///   the database can't tell when an index row is out of date, and `matches` isn't available. See below.
 /// - `#[waxjack(own_hooks)]`: the model implements `Hooks` itself, and calls [`before_create`] and
 ///   [`before_update`] there.
+///
+/// ## Sharing tables with a PHP application
+///
+/// - PHP encrypts the NULL of a boolean that it declares with `addBooleanField`. No Rust model can read that, and PHP
+///   can't read the NULL that Rust stores. Declare the column with `addOptionalBooleanField` in PHP, which reads both.
+///   Then run `waxjack:encrypt`, which replaces the encrypted ones.
+/// - PHP has one key and can't read what another one has encrypted. So to replace the key, stop the PHP application first.
+///   Then [replace the key here](WaxjackConfig), run `waxjack:encrypt` and `waxjack:check` until both succeed,
+///   give PHP the new key, and start it again.
 ///
 /// # Options of an encrypted column
 ///
@@ -433,8 +493,9 @@ pub mod __private {
 
     pub use crate::bound::{BoundColumn, Patch, canonical, check, is_null, is_tied, source, source_of, take};
     pub use crate::column::{Field, Source};
+    pub use crate::commands::AnyColumn;
     pub use crate::covered::{Covered, Part, alone, is_changed, part};
-    pub use crate::index::{Index, IndexColumn, on_text};
+    pub use crate::index::{Index, IndexColumn, on_text, typed};
     pub use crate::json::{JsonMap, Kind, Listed, Step, has_index, has_keys};
     pub use crate::model::{NotEncrypted, Probe, Registration};
     pub use crate::stored::{Stored, seal_again, settle};

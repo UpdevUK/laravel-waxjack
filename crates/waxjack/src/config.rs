@@ -38,6 +38,14 @@ use crate::keys::CustomProvider;
 ///   read and found.
 /// - `--force` drops the old key.
 ///
+/// `laravel waxjack:encrypt` then encrypts everything with the new key. Remove the old one when
+/// `laravel waxjack:check` succeeds, and keep it with the backups that need it.
+///
+/// If several instances of the application run at the same time, one that doesn't have the new key yet can't read what
+/// another one writes. So add the new key to `WAXJACK_PREVIOUS_KEYS` on all of them first. When they have restarted,
+/// swap the two keys. A PHP application that shares the tables can't do that, because it has only one key. See
+/// [`derive@crate::Waxjack`] for what to do then.
+///
 /// `--show` only prints a new key. Use it when the key belongs somewhere else, for example in the settings of a server.
 /// Before you replace a key there, put the old one at the front of `WAXJACK_PREVIOUS_KEYS`. For a key file that is its
 /// path in `WAXJACK_PREVIOUS_FILE_PATHS`, and the new key goes into another file.
@@ -71,7 +79,8 @@ pub struct WaxjackConfig {
     /// reported, and reading or writing an encrypted column fails.
     #[env("WAXJACK_KEY")]
     pub key: Option<String>,
-    /// Earlier keys, newest first. Values under them can be read and found until they are encrypted again.
+    /// Earlier keys, newest first. Values under them can be read and found until `laravel waxjack:encrypt` moves
+    /// them to the current one.
     ///
     /// A key belongs to the current backend, unless the name of another one comes first, as in `fips:<key>`. A comma
     /// separates the keys, so write a key of 32 characters that contains one as hex.
@@ -110,8 +119,8 @@ pub struct WaxjackConfig {
     /// a job that a request dispatches. In production they need a transaction.
     #[env("WAXJACK_REQUIRE_TRANSACTION", default = true)]
     pub require_transaction: bool,
-    /// Columns, such as `users.email`, whose plaintext may still be read while a table is being encrypted. What a model
-    /// writes is encrypted all the same.
+    /// Columns, such as `users.email`, whose plaintext may still be read while `laravel waxjack:encrypt` is
+    /// encrypting a table. What a model writes is encrypted all the same.
     ///
     /// A column of bytes can't be read before it's encrypted, because its text doesn't tell which bytes it stands for.
     #[env("WAXJACK_PLAINTEXT_COLUMNS", separator = ",")]

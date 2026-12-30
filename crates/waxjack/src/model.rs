@@ -6,6 +6,7 @@ use laravel::model::{Changes, Draft, Model};
 use thiserror::Error;
 
 use crate::bound::{BoundColumn, Patch};
+use crate::commands::{AnyColumn, Table, TableOf};
 use crate::index::Index;
 use crate::upkeep;
 
@@ -13,6 +14,10 @@ use crate::upkeep;
 pub trait Waxjack: Model {
     #[doc(hidden)]
     const INDEX_TABLE: &'static str;
+
+    /// All encrypted columns.
+    #[doc(hidden)]
+    const COLUMNS: &'static [AnyColumn];
 
     #[doc(hidden)]
     const INDEXES: &'static [Index<Self>];
@@ -44,13 +49,15 @@ pub trait Waxjack: Model {
 #[doc(hidden)]
 #[derive(Debug)]
 pub struct Registration {
-    model: &'static str,
-    table: &'static str,
+    pub(crate) model: &'static str,
+    pub(crate) table: &'static str,
     connection: Option<&'static str>,
     morph: &'static str,
     index_table: &'static str,
     is_indexed: bool,
+    pub(crate) is_shared_with_php: bool,
     listen: fn(&mut Dispatcher),
+    pub(crate) operations: &'static dyn Table,
 }
 
 impl Registration {
@@ -63,21 +70,72 @@ impl Registration {
             morph: M::META.morph,
             index_table: M::INDEX_TABLE,
             is_indexed: !M::INDEXES.is_empty(),
+            is_shared_with_php: M::SHARED_WITH_PHP,
             listen: upkeep::listen::<M>,
+            operations: const { &TableOf::<M>::new() },
         }
     }
 
-    /// Whether the index rows of the two models can't be told apart, although they belong to different tables. The rows
-    /// are on the model's own connection. MySQL doesn't tell `User` from `user`.
-    fn collides_with(&self, other: &Self, default_connection: &str) -> bool {
+    /// Whether the index rows of the two models can't be told apart if they are in the same database. MySQL doesn't tell
+    /// `User` from `user`.
+    fn names_index_rows_like(&self, other: &Self) -> bool {
+        self.index_table == other.index_table && self.morph.eq_ignore_ascii_case(other.morph)
+    }
+
+    /// The same for two models on one connection. The index rows are on that of the model.
+    fn shares_index_rows_with(&self, other: &Self, default_connection: &str) -> bool {
         let connection = |model: &Self| model.connection.unwrap_or(default_connection);
 
+        connection(self) == connection(other) && self.names_index_rows_like(other)
+    }
+
+    /// Whether they share them although the rows belong to different tables.
+    fn collides_with(&self, other: &Self, default_connection: &str) -> bool {
         self.is_indexed
             && other.is_indexed
-            && connection(self) == connection(other)
-            && self.index_table == other.index_table
-            && self.morph.eq_ignore_ascii_case(other.morph)
+            && self.shares_index_rows_with(other, default_connection)
             && self.table != other.table
+    }
+
+    /// The name of an index that both models have, with rows that the other one would take for outdated.
+    fn conflicts_with(&self, other: &Self, default_connection: &str) -> Option<&'static str> {
+        if self.table != other.table || !self.shares_index_rows_with(other, default_connection) {
+            return None;
+        }
+        let others = other.operations.definitions();
+        let own = self.operations.definitions().into_iter();
+
+        own.filter(|(name, definition)| {
+            others
+                .iter()
+                .any(|(other, others)| other.eq_ignore_ascii_case(name) && others != definition)
+        })
+        .map(|(name, _)| name)
+        .next()
+    }
+
+    /// The names of the blind indexes that the model's index rows can belong to, also those of other models of its table.
+    /// It's `None` if the rows belong to a model of another table, because this one has no blind index.
+    ///
+    /// Two connections can lead to the same database, so a model counts whatever its connection is called.
+    pub(crate) fn index_names(&self) -> Option<Vec<&'static str>> {
+        if !self.is_indexed && self.others().any(|other| other.table != self.table) {
+            return None;
+        }
+
+        Some(self.others().flat_map(|other| other.operations.indexes()).collect())
+    }
+
+    /// Whether the index table can have rows of another table that look like those of this one.
+    pub(crate) fn meets_another_table(&self) -> bool {
+        self.others().any(|other| other.is_indexed && other.table != self.table)
+    }
+
+    /// The models whose index rows look like those of this one, which is among them.
+    fn others(&self) -> impl Iterator<Item = &'static Self> {
+        inventory::iter::<Self>
+            .into_iter()
+            .filter(|other| self.names_index_rows_like(other))
     }
 }
 
@@ -99,6 +157,15 @@ pub(crate) fn listen(events: &mut Dispatcher) {
 )]
 struct SharedIndexRows(&'static Registration, &'static Registration);
 
+/// Two models of one table would replace each other's index rows for ever.
+#[derive(Debug, Error)]
+#[error(
+    "`{}` and `{}` share the table `{}`, and both have a blind index `{index}`, but not the same one: define it in the same way \
+     in both, also the path of a function, or give one of them another name",
+    .0.model, .1.model, .0.table, index = .2
+)]
+struct DifferentIndexes(&'static Registration, &'static Registration, &'static str);
+
 /// Checks the models of the application against each other.
 pub(crate) fn check_models(default_connection: &str) -> laravel::Result<()> {
     let models = || inventory::iter::<Registration>.into_iter();
@@ -108,6 +175,11 @@ pub(crate) fn check_models(default_connection: &str) -> laravel::Result<()> {
             .find(|other| model.collides_with(other, default_connection))
         {
             return Err(SharedIndexRows(other, model).into());
+        }
+        for other in models().take(position) {
+            if let Some(index) = model.conflicts_with(other, default_connection) {
+                return Err(DifferentIndexes(other, model, index).into());
+            }
         }
     }
 
@@ -146,6 +218,7 @@ encrypted! {
 #[cfg(test)]
 mod tests {
     use super::Registration;
+    use crate::commands::Nothing;
 
     const USER: Registration = Registration {
         model: "User",
@@ -154,7 +227,9 @@ mod tests {
         morph: "user",
         index_table: "blind_indexes",
         is_indexed: true,
+        is_shared_with_php: false,
         listen: |_| {},
+        operations: &Nothing,
     };
 
     #[test]

@@ -31,6 +31,7 @@ pub(crate) fn model(model: &Model<'_>) -> TokenStream {
     let ident = model.ident;
     let columns = model.columns.iter().map(|column| self::column(model, column));
     let fields: Vec<_> = model.columns.iter().map(|column| column.ident).collect();
+    let types = fields.iter().map(|field| model.type_of(field));
     let (of_draft, of_model): (Vec<_>, Vec<_>) = model
         .columns
         .iter()
@@ -113,6 +114,9 @@ pub(crate) fn model(model: &Model<'_>) -> TokenStream {
         #[automatically_derived]
         impl ::laravel_waxjack::Waxjack for #ident {
             const INDEX_TABLE: &'static str = #index_table;
+
+            const COLUMNS: &'static [::laravel_waxjack::__private::AnyColumn] =
+                &[#(::laravel_waxjack::__private::AnyColumn::of::<#types>()),*];
 
             const INDEXES: &'static [::laravel_waxjack::__private::Index<Self>] = &[#(#indexes),*];
 
@@ -502,7 +506,16 @@ fn index_column(model: &Model<'_>, field: &Ident, steps: &[Step], take: &Ident) 
             quote!(#place.column)
         },
     );
-    let is_encrypted = model.column(field).is_some();
+    let of_value = model.column(field).map_or_else(
+        || quote!(::std::option::Option::None),
+        |_| {
+            quote_spanned! {field.span()=>
+                ::std::option::Option::Some(|value| {
+                    ::laravel_waxjack::__private::#take(::laravel_waxjack::__private::typed::<#ty>(value)?)
+                })
+            }
+        },
+    );
     let steps = steps.iter().map(|step| match step {
         Step::Text(variant) => quote!(::laravel_waxjack::engine::Transform::#variant),
         Step::With(function) => quote!(::laravel_waxjack::engine::Transform::Custom(#function)),
@@ -522,7 +535,7 @@ fn index_column(model: &Model<'_>, field: &Ident, steps: &[Step], take: &Ident) 
             is_changed: |model, changes| {
                 ::laravel_waxjack::__private::is_changed::<#ty>(&model.#field, changes.old(#ident::#field))
             },
-            is_encrypted: #is_encrypted,
+            of_value: #of_value,
             steps: &[#(#steps),*],
         }
     }

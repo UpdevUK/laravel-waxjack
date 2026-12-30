@@ -2,11 +2,13 @@ use std::fmt;
 
 use laravel::ErrorContext;
 use laravel::db::{Decode, Row};
+use serde_json::Value;
 use thiserror::Error;
 use zeroize::Zeroize;
 
 use crate::bound::Tie;
 use crate::engine::{Binding, OpenError, Place};
+use crate::index::Bytes;
 use crate::json::{ClosedKey, JsonMap, Unencrypted};
 use crate::{Plaintext, key_ring, plaintext};
 
@@ -147,11 +149,54 @@ pub(crate) struct Opened<T> {
     pub(crate) is_current: bool,
 }
 
+/// How a value is stored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Form {
+    /// Encrypted with the current key and backend.
+    Current,
+    /// Encrypted with a previous key.
+    Previous,
+    /// Not encrypted, at least not all of it.
+    Plaintext,
+}
+
 /// What a row holds for an encrypted column.
 pub(crate) enum Read<T> {
     Ciphertext(String, Tie),
     /// It isn't encrypted yet, at least not all of it, and `WAXJACK_PLAINTEXT_COLUMNS` lists the column.
-    Plaintext(T, Tie),
+    Plaintext {
+        value: T,
+        /// The stored value, encrypted now.
+        ciphertext: String,
+        tie: Tie,
+    },
+}
+
+/// A stored value in whatever form it was.
+pub(crate) struct Recognized<T> {
+    /// `None` if PHP has encrypted a NULL.
+    pub(crate) value: Option<T>,
+    pub(crate) form: Form,
+    /// The value under the current key, unless the stored one is or there is no value.
+    pub(crate) sealed: Option<String>,
+}
+
+/// What a value holds before it becomes one of the column's type. That type can leave out some of a JSON document, so
+/// everything that gets a new ciphertext is sealed from this.
+#[derive(Clone)]
+enum Content {
+    Bytes(Bytes),
+    /// A document with some encrypted keys.
+    Document(Value, JsonMap),
+}
+
+impl Content {
+    fn into_value<T: Plaintext>(self) -> laravel::Result<T> {
+        match self {
+            Self::Bytes(bytes) => T::from_bytes(&bytes),
+            Self::Document(document, _) => T::from_document(document),
+        }
+    }
 }
 
 impl Field {
@@ -224,12 +269,47 @@ impl Field {
     }
 
     fn seal_with<T: Plaintext>(&self, value: &T, aad: &[u8]) -> laravel::Result<String> {
+        let content = match self.json {
+            Some(map) => Content::Document(value.to_document(&map)?, map),
+            None => Content::Bytes(value.to_bytes()?),
+        };
+
+        self.seal_content(content, aad)
+    }
+
+    fn seal_content(&self, content: Content, aad: &[u8]) -> laravel::Result<String> {
         let ring = key_ring()?;
 
-        match &self.json {
-            Some(map) => map.seal(&ring, self.place, aad, value.to_document(map)?),
-            None => Ok(ring.seal(self.place, aad, &value.to_bytes()?)?),
+        match content {
+            Content::Bytes(bytes) => Ok(ring.seal(self.place, aad, &bytes)?),
+            Content::Document(document, map) => map.seal(&ring, self.place, aad, document),
         }
+    }
+
+    /// Encrypts the value of a ciphertext again, for the row that `to` belongs to.
+    pub(crate) fn seal_again(&self, ciphertext: &str, from: &[u8], to: &[u8]) -> laravel::Result<String> {
+        let (content, _) = self.decrypt(ciphertext, from, || false)?;
+
+        self.seal_content(content, to)
+            .with_context(|| format!("can't save {}", self.name()))
+    }
+
+    /// Decrypts a stored value, and says whether the current key and backend made all of its ciphertexts.
+    fn decrypt(
+        &self,
+        text: &str,
+        aad: &[u8],
+        is_plaintext_allowed: impl Fn() -> bool,
+    ) -> laravel::Result<(Content, bool)> {
+        let ring = key_ring()?;
+        if let Some(map) = self.json {
+            let (document, is_current) = map.open(&ring, self.place, aad, text, is_plaintext_allowed)?;
+
+            return Ok((Content::Document(document, map), is_current));
+        }
+        let opened = ring.open(self.place, aad, text)?;
+
+        Ok((Content::Bytes(opened.bytes), opened.current))
     }
 
     /// Reads what a row holds for this column.
@@ -240,21 +320,21 @@ impl Field {
             Unencrypted::Something => Tie::of_row(self, row, index)?,
             Unencrypted::Nothing => return Ok(Read::Ciphertext(text, Tie::of_row(self, row, index)?)),
         };
-        let value = if self.json.is_some() {
-            self.open(&text, tie.aad()).ok().map(|opened| opened.value)
-        } else {
-            T::from_text(&text)
-        };
-        // Opening it says what is wrong with it. The rest of the row can be read.
-        let Some(value) = value else {
+        let Ok(Recognized {
+            value: Some(value),
+            sealed: Some(ciphertext),
+            ..
+        }) = self.recognize(&text, tie.aad())
+        else {
+            // Opening it says what is wrong with it. The rest of the row can be read.
             return Ok(Read::Ciphertext(text, Tie::of_row(self, row, index)?));
         };
         text.zeroize();
 
-        Ok(Read::Plaintext(value, tie))
+        Ok(Read::Plaintext { value, ciphertext, tie })
     }
 
-    fn text(&self, row: &Row, index: usize) -> laravel::Result<String> {
+    pub(crate) fn text(&self, row: &Row, index: usize) -> laravel::Result<String> {
         String::decode(row, index)
             .with_context(|| format!("can't read {}: an encrypted column must be a text column", self.name()))
     }
@@ -277,41 +357,91 @@ impl Field {
     }
 
     pub(crate) fn open<T: Plaintext>(&self, text: &str, aad: &[u8]) -> laravel::Result<Opened<T>> {
-        self.open_with(text, aad).map_err(|error| {
-            let is_elsewhere = error
-                .chain()
-                .any(|cause| cause.downcast_ref() == Some(&OpenError::NotAuthentic));
-            if self.is_row_bound() && is_elsewhere {
-                self.elsewhere(error.downcast_ref())
-            } else if let Some(source) = error.downcast_ref::<OpenError>() {
-                self.unreadable(source.clone())
-            } else {
-                error.context(format!("can't read {}", self.name()))
+        self.open_with(text, aad).map_err(|error| self.explain(error))
+    }
+
+    fn explain(&self, error: laravel::Error) -> laravel::Error {
+        let is_elsewhere = error
+            .chain()
+            .any(|cause| cause.downcast_ref() == Some(&OpenError::NotAuthentic));
+
+        if self.is_row_bound() && is_elsewhere {
+            self.elsewhere(error.downcast_ref())
+        } else if let Some(source) = error.downcast_ref::<OpenError>() {
+            self.unreadable(source.clone())
+        } else {
+            error.context(format!("can't read {}", self.name()))
+        }
+    }
+
+    /// Reads a value in whatever form it's stored.
+    pub(crate) fn recognize<T: Plaintext>(&self, text: &str, aad: &[u8]) -> laravel::Result<Recognized<T>> {
+        self.recognize_with(text, aad).map_err(|error| self.explain(error))
+    }
+
+    fn recognize_with<T: Plaintext>(&self, text: &str, aad: &[u8]) -> laravel::Result<Recognized<T>> {
+        let (content, form) = match self.decrypt(text, aad, || true) {
+            Ok((Content::Bytes(bytes), is_current)) if T::is_null_of_php(&bytes) => {
+                return Ok(Recognized {
+                    value: None,
+                    form: if is_current { Form::Current } else { Form::Previous },
+                    sealed: None,
+                });
             }
+            Ok((content, _)) if self.has_plaintext(text)? => (content, Form::Plaintext),
+            Ok((content, true)) => (content, Form::Current),
+            Ok((content, false)) => (content, Form::Previous),
+            Err(error) if self.json.is_none() && error.downcast_ref() == Some(&OpenError::NotCiphertext) => {
+                let bytes = T::bytes_of_text(text).ok_or(Unencryptable {
+                    expected: T::HAS_TEXT.then_some(T::NAME),
+                })?;
+
+                (Content::Bytes(bytes?), Form::Plaintext)
+            }
+            Err(error) => return Err(error),
+        };
+        let value = content.clone().into_value()?;
+        let sealed = (form != Form::Current).then(|| self.seal_content(content, aad));
+
+        Ok(Recognized {
+            value: Some(value),
+            form,
+            sealed: sealed.transpose()?,
+        })
+    }
+
+    /// What comes of each ciphertext of a stored value, whether or not the rest of it is as it should be.
+    pub(crate) fn try_to_open(&self, text: &str, aad: &[u8]) -> laravel::Result<Vec<Result<(), OpenError>>> {
+        let ring = key_ring()?;
+
+        Ok(match self.json {
+            Some(map) => map.try_to_open(&ring, self.place, aad, text),
+            None => vec![ring.open(self.place, aad, text).map(drop)],
+        })
+    }
+
+    /// Whether a document that can be opened has a listed key that isn't encrypted.
+    fn has_plaintext(&self, text: &str) -> laravel::Result<bool> {
+        self.json.map_or(Ok(false), |map| {
+            Ok(map.unencrypted(&*key_ring()?, text)? != Unencrypted::Nothing)
         })
     }
 
     fn open_with<T: Plaintext>(&self, text: &str, aad: &[u8]) -> laravel::Result<Opened<T>> {
-        let ring = key_ring()?;
-        if let Some(map) = &self.json {
-            let (document, is_current) = map.open(&ring, self.place, aad, text, || plaintext::is_allowed(self))?;
-
-            return Ok(Opened {
-                value: T::from_document(document)?,
-                is_current,
-            });
-        }
-
-        match ring.open(self.place, aad, text) {
-            Ok(opened) => Ok(Opened {
-                value: T::from_bytes(&opened.bytes)?,
-                is_current: opened.current,
-            }),
-            Err(OpenError::NotCiphertext) if plaintext::is_allowed(self) => {
-                Err(OpenError::WrongType { expected: T::NAME }.into())
+        let is_plaintext_allowed = || plaintext::is_allowed(self);
+        let (content, is_current) = self.decrypt(text, aad, is_plaintext_allowed).map_err(|error| {
+            let is_plaintext = self.json.is_none() && error.downcast_ref() == Some(&OpenError::NotCiphertext);
+            if is_plaintext && is_plaintext_allowed() {
+                OpenError::WrongType { expected: T::NAME }.into()
+            } else {
+                error
             }
-            Err(error) => Err(error.into()),
-        }
+        })?;
+
+        Ok(Opened {
+            value: content.into_value()?,
+            is_current,
+        })
     }
 
     /// The error for a value that isn't where it was saved.
@@ -337,6 +467,19 @@ impl Field {
         }
         .into()
     }
+}
+
+/// A plain value that can't be encrypted.
+#[derive(Debug, Error)]
+#[error(
+    "it holds plaintext, and {}",
+    .expected.map_or_else(
+        || "a text doesn't say which bytes it stands for. Encrypt it with code of your own".to_owned(),
+        |expected| format!("that isn't the text of a value of type `{expected}`"),
+    )
+)]
+struct Unencryptable {
+    expected: Option<&'static str>,
 }
 
 /// A query reads a bound value without the columns that it's bound to.

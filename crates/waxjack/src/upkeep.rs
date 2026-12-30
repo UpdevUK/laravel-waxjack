@@ -1,7 +1,7 @@
 //! Keeps the index rows in step with the rows of the models.
 
 use laravel::ErrorContext;
-use laravel::db::{self, Builder, Connection, FromRow, Row, Values, col};
+use laravel::db::{self, Builder, Connection, FromRow, IntoExpr, Row, Values, col};
 use laravel::event::{Dispatcher, Event};
 use laravel::model::{Changes, Created, Deleted, Draft, Updated};
 
@@ -140,7 +140,7 @@ async fn created<M: Waxjack>(event: Event<Created<M>>) -> laravel::Result<()> {
     // Values that are NULL have no index rows, and a new row can't have old ones. To look for them would make creates
     // that run at the same time fail when the isolation level is `serializable`.
     let inputs = M::INDEXES.iter().map(|index| index.input(|column| (column.of)(model)));
-    let Entries { rows, .. } = entries::<M>(key, inputs.collect::<laravel::Result<_>>()?).await?;
+    let Entries { rows, .. } = Entries::of::<M>(key, hash(inputs.collect::<laravel::Result<_>>()?).await?);
     write::<M>(&connection, rows).await
 }
 
@@ -232,7 +232,17 @@ async fn refresh_locked<M: Waxjack>(
     };
     inputs.retain(|input| indexes.iter().any(|index| index.spec.name == input.index.spec.name));
 
-    let Entries { rows, unused } = entries::<M>(key, inputs).await?;
+    store::<M>(connection, key, hash(inputs).await?, leftovers).await
+}
+
+/// Writes what the index table should hold for some indexes of a row.
+pub(crate) async fn store<M: Waxjack>(
+    connection: &Connection,
+    key: &(impl IntoExpr + Clone),
+    entries: Vec<Entry>,
+    leftovers: Leftovers,
+) -> laravel::Result<()> {
+    let Entries { rows, unused } = Entries::of::<M>(key, entries);
     write::<M>(connection, rows).await?;
     if unused.is_empty() {
         return Ok(());
@@ -273,28 +283,38 @@ struct Entries {
     unused: Vec<&'static str>,
 }
 
-async fn entries<M: Waxjack>(key: &M::Key, inputs: Vec<Input<M>>) -> laravel::Result<Entries> {
-    let (mut rows, mut unused) = (Vec::new(), Vec::new());
+/// Makes the hashes for the index rows.
+pub(crate) async fn hash<M: Waxjack>(inputs: Vec<Input<M>>) -> laravel::Result<Vec<Entry>> {
+    let mut entries = Vec::with_capacity(inputs.len());
     for input in inputs {
-        let Entry { name, value, source } = input.hash().await?;
-        match value {
-            Some(value) => {
-                let row = Values::new()
-                    .set("indexable_type", M::META.morph)
-                    .set("indexable_id", key.clone())
-                    .set("name", name)
-                    .set("value", value);
-                rows.push(if M::SHARED_WITH_PHP {
-                    row
-                } else {
-                    row.set("source", source)
-                });
-            }
-            None => unused.push(name),
-        }
+        entries.push(input.hash().await?);
     }
 
-    Ok(Entries { rows, unused })
+    Ok(entries)
+}
+
+impl Entries {
+    fn of<M: Waxjack>(key: &(impl IntoExpr + Clone), entries: Vec<Entry>) -> Self {
+        let (mut rows, mut unused) = (Vec::new(), Vec::new());
+        for Entry { name, value, source } in entries {
+            let Some(value) = value else {
+                unused.push(name);
+                continue;
+            };
+            let row = Values::new()
+                .set("indexable_type", M::META.morph)
+                .set("indexable_id", key.clone())
+                .set("name", name)
+                .set("value", value);
+            rows.push(if M::SHARED_WITH_PHP {
+                row
+            } else {
+                row.set("source", source)
+            });
+        }
+
+        Self { rows, unused }
+    }
 }
 
 async fn write<M: Waxjack>(connection: &Connection, rows: Vec<Values>) -> laravel::Result<()> {
@@ -314,7 +334,7 @@ async fn write<M: Waxjack>(connection: &Connection, rows: Vec<Values>) -> larave
     Ok(())
 }
 
-fn index_rows<M: Waxjack>(connection: &Connection, key: &M::Key) -> Builder {
+pub(crate) fn index_rows<M: Waxjack>(connection: &Connection, key: &(impl IntoExpr + Clone)) -> Builder {
     connection
         .table(M::INDEX_TABLE)
         .filter(col("indexable_type").eq(M::META.morph))

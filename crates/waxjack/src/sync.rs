@@ -31,6 +31,8 @@ use crate::upkeep::{self, Leftovers, connection, connection_of};
 /// # }
 /// ```
 ///
+/// `laravel waxjack:encrypt` does it for whole tables.
+///
 /// It reads each row again, so the models can be out of date. Each row is locked while its index is written. Outside a
 /// transaction that is one row at a time. In a transaction that has read a row before somebody else changed it, MariaDB
 /// 11.6 and newer refuse the sync, as they refuse any other write to the row. `db::transaction_with_attempts` starts such a

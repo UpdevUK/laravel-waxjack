@@ -1,3 +1,5 @@
+use std::any::Any;
+
 use laravel::db::Row;
 use laravel::model::Changes;
 use zeroize::Zeroizing;
@@ -38,21 +40,39 @@ pub struct IndexColumn<M: 'static> {
     pub read: fn(&Row) -> laravel::Result<Covered>,
     /// Whether an update changes the column.
     pub is_changed: fn(&M, &Changes<M>) -> bool,
-    pub is_encrypted: bool,
+    /// Reads an encrypted column by itself. There is no such function for one that isn't encrypted.
+    pub of_value: Option<fn(&dyn Any) -> laravel::Result<Covered>>,
     /// What happens to a value before it's hashed.
     pub steps: &'static [Transform],
+}
+
+impl<M: 'static> IndexColumn<M> {
+    pub(crate) const fn is_encrypted(&self) -> bool {
+        self.of_value.is_some()
+    }
+}
+
+/// The value of an encrypted column whose type isn't known where it is kept.
+#[doc(hidden)]
+pub fn typed<C: 'static>(value: &dyn Any) -> laravel::Result<&C> {
+    value
+        .downcast_ref()
+        .ok_or_else(|| laravel::Error::msg("the value belongs to another column"))
 }
 
 /// What an index row is made from.
 pub(crate) struct Input<M: 'static> {
     pub(crate) index: &'static Index<M>,
     /// See [`Index::value`].
-    value: Option<Bytes>,
+    pub(crate) value: Option<Bytes>,
     /// `None` if the database holds plaintext, which doesn't tell one value from the next.
-    source: Option<String>,
+    pub(crate) source: Option<String>,
+    /// See [`Plaintext::NULL_IN_INDEX_OF_PHP`](crate::Plaintext).
+    null_of_php: Option<&'static [u8]>,
 }
 
 /// What the index table holds for one index of a row.
+#[derive(Clone)]
 pub(crate) struct Entry {
     pub(crate) name: &'static str,
     pub(crate) value: Option<String>,
@@ -62,6 +82,13 @@ pub(crate) struct Entry {
 impl<M: 'static> Index<M> {
     pub(crate) fn covers(&self, column: &str) -> bool {
         self.columns.iter().any(|covered| covered.column == column)
+    }
+
+    /// What the hashes depend on besides the key, for comparing two indexes.
+    pub(crate) fn definition(&self) -> String {
+        let steps: Vec<_> = self.columns.iter().map(|column| (column.name, column.steps)).collect();
+
+        format!("{:?} {:?} {steps:?} {:?}", self.place, self.spec, self.functions)
     }
 
     pub(crate) fn is_compound(&self) -> bool {
@@ -85,10 +112,12 @@ impl<M: 'static> Index<M> {
     ) -> laravel::Result<Input<M>> {
         let mut pieces = Vec::with_capacity(self.columns.len());
         let mut origins = Vec::with_capacity(self.columns.len());
+        let mut null_of_php = None;
         for column in self.columns {
-            let Covered { value, origin } = value_of(column)?;
-            pieces.push(value);
-            origins.push(origin);
+            let covered = value_of(column)?;
+            pieces.push(covered.value);
+            origins.push(covered.origin);
+            null_of_php = covered.null_of_php;
         }
 
         let steps: Vec<_> = self.columns.iter().map(|column| (column.name, column.steps)).collect();
@@ -98,6 +127,7 @@ impl<M: 'static> Index<M> {
             index: self,
             value: self.value(pieces),
             source: source::describe(&label, &origins),
+            null_of_php,
         })
     }
 
@@ -130,26 +160,42 @@ fn after(steps: &[Transform], value: Piece) -> Piece {
 }
 
 impl<M: 'static> Input<M> {
-    pub(crate) async fn hash(self) -> laravel::Result<Entry> {
-        let Index { place, spec, .. } = *self.index;
-        let value = match self.value {
-            Some(value) => {
-                let ring = key_ring()?;
-                let hash = move || ring.index(place, spec, &value);
-
-                Some(match spec.hash {
-                    IndexHash::Fast => hash(),
-                    IndexHash::Slow(_) => slow::run(hash).await?,
-                }?)
-            }
+    pub(crate) async fn hash(&self) -> laravel::Result<Entry> {
+        let value = match self.value.clone() {
+            Some(value) => Some(self.hash_of(value).await?),
             None => None,
         };
 
         Ok(Entry {
-            name: spec.name,
+            name: self.index.spec.name,
             value,
-            source: self.source,
+            source: self.source.clone(),
         })
+    }
+
+    /// The hash that PHP stores for a NULL. This package stores none.
+    pub(crate) async fn hash_of_null_in_php(&self) -> laravel::Result<Option<String>> {
+        let ([column], Some(null)) = (self.index.columns, self.null_of_php) else {
+            return Ok(None);
+        };
+        // There, a NULL goes through the steps.
+        let null = after(column.steps, Piece::Text(Zeroizing::new(null.to_vec())));
+
+        match null.into_bytes() {
+            Some(null) => self.hash_of(null).await.map(Some),
+            None => Ok(None),
+        }
+    }
+
+    async fn hash_of(&self, value: Bytes) -> laravel::Result<String> {
+        let Index { place, spec, .. } = *self.index;
+        let ring = key_ring()?;
+        let hash = move || ring.index(place, spec, &value);
+
+        Ok(match spec.hash {
+            IndexHash::Fast => hash(),
+            IndexHash::Slow(_) => slow::run(hash).await?,
+        }?)
     }
 }
 

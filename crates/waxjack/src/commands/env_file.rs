@@ -5,10 +5,15 @@ use std::path::{Path, PathBuf};
 use laravel::ErrorContext;
 use zeroize::Zeroizing;
 
+/// How to go on without this command.
+pub(super) const BY_HAND: &str = "To set the key yourself, run this command with `--show`. If there is an old key, \
+    first put it at the front of `WAXJACK_PREVIOUS_KEYS`, because without it nothing that it encrypted can be read";
+
 /// A `.env` file. Its lines stay as they are, except for the variables that [`set`](Self::set) writes.
 pub(crate) struct EnvFile {
     /// The file itself, if `.env` is a link to it.
     path: PathBuf,
+    /// What it holds, or what `.env.example` does if it doesn't exist yet.
     text: Zeroizing<String>,
     exists: bool,
 }
@@ -17,13 +22,13 @@ pub(crate) struct EnvFile {
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum EnvFileError {
     // The parser's own message would show the line, which can hold a secret.
-    #[error("`.env` has a line that can't be read")]
-    Syntax,
-    #[error("`.env` sets `{0}` more than once. Remove all but one of the lines")]
-    Repeated(&'static str),
+    #[error("`{0}` has a line that can't be read")]
+    Syntax(&'static str),
+    #[error("`{1}` sets `{0}` more than once. Remove all but one of the lines")]
+    Repeated(&'static str, &'static str),
     #[error(
-        "`{0}` can't be written without a change to another variable in `.env`. Set it there yourself. `--show` prints a \
-         new key"
+        "`{0}` can't be changed safely in `.env`, because its value has more than one line, or because another variable \
+         uses it. {BY_HAND}"
     )]
     Unclear(&'static str),
     #[error(
@@ -32,8 +37,16 @@ pub(crate) enum EnvFileError {
         .0.display()
     )]
     Busy(PathBuf),
-    #[error("`{}` can't be written, and stays as it was: {source}", path.display())]
+    #[error("`.env` was changed while this command ran, so nothing was written. Run the command again")]
+    Changed,
+    #[error("`{}` can't be written, so nothing was changed: {source}. {BY_HAND}", path.display())]
     Write { path: PathBuf, source: std::io::Error },
+    #[error(
+        "the new `{}` can't get the owner and the group of the old one, so nothing was changed: {source}. Run the command \
+         as a user who belongs to that group, or as root. {BY_HAND}",
+        path.display()
+    )]
+    Owner { path: PathBuf, source: std::io::Error },
 }
 
 type Variables = Vec<(String, Zeroizing<String>)>;
@@ -41,16 +54,16 @@ type Variables = Vec<(String, Zeroizing<String>)>;
 impl EnvFile {
     /// Reads a file. If there is none, it will be made from the `.env.example` next to it, as by the framework's
     /// `key:generate`.
-    pub(crate) fn read(path: &Path) -> laravel::Result<Self> {
-        let (path, exists) = match path.canonicalize() {
+    pub(crate) fn read(link: &Path) -> laravel::Result<Self> {
+        let (path, exists) = match link.canonicalize() {
             Ok(path) => (path, true),
-            Err(error) if error.kind() == ErrorKind::NotFound => (path.to_owned(), false),
+            Err(error) if error.kind() == ErrorKind::NotFound => (target(link), false),
             Err(error) => return Err(error).context("`.env` can't be read"),
         };
         let text = if exists {
             fs::read_to_string(&path).context("`.env` can't be read")?
         } else {
-            match fs::read_to_string(path.with_file_name(".env.example")) {
+            match fs::read_to_string(link.with_file_name(".env.example")) {
                 Err(error) if error.kind() == ErrorKind::NotFound => String::new(),
                 text => text.context("`.env.example` can't be read")?,
             }
@@ -63,18 +76,28 @@ impl EnvFile {
         })
     }
 
+    /// Whether there is a `.env` already. If not, the application hasn't read what this file says.
+    pub(crate) fn exists(&self) -> bool {
+        self.exists
+    }
+
+    /// Where the text comes from.
+    fn name(&self) -> &'static str {
+        if self.exists { ".env" } else { ".env.example" }
+    }
+
     /// The values of some variables, as far as the file has them.
     pub(crate) fn variables<const N: usize>(
         &self,
         names: [&'static str; N],
     ) -> Result<Vec<(String, String)>, EnvFileError> {
         let mut variables = Vec::new();
-        for (name, value) in parse(&self.text)? {
+        for (name, value) in parse(&self.text).ok_or(EnvFileError::Syntax(self.name()))? {
             let Some(name) = names.into_iter().find(|wanted| *wanted == name) else {
                 continue;
             };
             if variables.iter().any(|(other, _)| other == name) {
-                return Err(EnvFileError::Repeated(name));
+                return Err(EnvFileError::Repeated(name, self.name()));
             }
             variables.push((name.to_owned(), (*value).clone()));
         }
@@ -96,18 +119,21 @@ impl EnvFile {
 
     fn replace(&self, text: &str) -> Result<(), EnvFileError> {
         let new = self.path.with_file_name(".env.waxjack-new");
+        // Only one run at a time can make this file.
         let file = self.create(&new).map_err(|source| match source.kind() {
             ErrorKind::AlreadyExists => EnvFileError::Busy(new.clone()),
             _ => self.write_error(source),
         })?;
 
-        self.fill(file, text)
-            .and_then(|()| fs::rename(&new, &self.path))
-            .map_err(|source| {
-                // It holds the keys. If this fails too, the first error is the one to know about.
-                let _ = fs::remove_file(&new);
-                self.write_error(source)
-            })
+        let replaced = self
+            .fill(file, text)
+            .and_then(|()| fs::rename(&new, &self.path).map_err(|source| self.write_error(source)));
+        if replaced.is_err() {
+            // It holds the keys. If this fails too, the first error is the one to know about.
+            let _ = fs::remove_file(&new);
+        }
+
+        replaced
     }
 
     fn write_error(&self, source: std::io::Error) -> EnvFileError {
@@ -129,25 +155,58 @@ impl EnvFile {
         options.open(path)
     }
 
-    fn fill(&self, mut file: File, text: &str) -> std::io::Result<()> {
-        file.write_all(text.as_bytes())?;
-        if self.exists {
-            let old = fs::metadata(&self.path)?;
-            #[cfg(unix)]
-            keep_owner(&file, &old)?;
-            file.set_permissions(old.permissions())?;
+    fn fill(&self, mut file: File, text: &str) -> Result<(), EnvFileError> {
+        // Another run can have finished since the file was read. Its key would be lost.
+        if self.is_outdated().map_err(|source| self.write_error(source))? {
+            return Err(EnvFileError::Changed);
         }
+        #[cfg(unix)]
+        if self.exists {
+            keep_owner(&file, &self.path).map_err(|source| EnvFileError::Owner {
+                path: self.path.clone(),
+                source,
+            })?;
+        }
+
+        self.write(&mut file, text).map_err(|source| self.write_error(source))
+    }
+
+    fn write(&self, file: &mut File, text: &str) -> std::io::Result<()> {
+        if self.exists {
+            // A write-protected file could be replaced all the same.
+            let old = OpenOptions::new().append(true).open(&self.path)?;
+            file.set_permissions(old.metadata()?.permissions())?;
+        }
+        file.write_all(text.as_bytes())?;
 
         file.sync_all()
     }
+
+    fn is_outdated(&self) -> std::io::Result<bool> {
+        match fs::read_to_string(&self.path).map(Zeroizing::new) {
+            Ok(text) => Ok(!self.exists || text != self.text),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(self.exists),
+            Err(error) => Err(error),
+        }
+    }
+}
+
+/// The file that a link leads to, although it doesn't exist yet.
+fn target(link: &Path) -> PathBuf {
+    let mut path = link.to_owned();
+    while let Ok(target) = fs::read_link(&path) {
+        path = path.with_file_name("").join(target);
+    }
+
+    path
 }
 
 /// Gives the file to the owner of the old one, for example if root runs the command and another user the application.
 #[cfg(unix)]
-fn keep_owner(file: &File, old: &fs::Metadata) -> std::io::Result<()> {
+fn keep_owner(file: &File, old: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::{MetadataExt, fchown};
 
-    let new = file.metadata()?;
+    let (new, old) = (file.metadata()?, fs::metadata(old)?);
     if (new.uid(), new.gid()) == (old.uid(), old.gid()) {
         return Ok(());
     }
@@ -155,14 +214,15 @@ fn keep_owner(file: &File, old: &fs::Metadata) -> std::io::Result<()> {
     fchown(file, Some(old.uid()), Some(old.gid()))
 }
 
-fn parse(text: &str) -> Result<Variables, EnvFileError> {
+/// The variables of a file, unless it has a line that can't be read.
+fn parse(text: &str) -> Option<Variables> {
     // `dotenvy` skips a byte order mark only when it reads the file itself.
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
 
     dotenvy::from_read_iter(text.as_bytes())
         .map(|variable| {
-            let (name, value) = variable.map_err(|_| EnvFileError::Syntax)?;
-            Ok((name, Zeroizing::new(value)))
+            let (name, value) = variable.ok()?;
+            Some((name, Zeroizing::new(value)))
         })
         .collect()
 }
@@ -200,13 +260,18 @@ fn with_variable(text: &str, name: &'static str, value: &str) -> Result<Zeroizin
         changed.push_str(end);
     }
 
-    // A value can span lines, and one of those can look like a variable. So look at what the file says now.
-    let mut expected = parse(text)?;
-    match expected.iter_mut().find(|(other, _)| other == name) {
-        Some((_, old)) => value.clone_into(old),
-        None => expected.push((name.to_owned(), Zeroizing::new(value.to_owned()))),
-    }
-    if parse(&changed).ok() == Some(expected) {
+    // A value can span lines, and one of those can look like a variable. So look at what the file says now. The parser
+    // prefers the variables of the process to those of the file, and the process has the old value. So give this one
+    // another name, or a variable that uses it would seem to stay the same.
+    let parse = |text: &str| parse(&Zeroizing::new(text.replace(name, "WAXJACK_THAT_CHANGES")));
+    let expected = parse(text).map(|mut variables| {
+        match variables.iter_mut().find(|(other, _)| other == "WAXJACK_THAT_CHANGES") {
+            Some((_, old)) => value.clone_into(old),
+            None => variables.push(("WAXJACK_THAT_CHANGES".to_owned(), Zeroizing::new(value.to_owned()))),
+        }
+        variables
+    });
+    if expected.is_some() && parse(&changed) == expected {
         Ok(changed)
     } else {
         Err(EnvFileError::Unclear(name))
@@ -214,7 +279,7 @@ fn with_variable(text: &str, name: &'static str, value: &str) -> Result<Zeroizin
 }
 
 fn assigns(line: &str, name: &str) -> bool {
-    matches!(parse(line).as_deref(), Ok([(other, _)]) if other == name)
+    matches!(parse(line).as_deref(), Some([(other, _)]) if other == name)
 }
 
 /// The comment behind a value. A `#` inside the value or in quotes doesn't start one.
@@ -277,6 +342,7 @@ mod tests {
             "NOTE='one\nWAXJACK_KEY=old\n'\n",
             // Another variable uses this one.
             "WAXJACK_KEY=old\nCOPY=${WAXJACK_KEY}\n",
+            "COPY=${WAXJACK_KEY}\nWAXJACK_KEY=old\nCOPY=${WAXJACK_KEY}\n",
             // The value goes on in the next line.
             "WAXJACK_KEY='old\n'\n",
         ] {
@@ -284,32 +350,101 @@ mod tests {
         }
     }
 
+    /// A directory that is deleted at the end of a test.
+    struct Directory(PathBuf);
+
+    impl Directory {
+        fn new(test: &str) -> Self {
+            let path = std::env::temp_dir().join(format!("laravel-waxjack-{}-{test}", std::process::id()));
+            fs::create_dir_all(&path).unwrap();
+
+            Self(path)
+        }
+
+        fn files(&self) -> Vec<std::ffi::OsString> {
+            let mut files: Vec<_> = fs::read_dir(&self.0)
+                .unwrap()
+                .map(|file| file.unwrap().file_name())
+                .collect();
+            files.sort();
+
+            files
+        }
+    }
+
+    impl Drop for Directory {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn set(file: &EnvFile) -> Result<(), EnvFileError> {
+        file.set(&[(NAME, Zeroizing::new("new".to_owned()))])
+    }
+
     #[test]
     fn a_failed_write_leaves_no_key_behind() {
-        let directory = std::env::temp_dir().join(format!("laravel-waxjack-{}", std::process::id()));
+        let directory = Directory::new("failed");
         // A file can't take the place of a directory.
         let file = EnvFile {
-            path: directory.join(".env"),
+            path: directory.0.join(".env"),
             text: Zeroizing::default(),
             exists: true,
         };
-        fs::create_dir_all(&file.path).unwrap();
+        fs::create_dir(&file.path).unwrap();
 
-        let error = file.set(&[(NAME, Zeroizing::new("new".to_owned()))]).unwrap_err();
-        let files: Vec<_> = fs::read_dir(&directory)
-            .unwrap()
-            .map(|file| file.unwrap().file_name())
-            .collect();
-        fs::remove_dir_all(&directory).unwrap();
-
+        let error = set(&file).unwrap_err();
         assert!(matches!(error, EnvFileError::Write { .. }), "{error}");
-        assert_eq!(files, [".env"]);
+        assert_eq!(directory.files(), [".env"]);
+    }
+
+    #[test]
+    fn a_file_that_has_changed_since_it_was_read_stays() {
+        let directory = Directory::new("changed");
+        let path = directory.0.join(".env");
+        let missing = EnvFile::read(&path).unwrap();
+        fs::write(&path, "").unwrap();
+        assert!(matches!(set(&missing), Err(EnvFileError::Changed)));
+        fs::write(&path, "WAXJACK_KEY=another\n").unwrap();
+        let old = EnvFile::read(&path).unwrap();
+
+        assert!(matches!(set(&missing), Err(EnvFileError::Changed)));
+        fs::write(&path, "WAXJACK_KEY=third\n").unwrap();
+        assert!(matches!(set(&old), Err(EnvFileError::Changed)));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "WAXJACK_KEY=third\n");
+        assert_eq!(directory.files(), [".env"]);
+
+        fs::remove_file(&path).unwrap();
+        assert!(matches!(set(&old), Err(EnvFileError::Changed)));
+        set(&missing).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "WAXJACK_KEY=new\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn nobody_else_can_read_the_new_file_before_it_is_done() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = Directory::new("mode");
+        let path = directory.0.join(".env");
+        fs::write(&path, "").unwrap();
+        let file = EnvFile::read(&path).unwrap();
+
+        let new = file.create(&directory.0.join("new")).unwrap();
+        assert_eq!(new.metadata().unwrap().permissions().mode() & 0o777, 0o600);
     }
 
     #[test]
     fn an_error_shows_no_value() {
-        let error = with_variable("SECRET='hunter2\n", NAME, "new").unwrap_err();
-
+        let file = EnvFile {
+            path: PathBuf::new(),
+            text: Zeroizing::new("SECRET='hunter2\n".to_owned()),
+            exists: true,
+        };
+        let error = file.variables([NAME]).unwrap_err();
         assert_eq!(error.to_string(), "`.env` has a line that can't be read");
+
+        let error = with_variable(&file.text, NAME, "new").unwrap_err();
+        assert!(!error.to_string().contains("hunter2"), "{error}");
     }
 }

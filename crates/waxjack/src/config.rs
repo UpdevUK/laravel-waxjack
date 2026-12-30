@@ -39,7 +39,14 @@ use crate::keys::CustomProvider;
 /// - `--force` drops the old key.
 ///
 /// `--show` only prints a new key. Use it when the key belongs somewhere else, for example in the settings of a server.
-/// Every process of the application needs a restart to see a new key.
+/// Before you replace a key there, put the old one at the front of `WAXJACK_PREVIOUS_KEYS`. For a key file that is its
+/// path in `WAXJACK_PREVIOUS_FILE_PATHS`, and the new key goes into another file.
+///
+/// Every process of the application needs a restart to see a new key. A variable that the server sets comes before the
+/// one in `.env`, even if it's empty.
+///
+/// The command replaces `.env` in one step and keeps its owner and permissions, but not an access control list. It can't
+/// do that if the file alone is mounted into a container.
 ///
 /// # For users of the PHP package
 ///

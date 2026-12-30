@@ -130,9 +130,9 @@ fn after(steps: &[Transform], value: Piece) -> Piece {
 }
 
 impl<M: 'static> Input<M> {
-    pub(crate) async fn hash(self) -> laravel::Result<Entry> {
+    pub(crate) async fn hash(&self) -> laravel::Result<Entry> {
         let Index { place, spec, .. } = *self.index;
-        let value = match self.value {
+        let value = match self.value.clone() {
             Some(value) => {
                 let ring = key_ring()?;
                 let hash = move || ring.index(place, spec, &value);
@@ -148,7 +148,7 @@ impl<M: 'static> Input<M> {
         Ok(Entry {
             name: spec.name,
             value,
-            source: self.source,
+            source: self.source.clone(),
         })
     }
 }

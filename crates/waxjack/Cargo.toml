@@ -9,6 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+dotenvy = "0.15"
 inventory = "0.3"
 laravel = { package = "laravel-rust", version = "0.7", default-features = false, features = ["database"] }
 laravel-waxjack-engine.workspace = true
@@ -45,6 +46,10 @@ required-features = ["database-sqlite"]
 
 [[test]]
 name = "derive"
+required-features = ["database-sqlite"]
+
+[[test]]
+name = "generate_key"
 required-features = ["database-sqlite"]
 
 [[test]]

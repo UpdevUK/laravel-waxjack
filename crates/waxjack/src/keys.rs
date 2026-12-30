@@ -5,6 +5,7 @@ use std::sync::{Arc, OnceLock};
 use laravel::config::app::App;
 use zeroize::Zeroizing;
 
+use crate::commands::is_making_a_key;
 use crate::engine::{
     Backend, BackendFault, Boring, FipsAlgorithms, KeyError, KeyRing, Nacl, RootKey, Suite, check_backend, is_prefix,
 };
@@ -54,7 +55,9 @@ impl Keys {
         let ring = match config.load_key_ring(app).await {
             Ok(ring) => Ok(Arc::new(ring)),
             Err(error) if error.downcast_ref().is_some_and(SetupError::can_wait) => {
-                laravel::report(error.clone());
+                if !is_making_a_key() {
+                    laravel::report(error.clone());
+                }
                 Err(error)
             }
             Err(error) => return Err(error),
@@ -134,8 +137,8 @@ enum SetupError {
     NotLoaded,
 
     #[error(
-        "`WAXJACK_KEY` isn't set: give it 64 random hex digits, for example from `openssl rand -hex 32`, or name a \
-         key file with `WAXJACK_PROVIDER=file` and `WAXJACK_FILE_PATH`"
+        "`WAXJACK_KEY` isn't set: run `laravel waxjack:generate-key`, or name a key file with \
+         `WAXJACK_PROVIDER=file` and `WAXJACK_FILE_PATH`"
     )]
     NoKey,
     #[error("`WAXJACK_KEY` can't be used: {0}")]
@@ -392,7 +395,7 @@ fn looks_like_a_key(path: &Path) -> bool {
 }
 
 /// Splits `fips:rest` if the part before the colon is the name of a backend.
-fn split_backend(text: &str) -> (Option<BackendName>, &str) {
+pub(crate) fn split_backend(text: &str) -> (Option<BackendName>, &str) {
     text.split_once(':')
         .and_then(|(name, rest)| Some((Some(name.parse().ok()?), rest)))
         .unwrap_or((None, text))

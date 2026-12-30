@@ -26,6 +26,28 @@ use crate::keys::CustomProvider;
 ///     });
 /// ```
 ///
+/// # Making and replacing a key
+///
+/// `laravel waxjack:generate-key` writes a new key into the `.env` file of the working directory, and makes that
+/// file from `.env.example` if there is none. `--base64` writes the key in its shorter form.
+///
+/// A key that is already set stays, because without it nothing that it encrypted can be read again. There are two ways
+/// to replace it:
+///
+/// - `--rotate` moves the old key to the front of [`previous_keys`](Self::previous_keys), so its values can still be
+///   read and found.
+/// - `--force` drops the old key.
+///
+/// `--show` only prints a new key. Use it when the key belongs somewhere else, for example in the settings of a server.
+/// Before you replace a key there, put the old one at the front of `WAXJACK_PREVIOUS_KEYS`. For a key file that is its
+/// path in `WAXJACK_PREVIOUS_FILE_PATHS`, and the new key goes into another file.
+///
+/// Every process of the application needs a restart to see a new key. A variable that the server sets comes before the
+/// one in `.env`, even if it's empty.
+///
+/// The command replaces `.env` in one step and keeps its owner and permissions, but not an access control list. It can't
+/// do that if the file alone is mounted into a container.
+///
 /// # For users of the PHP package
 ///
 /// The environment variables of the PHP package start with `WAXJACK_` here, so `CIPHERSWEET_KEY` becomes `WAXJACK_KEY`.
@@ -37,12 +59,16 @@ use crate::keys::CustomProvider;
 /// - `WAXJACK_PROVIDER=random` makes one key when the application starts. PHP makes a new one for each request.
 /// - A current key file needs at least 32 bytes. To read what a shorter one encrypted, make a new key and put the old
 ///   file in `WAXJACK_PREVIOUS_FILE_PATHS`.
+/// - `waxjack:generate-key` doesn't replace a key without `--rotate` or `--force`. In PHP it asks in production, and
+///   replaces it without a question everywhere else.
 #[derive(Clone, Section)]
 pub struct WaxjackConfig {
     /// The key for new values: 64 hex digits, 44 base64url characters or 32 characters of text.
     ///
-    /// A missing or malformed key doesn't stop the application from starting, because the command that generates one
-    /// has to run. It's reported, and reading or writing an encrypted column fails.
+    /// `laravel waxjack:generate-key` makes one and writes it into `.env`.
+    ///
+    /// A missing or malformed key doesn't stop the application from starting, because that command has to run. It's
+    /// reported, and reading or writing an encrypted column fails.
     #[env("WAXJACK_KEY")]
     pub key: Option<String>,
     /// Earlier keys, newest first. Values under them can be read and found until they are encrypted again.
@@ -149,6 +175,15 @@ macro_rules! setting {
 
         impl $name {
             pub(crate) const NAMES: &[&str] = &[$($text),+];
+        }
+
+        /// Its name in the environment.
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(match self {
+                    $(Self::$variant => $text,)+
+                })
+            }
         }
 
         impl FromStr for $name {

@@ -2,6 +2,7 @@
 
 mod bound;
 mod column;
+mod commands;
 mod config;
 mod covered;
 mod fill;

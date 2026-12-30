@@ -104,6 +104,13 @@ impl RootKey {
         .map(Zeroizing::new)
     }
 
+    /// The key itself as 44 base64url characters, the other form that [`Self::parse`] reads back.
+    ///
+    /// `None` if the key has another length than 32 bytes.
+    pub fn expose_base64(&self) -> Option<Zeroizing<String>> {
+        (self.0.len() == KEY_LENGTH).then(|| Zeroizing::new(base64ct::Base64Url::encode_string(&self.0)))
+    }
+
     /// Eight hex digits that tell keys apart. They reveal nothing about the key.
     pub fn id(&self) -> String {
         let id = derive(&self.0, None, &[b"laravel-waxjack key id"]);

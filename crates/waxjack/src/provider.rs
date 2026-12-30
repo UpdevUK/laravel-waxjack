@@ -32,6 +32,7 @@ impl ServiceProvider for WaxjackServiceProvider {
     }
 
     fn register(&self, app: &mut Registrar) {
+        app.discover(env!("CARGO_CRATE_NAME"));
         model::listen(app.events());
     }
 

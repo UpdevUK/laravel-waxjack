@@ -49,6 +49,10 @@ name = "derive"
 required-features = ["database-sqlite"]
 
 [[test]]
+name = "different_indexes"
+required-features = ["database-sqlite"]
+
+[[test]]
 name = "encrypt"
 required-features = ["database-sqlite"]
 
@@ -98,6 +102,10 @@ required-features = ["database-sqlite"]
 
 [[test]]
 name = "transaction_rule"
+required-features = ["database-sqlite"]
+
+[[test]]
+name = "two_connections"
 required-features = ["database-sqlite"]
 
 [[test]]

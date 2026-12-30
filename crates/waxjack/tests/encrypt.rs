@@ -51,6 +51,8 @@ support::on_each_database! {
     index_rows_of_other_models_are_not_looked_at
     unused_index_rows_are_pruned
     a_model_without_an_index_prunes_nothing_of_another
+    a_model_without_an_index_can_have_other_keys_than_the_index_table
+    a_run_can_be_stopped_while_it_prunes
     a_table_that_php_writes_to_is_pruned_by_name
     values_keep_their_binding
     documents_are_encrypted_leaf_by_leaf
@@ -96,6 +98,15 @@ pub struct Visitor {
     pub id: i64,
     #[serde(skip)]
     pub note: Option<Sealed<String, VisitorNote>>,
+}
+
+/// It has no index, and its keys don't fit into the index table.
+#[model(hooks)]
+#[derive(Waxjack)]
+pub struct Parcel {
+    pub id: Uuid,
+    #[serde(skip)]
+    pub note: Sealed<String, ParcelNote>,
 }
 
 /// Its values are bound to their rows.
@@ -1142,9 +1153,16 @@ async fn unused_index_rows_are_pruned() -> laravel::Result<()> {
     // MySQL doesn't tell the two names apart.
     for name in ["note_index", "NOTE_INDEX"] {
         let text = run(&format!("encrypt User --prune-index {name}"), 2).await;
-        assert!(text.contains(&format!("`User` has a blind index `{name}`")), "{text}");
+        assert!(text.contains(&format!("has a blind index `{name}`")), "{text}");
         assert_eq!(everything().await?, before);
     }
+    // Nothing would tell that the name is wrong.
+    let text = run("encrypt User --prune-index oldindex", 0).await;
+    assert!(
+        text.contains("There are no index rows of `oldindex`. The indexes that no model has are `old_index`."),
+        "{text}"
+    );
+    assert_eq!(everything().await?, before);
 
     let text = run("encrypt User --prune", 0).await;
     assert!(
@@ -1158,8 +1176,46 @@ async fn unused_index_rows_are_pruned() -> laravel::Result<()> {
     let (kept, others): (Vec<_>, Vec<_>) = index_rows().await?.into_iter().partition(is_kept);
     assert_eq!(kept.len(), 4);
     assert_eq!(others, right);
-    let text = run("encrypt User --prune", 0).await;
+    let text = run("encrypt User --prune --prune-index=old_index", 0).await;
     assert!(!text.contains("deleted"), "{text}");
+    assert!(
+        text.contains("There are no index rows of `old_index`. Every index"),
+        "{text}"
+    );
+    Ok(())
+}
+
+async fn a_model_without_an_index_can_have_other_keys_than_the_index_table() -> laravel::Result<()> {
+    let connection = db::default_connection()?;
+    create_users(&connection).await?;
+    connection
+        .schema()
+        .create("parcels", |table| {
+            table.uuid("id").primary();
+            table.text("note");
+        })
+        .await?;
+    let row = values! { id: laravel::str::uuid(), note: "a note" };
+    db::table("parcels").insert(row).await?;
+
+    run("encrypt Parcel User --prune", 0).await;
+    run("check Parcel User", 0).await;
+    Ok(())
+}
+
+async fn a_run_can_be_stopped_while_it_prunes() -> laravel::Result<()> {
+    create_users(&db::default_connection()?).await?;
+    db::table("blind_indexes")
+        .insert(index_row("user", 1, "email_index"))
+        .await?;
+
+    // There is no row after which it could have stopped before.
+    let text = run_until("encrypt User --prune", 130, Some(Signal::Interrupt)).await;
+    assert!(text.contains("`User`: 0 rows, nothing to do\n"), "{text}");
+    assert!(text.contains("Stopped."), "{text}");
+    assert_eq!(index_rows().await?.len(), 1);
+    let text = run_until("check User", 130, Some(Signal::Interrupt)).await;
+    assert!(!text.contains("deleted rows"), "{text}");
     Ok(())
 }
 
@@ -1218,6 +1274,7 @@ async fn a_table_that_php_writes_to_is_pruned_by_name() -> laravel::Result<()> {
     db::table("php_indexes").insert(others.to_vec()).await?;
     let text = run("encrypt Customer --prune-index=old_index", 0).await;
     assert!(!text.contains("deleted"), "{text}");
+    assert!(text.contains("There are no index rows of `old_index`."), "{text}");
     assert_eq!(rows().await?.len(), 4);
     let text = run("encrypt Customer --prune", 0).await;
     // The second one belongs to a row that is gone.
@@ -1228,6 +1285,7 @@ async fn a_table_that_php_writes_to_is_pruned_by_name() -> laravel::Result<()> {
     assert!(text.contains("were kept: 1 of the index `php_index`"), "{text}");
     assert_eq!(rows().await?.len(), 2);
     let text = run("encrypt Customer --prune-index=php_index", 0).await;
+    assert!(!text.contains("There are no index rows"), "{text}");
     assert!(
         text.contains("`Customer`: deleted index rows: 1 of the index `php_index`."),
         "{text}"
@@ -1987,6 +2045,7 @@ async fn all_models_are_encrypted_by_default() -> laravel::Result<()> {
             ("visitors", &["note"]),
             ("surveys", &["town", "whole", "leaves"]),
             ("devices", &["serial"]),
+            ("parcels", &["note"]),
             ("organisation_membership_invitations", &["email"]),
         ] {
             connection

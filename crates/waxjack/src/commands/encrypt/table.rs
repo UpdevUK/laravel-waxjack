@@ -16,6 +16,9 @@ pub(crate) trait Table: fmt::Debug + Sync {
     /// The names of the model's blind indexes.
     fn indexes(&self) -> Vec<&'static str>;
 
+    /// The same with [`Index::definition`](crate::index::Index::definition).
+    fn definitions(&self) -> Vec<(&'static str, String)>;
+
     /// See [`preflight::obstacles`].
     fn obstacles(&self) -> Work<'_, Vec<String>>;
 
@@ -31,7 +34,7 @@ pub(crate) trait Table: fmt::Debug + Sync {
     fn unused<'a>(&'a self, used: &'a [&'a str]) -> Work<'a, Pruned>;
 
     /// See [`prune::delete`].
-    fn prune<'a>(&'a self, found: &'a Pruned) -> Work<'a, Pruned>;
+    fn prune<'a>(&'a self, found: &'a Pruned, goes_on: &'a (dyn Fn() -> bool + Sync)) -> Work<'a, Pruned>;
 }
 
 pub(crate) struct TableOf<M>(PhantomData<fn() -> M>);
@@ -51,6 +54,12 @@ impl<M: Waxjack> fmt::Debug for TableOf<M> {
 impl<M: Waxjack> Table for TableOf<M> {
     fn indexes(&self) -> Vec<&'static str> {
         M::INDEXES.iter().map(|index| index.spec.name).collect()
+    }
+
+    fn definitions(&self) -> Vec<(&'static str, String)> {
+        let indexes = M::INDEXES.iter();
+
+        indexes.map(|index| (index.spec.name, index.definition())).collect()
     }
 
     fn obstacles(&self) -> Work<'_, Vec<String>> {
@@ -76,8 +85,8 @@ impl<M: Waxjack> Table for TableOf<M> {
         Box::pin(async { prune::find::<M>(&upkeep::connection(M::META.connection)?, used).await })
     }
 
-    fn prune<'a>(&'a self, found: &'a Pruned) -> Work<'a, Pruned> {
-        Box::pin(async { prune::delete::<M>(&upkeep::connection(M::META.connection)?, found).await })
+    fn prune<'a>(&'a self, found: &'a Pruned, goes_on: &'a (dyn Fn() -> bool + Sync)) -> Work<'a, Pruned> {
+        Box::pin(async move { prune::delete::<M>(&upkeep::connection(M::META.connection)?, found, goes_on).await })
     }
 }
 
@@ -89,6 +98,10 @@ pub(crate) struct Nothing;
 #[cfg(test)]
 impl Table for Nothing {
     fn indexes(&self) -> Vec<&'static str> {
+        Vec::new()
+    }
+
+    fn definitions(&self) -> Vec<(&'static str, String)> {
         Vec::new()
     }
 
@@ -112,7 +125,7 @@ impl Table for Nothing {
         unreachable!()
     }
 
-    fn prune<'a>(&'a self, _: &'a Pruned) -> Work<'a, Pruned> {
+    fn prune<'a>(&'a self, _: &'a Pruned, _: &'a (dyn Fn() -> bool + Sync)) -> Work<'a, Pruned> {
         unreachable!()
     }
 }

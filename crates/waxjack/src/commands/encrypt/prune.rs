@@ -3,7 +3,9 @@
 use std::fmt;
 
 use laravel::db::{self, Builder, Connection, FromRow, Row, col};
+use laravel::model::ModelKey;
 
+use super::row::RowKey;
 use crate::Waxjack;
 
 /// How many rows of a model lose their index rows at once.
@@ -47,38 +49,57 @@ pub(super) async fn find<M: Waxjack>(connection: &Connection, used: &[&str]) -> 
 
     Ok(Pruned {
         indexes: unused::<M>(connection, used).await?,
-        orphans: orphans::<M>(connection).count().await?,
+        // If none is in use, those are all of its rows. PostgreSQL couldn't compare the keys if the table is there for models
+        // with keys of another type.
+        orphans: if used.is_empty() {
+            0
+        } else {
+            orphans::<M>(connection).count().await?
+        },
     })
 }
 
-/// Deletes what [`find`] has found.
-pub(super) async fn delete<M: Waxjack>(connection: &Connection, found: &Pruned) -> laravel::Result<Pruned> {
+/// Deletes what [`find`] has found, as long as `goes_on` says so.
+pub(super) async fn delete<M: Waxjack>(
+    connection: &Connection,
+    found: &Pruned,
+    goes_on: &(dyn Fn() -> bool + Sync),
+) -> laravel::Result<Pruned> {
     let mut pruned = Pruned::default();
     for (name, _) in &found.indexes {
         let rows = || index_rows::<M>(connection).filter(column::<M>("name").eq(name.clone()));
-        pruned.indexes.push((name.clone(), delete_in_pages::<M>(rows).await?));
+        let deleted = delete_in_pages::<M>(rows, goes_on).await?;
+        if deleted > 0 {
+            pruned.indexes.push((name.clone(), deleted));
+        }
     }
     if found.orphans > 0 {
-        pruned.orphans = delete_in_pages::<M>(|| orphans::<M>(connection)).await?;
+        pruned.orphans = delete_in_pages::<M>(|| orphans::<M>(connection), goes_on).await?;
     }
 
     Ok(pruned)
 }
 
 /// Deletes the rows of a query in small steps, so that others never wait for long.
-async fn delete_in_pages<M: Waxjack>(rows: impl Fn() -> Builder) -> laravel::Result<u64> {
-    struct Key<K>(K);
+async fn delete_in_pages<M: Waxjack>(
+    rows: impl Fn() -> Builder,
+    goes_on: &(dyn Fn() -> bool + Sync),
+) -> laravel::Result<u64> {
+    struct Key<K>(RowKey<K>);
 
-    impl<K: laravel::db::Decode> FromRow for Key<K> {
+    impl<K: ModelKey> FromRow for Key<K> {
         fn from_row(row: &Row) -> laravel::Result<Self> {
-            row.try_get(0).map(Self)
+            RowKey::read(row, 0).map(Self)
         }
     }
 
     let id = || column::<M>("indexable_id");
     let mut deleted = 0;
-    let mut last: Option<M::Key> = None;
+    let mut last: Option<RowKey<M::Key>> = None;
     loop {
+        if !goes_on() {
+            return Ok(deleted);
+        }
         let mut page = rows().select([id()]).distinct().order_by(id().asc()).limit(PAGE);
         if let Some(last) = last.take() {
             page = page.filter(id().gt(last));

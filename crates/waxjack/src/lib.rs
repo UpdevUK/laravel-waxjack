@@ -427,6 +427,9 @@ pub use laravel_waxjack_engine as engine;
 /// | `--prune` | Deletes the index rows of indexes that no model has any more, and of rows that are gone |
 /// | `--prune-index=email_index` | Deletes the rows of one such index. With `shared_with_php` it's the only way, because the other indexes can be PHP's |
 ///
+/// `--prune` knows only the models of this application. If another one has index rows in the same table under the same
+/// morph names, its indexes count as unused. Delete yours with `--prune-index` then.
+///
 /// `laravel waxjack:check User` tells what the command would do, and changes nothing. It succeeds only if nothing is
 /// left to do. Run it before you add a check constraint with [`is_ciphertext`], and without a name before you remove a
 /// previous key. By then, no instance may write with that key any more. Don't change the keys of rows while it runs,
@@ -434,8 +437,8 @@ pub use laravel_waxjack_engine as engine;
 ///
 /// - On MySQL and MariaDB, a `text` column holds a value of up to 49,000 bytes, because the ciphertext is longer. Use
 ///   `table.medium_text(..)` for more.
-/// - On PostgreSQL, run `analyze blind_indexes` after the first run. Without statistics, searches in a table that has
-///   just been filled can be very slow.
+/// - On PostgreSQL, run `analyze blind_indexes` after the first run, and once in between if it takes long. Without
+///   statistics, searches and `waxjack:check` can be very slow in a table that has just been filled.
 /// - In PHP the command takes the new key, and you set it afterwards. Here you set it first and keep the old one in
 ///   `WAXJACK_PREVIOUS_KEYS`, so that the application can read every row at any time.
 ///

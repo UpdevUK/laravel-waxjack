@@ -9,7 +9,7 @@ mod table;
 use std::fmt;
 
 use laravel::config::app::Environment;
-use laravel::console::{Console, command};
+use laravel::console::{Console, Shutdown, command};
 use thiserror::Error;
 
 use self::pass::{End, Options, Report};
@@ -83,12 +83,17 @@ async fn encrypt(
         desc,
         rebuild_indexes,
     };
-    let is_clean = match run(&models, options, console).await? {
+    let shutdown = console.trap_shutdown()?;
+    let is_clean = match run(&models, options, &shutdown, console).await? {
         Outcome::Stopped => return Ok(STOPPED),
         Outcome::Clean => true,
         Outcome::Unreadable => false,
     };
-    prunes.run(&models, console).await?;
+    prunes.run(&models, &shutdown, console).await?;
+    if shutdown.is_requested() {
+        console.info("Stopped. Run the command again to do the rest.");
+        return Ok(STOPPED);
+    }
 
     if is_clean {
         console.success(format!("{} with the current key.", encrypted(&models, is_all)));
@@ -118,8 +123,12 @@ async fn check(
         return Ok(1);
     }
 
-    let outcome = run(&models, Options::default(), console).await?;
+    let shutdown = console.trap_shutdown()?;
+    let outcome = run(&models, Options::default(), &shutdown, console).await?;
     for model in &models {
+        if shutdown.is_requested() {
+            return Ok(STOPPED);
+        }
         let unused = unused(model).await?;
         if !unused.is_empty() {
             console.info(format!(
@@ -189,7 +198,9 @@ enum Misuse {
     Ambiguous(String, Names),
     #[error("no model of the application has encrypted columns")]
     NoModels,
-    #[error("`{0}` has a blind index `{1}`, so its rows are in use")]
+    #[error(
+        "`{0}`, or another model with the same name in the index table, has a blind index `{1}`, so its rows are in use"
+    )]
     IndexInUse(&'static str, String),
 }
 
@@ -291,8 +302,12 @@ enum Outcome {
     Stopped,
 }
 
-async fn run(models: &[Model], options: Options, console: &mut Console) -> laravel::Result<Outcome> {
-    let shutdown = console.trap_shutdown()?;
+async fn run(
+    models: &[Model],
+    options: Options,
+    shutdown: &Shutdown,
+    console: &mut Console,
+) -> laravel::Result<Outcome> {
     let mut outcome = Outcome::Clean;
     for model in models {
         let rows = model.operations.count().await?;
@@ -395,10 +410,16 @@ fn count(number: u64, noun: &str) -> String {
 
 /// The index rows of a model that nothing uses.
 async fn unused(model: Model) -> laravel::Result<Pruned> {
-    match model.index_names(&laravel::config().database.default) {
-        Some(names) => model.operations.unused(&names).await,
-        None => Ok(Pruned::default()),
+    let Some(names) = model.index_names() else {
+        return Ok(Pruned::default());
+    };
+    let mut unused = model.operations.unused(&names).await?;
+    if model.meets_another_table() {
+        // The index rows of the other table have no row in this one.
+        unused.orphans = 0;
     }
+
+    Ok(unused)
 }
 
 /// Which index rows to delete.
@@ -411,9 +432,7 @@ struct Prunes {
 impl Prunes {
     fn check(&self, models: &[Model]) -> Result<(), Misuse> {
         for model in models {
-            let used = model
-                .index_names(&laravel::config().database.default)
-                .unwrap_or_default();
+            let used = model.index_names().unwrap_or_default();
             // MySQL doesn't tell `email` from `Email`.
             let is_used = |name: &&String| used.iter().any(|used| used.eq_ignore_ascii_case(name));
             if let Some(name) = self.indexes.iter().find(is_used) {
@@ -424,12 +443,20 @@ impl Prunes {
         Ok(())
     }
 
-    async fn run(&self, models: &[Model], console: &mut Console) -> laravel::Result<()> {
+    async fn run(&self, models: &[Model], shutdown: &Shutdown, console: &mut Console) -> laravel::Result<()> {
         if !self.unused && self.indexes.is_empty() {
             return Ok(());
         }
+        let goes_on = || !shutdown.is_requested();
+        let mut unknown = self.indexes.clone();
+        let mut others = Vec::new();
         for model in models {
+            if !goes_on() {
+                return Ok(());
+            }
             let mut found = unused(model).await?;
+            unknown.retain(|name| !found.indexes.iter().any(|(found, _)| found == name));
+            others.extend(found.indexes.iter().map(|(name, _)| format!("`{name}`")));
             let is_named = |name: &String| self.indexes.contains(name);
             if !self.unused {
                 found.orphans = 0;
@@ -438,7 +465,7 @@ impl Prunes {
                 found.indexes.retain(|(name, _)| is_named(name));
             }
 
-            let pruned = model.operations.prune(&found).await?;
+            let pruned = model.operations.prune(&found, &goes_on).await?;
             if !pruned.is_empty() {
                 console.info(format!("`{}`: deleted index rows: {pruned}.", model.model));
             }
@@ -452,6 +479,18 @@ impl Prunes {
                     ));
                 }
             }
+        }
+        others.sort();
+        others.dedup();
+        for name in unknown {
+            console.warn(format!(
+                "There are no index rows of `{name}`. {}",
+                if others.is_empty() {
+                    "Every index in the table is in use.".to_owned()
+                } else {
+                    format!("The indexes that no model has are {}.", others.join(", "))
+                }
+            ));
         }
 
         Ok(())

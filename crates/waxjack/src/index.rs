@@ -84,6 +84,13 @@ impl<M: 'static> Index<M> {
         self.columns.iter().any(|covered| covered.column == column)
     }
 
+    /// What the hashes depend on besides the key, for comparing two indexes.
+    pub(crate) fn definition(&self) -> String {
+        let steps: Vec<_> = self.columns.iter().map(|column| (column.name, column.steps)).collect();
+
+        format!("{:?} {:?} {steps:?} {:?}", self.place, self.spec, self.functions)
+    }
+
     pub(crate) fn is_compound(&self) -> bool {
         self.place.column == COMPOUND_INDEXES
     }

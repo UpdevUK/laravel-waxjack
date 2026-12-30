@@ -150,7 +150,7 @@ pub struct FieldKey(Zeroizing<[u8; KEY_LENGTH]>);
 
 impl FieldKey {
     /// The key of one leaf, if this is the key of a JSON column.
-    pub fn json_leaf(&self, path: JsonPath) -> Self {
+    pub fn json_leaf(&self, path: JsonPath<'_>) -> Self {
         Self(derive(self.0.as_ref(), None, &[&JSON_LEAF, path.flat().as_bytes()]))
     }
 

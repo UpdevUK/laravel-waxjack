@@ -6,6 +6,7 @@ mod config;
 mod covered;
 mod fill;
 mod index;
+mod json;
 mod keys;
 mod lookup;
 mod model;
@@ -59,7 +60,8 @@ pub use laravel_waxjack_engine as engine;
 /// database it's a text column. A nullable one is set with [`secret`](secret()).
 ///
 /// Whatever is written through the model is encrypted: `create!`, `update!`, `insert`, `upsert`, factories and fill
-/// structs. The untyped query builder writes what it's given. [`is_ciphertext`] lets the database refuse plaintext.
+/// structs. The untyped query builder and `update_values` write what they are given. [`is_ciphertext`] lets the database
+/// refuse plaintext.
 ///
 /// It also implements the model's `Hooks`, so a `create!` that forgets a column fails when it runs and not when it's
 /// compiled.
@@ -127,8 +129,7 @@ pub use laravel_waxjack_engine as engine;
 /// looked like when it was made. What a function in `with` or `pack` does isn't a part of that, unless the function gets
 /// another name.
 ///
-/// The index rows follow `create!`, `update!` and `delete` of a model. Other writes encrypt the columns but leave the
-/// index as it is: `insert`, `upsert`, `update_values`, an update or a delete with a query, and everything that is saved
+/// The index rows follow `create!`, `update!` and `delete` of a model. Other writes leave the index as it is: `insert`, `upsert`, `update_values`, an update or a delete with a query, and everything that is saved
 /// `quietly`, `without_events` or while events are faked, as seeders and tests often do. [`sync()`] brings the index up to
 /// date, and says what to do about rows that are gone.
 ///
@@ -268,6 +269,127 @@ pub use laravel_waxjack_engine as engine;
 /// `bind(id = "old_id")`. For a boolean, the binding has 1 or 0, as PHP reads it from MySQL and SQLite. PHP can't bind
 /// anything to a `false` that it has just set.
 ///
+/// # JSON documents
+///
+/// A column can hold anything that Serde can write and read, inside a [`Json`](struct@laravel::db::Json). The whole document
+/// becomes one ciphertext in a text column. That is the best choice if nothing outside the application reads the
+/// document, because the database doesn't even tell which keys it has.
+///
+/// With `leaves(..)`, only these keys are encrypted, each by itself, and the rest stays readable. This is what PHP's
+/// `EncryptedJsonField` stores, and the column can be a `json`, `jsonb` or text column:
+///
+/// ```
+/// use laravel::db::Json;
+/// # use laravel::model::{create, model};
+/// # use laravel_waxjack::{Ciphered, Waxjack, secret};
+/// use serde::{Deserialize, Serialize};
+///
+/// #[derive(Clone, PartialEq, Serialize, Deserialize)]
+/// pub struct Profile {
+///     pub ssn: String,
+///     pub age: Option<i64>,
+///     pub contact: Contact,
+///     pub notes: Vec<String>,
+/// }
+///
+/// #[derive(Clone, PartialEq, Serialize, Deserialize)]
+/// pub struct Contact {
+///     pub phone: String,
+///     pub city: String,
+/// }
+///
+/// #[model(hooks)]
+/// #[derive(Waxjack)]
+/// pub struct Patient {
+///     pub id: i64,
+///     #[serde(skip)]
+///     #[encrypted(leaves(ssn, age = int, contact.phone, notes[*]), clear(contact.city))]
+///     pub profile: Ciphered<Json<Profile>, PatientProfile>,
+///     #[serde(skip)]
+///     pub history: Option<Ciphered<Json<Vec<String>>, PatientHistory>>,
+/// }
+///
+/// # async fn register(profile: Profile) -> laravel::Result<()> {
+/// let patient = create!(Patient { profile: Json(profile), history: secret(vec!["Asthma".to_owned()]) }).await?;
+/// assert_eq!(patient.profile.contact.city, "York");
+/// # Ok(())
+/// # }
+/// ```
+///
+/// - `leaves` lists the keys to encrypt. One of them holds a text, unless it has `= int`, `= float` or `= bool`. `null`
+///   stays `null`, and a value of another type is refused. Only `= float` takes an integer too, and gives back a float.
+/// - `clear` lists the keys to store as they are, each with everything inside it. A document with a key that is in
+///   neither list is refused, when it's written and when it's read, because otherwise a new field of the struct would be
+///   stored in the clear and nobody would notice. PHP stores such a key in the clear.
+/// - `tags[0].name` is a position in a list, and `tags[*].name` stands for all of them, except those that are listed by
+///   their number. A value can't be read at another position, so change a list with `update!` and not with SQL. In PHP,
+///   list every position that can occur and turn its strict mode off, as in `addJsonField('profile', $map, '', false)`.
+/// - A key that isn't a Rust name goes into quotes, as in `"first-name"`. If it has a dot or brackets, it goes into
+///   brackets too, as in `["home.phone"]`.
+/// - A listed key can be missing. With `strict` the document needs all of `leaves`, as in PHP, where it's the default. An
+///   element that `[*]` stands for can be missing either way.
+/// - A JSON column has no blind index. Keep a value to search for in a column of its own.
+/// - Fill the column with `Json(value)` or `secret(value)`. If a struct fills the model, its field is a `Json` too.
+/// - Change an encrypted key with `update!` and the whole document. The arrow notation of the framework, as in
+///   `update_values(values! { "profile->ssn": ssn })`, stores what it's given without encryption, so it's only for keys
+///   in `clear`.
+/// - If a new key goes into `leaves`, the documents that are there can't be read until they are written again. Until then,
+///   put the column into `WAXJACK_PLAINTEXT_COLUMNS`. Don't move a key from `leaves` to `clear`: it would be read as
+///   its ciphertext. Copy the documents to a new column instead, also to go from `leaves` to a whole document or back.
+///
+/// The database can still see how many elements a list has, which keys are `null`, and about how long a text is.
+///
+/// A text column holds documents of up to 127 levels. The `json` type of MySQL refuses more than 100 levels, and that of
+/// MariaDB more than 31. MySQL's can also round a number of 17 digits in a `clear` key.
+///
+/// A document that is set to an equal one stays as it is in the database. The order of its keys doesn't count.
+///
+/// A document can only be decrypted as a whole. It isn't overwritten in memory when it's dropped, because only its own
+/// type could do that. One that couldn't be read again isn't saved, such as one with `f64::NAN`. But an `Option<f64>`
+/// reads that as `None`, as in the framework's JSON columns.
+///
+/// ## Documents that PHP writes too
+///
+/// PHP doesn't tell a map from a list. It turns an empty map into `[]`, and one with the keys 0, 1 and so on into a list.
+/// An empty list is read as a map if `leaves` or `clear` names a key in it, such as `contact.phone`. A map with other
+/// keys has to take both:
+///
+/// ```
+/// use std::collections::BTreeMap;
+///
+/// use serde::{Deserialize, Deserializer, Serialize};
+///
+/// #[derive(Clone, PartialEq, Serialize, Deserialize)]
+/// pub struct Plan {
+///     #[serde(deserialize_with = "map_or_list")]
+///     pub limits: BTreeMap<String, u64>,
+/// }
+///
+/// fn map_or_list<'de, D: Deserializer<'de>>(deserializer: D) -> Result<BTreeMap<String, u64>, D::Error> {
+///     #[derive(Deserialize)]
+///     #[serde(untagged)]
+///     enum Found {
+///         Map(BTreeMap<String, u64>),
+///         List(Vec<u64>),
+///     }
+///
+///     Ok(match Found::deserialize(deserializer)? {
+///         Found::Map(map) => map,
+///         Found::List(list) => (0..).map(|key: u64| key.to_string()).zip(list).collect(),
+///     })
+/// }
+///
+/// let plan: Plan = serde_json::from_str(r#"{ "limits": [] }"#)?;
+/// assert!(plan.limits.is_empty());
+/// let plan: Plan = serde_json::from_str(r#"{ "limits": [5, 7] }"#)?;
+/// assert_eq!(plan.limits["1"], 7);
+/// # Ok::<_, serde_json::Error>(())
+/// ```
+///
+/// PHP can't read a document with `null` where the map of the column has keys below. So leave an `Option` out if it holds
+/// listed keys, with `#[serde(skip_serializing_if = "Option::is_none")]`. For no document at all, make the column
+/// nullable and set it to `None`.
+///
 /// # Options of the model
 ///
 /// - `#[waxjack(table = "members")]`: the table's name when its values were encrypted. Keys depend on it, so set
@@ -284,6 +406,7 @@ pub use laravel_waxjack_engine as engine;
 /// - `#[encrypted(column = "mail")]`: the column's name when its values were encrypted. Set it when you rename the
 ///   column.
 /// - `bind`, `aad` and `literal`: what its values are bound to. See above.
+/// - `leaves`, `clear` and `strict`: which keys of a JSON document are encrypted. See above.
 pub use laravel_waxjack_macros::Waxjack;
 
 pub use bound::{BoundSpec, RowValue};
@@ -311,6 +434,7 @@ pub mod __private {
     pub use crate::column::{Field, Source};
     pub use crate::covered::{Covered, Part, alone, is_changed, part};
     pub use crate::index::{Index, IndexColumn, on_text};
+    pub use crate::json::{JsonMap, Kind, Listed, Step, has_index, has_keys};
     pub use crate::model::{NotEncrypted, Probe, Registration};
     pub use crate::stored::{Stored, seal_again, settle};
 }

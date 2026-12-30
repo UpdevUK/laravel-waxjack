@@ -7,6 +7,7 @@ use syn::{DeriveInput, Error, Field, Ident};
 
 use crate::bind::Form;
 use crate::index::{Cost, Covers, Hash, Index, Step};
+use crate::leaves::Keys;
 use crate::parse::{Column, Model, has_own_hooks};
 
 /// The errors alone. Without hooks the compiler would also complain about `#[model(hooks)]`, several times.
@@ -79,6 +80,7 @@ pub(crate) fn model(model: &Model<'_>) -> TokenStream {
                 .iter()
                 .map(|index| self::index(model, None, index)),
         );
+    let json_checks = model.columns.iter().map(json_checks);
     let checks = model.others.iter().map(|field| not_encrypted(field));
     let text_checks = on_text(model);
     let searches = searches(model);
@@ -153,6 +155,7 @@ pub(crate) fn model(model: &Model<'_>) -> TokenStream {
 
         #(#checks)*
         #(#text_checks)*
+        #(#json_checks)*
     }
 }
 
@@ -174,6 +177,11 @@ fn column(model: &Model<'_>, column: &Column<'_>) -> TokenStream {
         .map_or_else(|| quote!(#ident::#field.name()), |name| quote!(#name));
     let doc = format!("The encrypted column `{ident}::{field}`.");
     let binding = binding(model, column);
+    let json = column
+        .options
+        .keys
+        .as_ref()
+        .map_or_else(|| quote!(::std::option::Option::None), Keys::expand);
     let sources: Vec<_> = sources(column).collect();
     let types: Vec<_> = sources.iter().map(|source| model.type_of(source)).collect();
     let row = match types[..] {
@@ -213,6 +221,7 @@ fn column(model: &Model<'_>, column: &Column<'_>) -> TokenStream {
                     table: #key_table,
                     column: #key_column,
                 },
+                json: #json,
                 binding: #binding,
                 sources: &[#(::laravel_waxjack::__private::Source {
                     column: #ident::#sources.name(),
@@ -226,6 +235,23 @@ fn column(model: &Model<'_>, column: &Column<'_>) -> TokenStream {
 
         #row
     }
+}
+
+/// Stops the compiler if a column with `leaves` isn't a JSON column, or if one that is has a blind index.
+fn json_checks(column: &Column<'_>) -> TokenStream {
+    let ty = column.value;
+    let has_keys = column.options.keys.iter().map(|keys| {
+        quote_spanned! {keys.span()=>
+            const _: () = ::laravel_waxjack::__private::has_keys::<#ty>();
+        }
+    });
+    let has_index = column.indexes.iter().map(|index| {
+        quote_spanned! {index.name.span()=>
+            const _: () = ::laravel_waxjack::__private::has_index::<#ty>();
+        }
+    });
+
+    quote!(#(#has_keys)* #(#has_index)*)
 }
 
 /// The parameter of a function that may not need it.

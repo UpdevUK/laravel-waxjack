@@ -9,9 +9,9 @@ pub enum JsonKey {
 
 /// Where a value is inside a JSON document, such as `tags[0].n`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct JsonPath(pub &'static [JsonKey]);
+pub struct JsonPath<'a>(pub &'a [JsonKey]);
 
-impl JsonPath {
+impl JsonPath<'_> {
     /// The path as CipherSweet writes it into the key of a leaf, such as `$74616773.#0000000000000000.$6e`.
     pub(crate) fn flat(self) -> String {
         let steps: Vec<_> = self

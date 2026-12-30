@@ -90,6 +90,8 @@ pub fn add_source(table: &mut Blueprint) {
 /// }
 /// ```
 ///
+/// A JSON column with `leaves(..)` holds a document and not a ciphertext, so this would refuse every value of it.
+///
 /// PostgreSQL 17 and older can't add it to a column with a nondeterministic collation. Give the column another one
 /// first: a ciphertext has no use for it.
 pub fn is_ciphertext(column: &str) -> Condition {

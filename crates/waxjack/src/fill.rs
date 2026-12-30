@@ -1,19 +1,18 @@
 use std::borrow::Cow;
 use std::fmt;
 
-use laravel::db::Value;
+use laravel::db::{Json, Value};
 use laravel::model::FillValue;
 use laravel::str::{Ulid, Uuid};
 use laravel::time::civil::Date;
 
 use crate::bound::Tie;
-use crate::plaintext::Closed;
 use crate::{BoundSpec, Ciphered, ColumnSpec, IndexedEnum, Plaintext, RowValue, Sealed};
 
 /// A plain value on its way into an encrypted column.
 ///
 /// A nullable column needs it, because Rust doesn't let this crate teach `Option` to encrypt. Any other encrypted column
-/// takes the plain value itself.
+/// takes the plain value itself, or for a JSON column the value in a [`Json`](struct@laravel::db::Json).
 ///
 /// ```
 /// # use laravel::model::{create, model};
@@ -121,36 +120,18 @@ impl<V> fmt::Debug for Secret<V> {
 }
 
 /// A value that [`secret`] and a search accept for a column that holds a `T`: a `T`, a reference to one unless it's an
-/// enum, a `&str` or `Cow<str>` for a `String`, or a `&[u8]` for a `Vec<u8>`. For a nullable column, `T` is an `Option`
-/// and the value can be one too.
+/// enum, a `&str` or `Cow<str>` for a `String`, a `&[u8]` for a `Vec<u8>`, or the document itself for a `Json`. For a
+/// nullable column, `T` is an `Option` and the value can be one too. So a function that takes a `phone` for a nullable
+/// column has the parameter `phone: impl IntoPlain<Option<String>>`.
 ///
-/// Only this crate implements it.
+/// It isn't meant to be implemented by applications.
 #[diagnostic::on_unimplemented(
     message = "a `{Self}` can't be used as a `{T}`",
     label = "expected a value of the column's type, a reference to one, or an `Option` of these if it's nullable"
 )]
-pub trait IntoPlain<T>: Closed {
+pub trait IntoPlain<T> {
     #[doc(hidden)]
     fn into_plain(self) -> T;
-}
-
-impl<V: Closed> Closed for Option<V> {}
-
-impl<'a, V> Closed for &'a Option<V> where &'a V: Closed {}
-
-impl<T, V: IntoPlain<T>> IntoPlain<Option<T>> for Option<V> {
-    fn into_plain(self) -> Option<T> {
-        self.map(V::into_plain)
-    }
-}
-
-impl<'a, T, V> IntoPlain<Option<T>> for &'a Option<V>
-where
-    &'a V: IntoPlain<T>,
-{
-    fn into_plain(self) -> Option<T> {
-        self.as_ref().map(IntoPlain::into_plain)
-    }
 }
 
 macro_rules! fill {
@@ -207,30 +188,56 @@ macro_rules! fill {
 
 fill!(Ciphered Sealed);
 
-// One by one: an implementation for every `T` could overlap with those for references and for `Option`, and the
-// framework already lets every type fill itself.
-macro_rules! plain_values {
-    ($($given:ty => $plain:ty, |$value:ident| $convert:expr;)+) => {$(
-        impl Closed for $given {}
-
-        impl IntoPlain<$plain> for $given {
+/// The ways to give a value for a column, and for a nullable one.
+///
+/// Each type has its own implementations. One for every `Option` could overlap with that for a JSON document, which can
+/// be of any type.
+macro_rules! into_plain {
+    ($([$($generics:tt)*] $given:ty => $plain:ty, |$value:ident| $convert:expr;)+) => {$(
+        impl<$($generics)*> IntoPlain<$plain> for $given {
             fn into_plain(self) -> $plain {
                 let $value = self;
+
                 $convert
             }
         }
 
-        impl IntoPlain<Option<$plain>> for $given {
+        impl<$($generics)*> IntoPlain<Option<$plain>> for $given {
             fn into_plain(self) -> Option<$plain> {
                 Some(self.into_plain())
             }
         }
 
-        plain_values!(@fill Ciphered, $given => $plain);
-        plain_values!(@fill Sealed, $given => $plain);
+        impl<$($generics)*> IntoPlain<Option<$plain>> for Option<$given> {
+            fn into_plain(self) -> Option<$plain> {
+                self.map(IntoPlain::into_plain)
+            }
+        }
     )+};
-    (@fill $column:ident, $given:ty => $plain:ty) => {
-        impl<S: ColumnSpec<Value = $plain>> FillValue<$column<$plain, S>> for $given {
+}
+
+/// The same for a reference to an `Option`.
+macro_rules! from_optional {
+    ($([$($generics:tt)*] $given:ty => $plain:ty;)+) => {$(
+        impl<$($generics)*> IntoPlain<Option<$plain>> for &Option<$given> {
+            fn into_plain(self) -> Option<$plain> {
+                self.as_ref().map(IntoPlain::into_plain)
+            }
+        }
+    )+};
+}
+
+/// Lets the plain value itself fill a column that isn't nullable.
+macro_rules! fill_itself {
+    ($([$($generics:tt)*] $given:ty => $plain:ty;)+) => {$(
+        fill_itself!(@column Ciphered [$($generics)*] $given => $plain);
+        fill_itself!(@column Sealed [$($generics)*] $given => $plain);
+    )+};
+    (@column $column:ident [$($generics:tt)*] $given:ty => $plain:ty) => {
+        impl<$($generics)* S: ColumnSpec<Value = $plain>> FillValue<$column<$plain, S>> for $given
+        where
+            $plain: Plaintext,
+        {
             fn fill(self) -> impl Future<Output = laravel::Result<$column<$plain, S>>> + Send + 'static {
                 let value: $plain = self.into_plain();
 
@@ -238,58 +245,64 @@ macro_rules! plain_values {
             }
         }
     };
+}
+
+macro_rules! plain_values {
     ($($type:ty)+) => {$(
-        plain_values! {
-            $type => $type, |value| value;
-            &$type => $type, |value| value.clone();
+        into_plain! {
+            [] $type => $type, |value| value;
+            [] &$type => $type, |value| value.clone();
+        }
+
+        from_optional!([] $type => $type;);
+
+        fill_itself! {
+            [] $type => $type;
+            [] &$type => $type;
         }
     )+};
 }
 
 plain_values!(String Vec<u8> f64 bool i8 i16 i32 i64 u8 u16 u32);
+
+into_plain! {
+    [] &str => String, |value| value.to_owned();
+    [] Cow<'_, str> => String, |value| value.into_owned();
+    [] &[u8] => Vec<u8>, |value| value.to_owned();
+    [T: Clone] Json<T> => Json<T>, |value| value;
+    [T: Clone] &Json<T> => Json<T>, |value| value.clone();
+    [T: Clone] T => Json<T>, |value| Json(value);
+    [T: Clone] &T => Json<T>, |value| Json(value.clone());
+}
+
+from_optional! {
+    [T: Clone] Json<T> => Json<T>;
+    [T: Clone] T => Json<T>;
+}
+
+// A document needs `Json` around it here, because the framework already lets every type fill itself.
+fill_itself! {
+    [] &str => String;
+    [] Cow<'_, str> => String;
+    [] &[u8] => Vec<u8>;
+    [T: Clone,] Json<T> => Json<T>;
+    [T: Clone,] &Json<T> => Json<T>;
+}
+
 // Columns that aren't encrypted can have these. A compound index can cover some of them and a value can be bound to all of
 // them, so a search and `for_row` take them.
 macro_rules! plain_keys {
     ($($type:ty)+) => {$(
-        impl Closed for $type {}
-
-        impl Closed for &$type {}
-
-        impl IntoPlain<$type> for $type {
-            fn into_plain(self) -> $type {
-                self
-            }
+        into_plain! {
+            [] $type => $type, |value| value;
+            [] &$type => $type, |value| *value;
         }
 
-        impl IntoPlain<$type> for &$type {
-            fn into_plain(self) -> $type {
-                *self
-            }
-        }
-
-        impl IntoPlain<Option<$type>> for $type {
-            fn into_plain(self) -> Option<$type> {
-                Some(self)
-            }
-        }
-
-        impl IntoPlain<Option<$type>> for &$type {
-            fn into_plain(self) -> Option<$type> {
-                Some(*self)
-            }
-        }
+        from_optional!([] $type => $type;);
     )+};
 }
 
 plain_keys!(Date Ulid Uuid u64 usize);
-
-plain_values! {
-    &str => String, |value| value.to_owned();
-    Cow<'_, str> => String, |value| value.into_owned();
-    &[u8] => Vec<u8>, |value| value.to_owned();
-}
-
-impl<E: IndexedEnum> Closed for E where for<'a> &'a E: Into<Value<'a>> {}
 
 impl<E: IndexedEnum> IntoPlain<E> for E
 where
@@ -306,5 +319,14 @@ where
 {
     fn into_plain(self) -> Option<E> {
         Some(self)
+    }
+}
+
+impl<E: IndexedEnum> IntoPlain<Self> for Option<E>
+where
+    for<'a> &'a E: Into<Value<'a>>,
+{
+    fn into_plain(self) -> Self {
+        self
     }
 }

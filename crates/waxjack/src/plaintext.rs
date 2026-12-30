@@ -1,41 +1,115 @@
 use std::collections::HashSet;
 use std::sync::{Mutex, PoisonError};
 
+use serde_json::Value;
+
 use crate::column::Field;
+use crate::engine::SealError;
+use crate::index::Bytes;
+use crate::json::JsonMap;
 use crate::{WaxjackConfig, engine};
 
-/// A type that an encrypted column can hold: `String`, `Vec<u8>`, `f64`, `bool`, `i8` to `i64` and `u8` to `u32`.
+/// A type that an encrypted column can hold: `String`, `Vec<u8>`, `f64`, `bool`, `i8` to `i64`, `u8` to `u32`, and
+/// [`Json`](struct@laravel::db::Json) for anything that Serde can write and read.
 ///
 /// The stored formats are those of the PHP package. It has no format for a `u64`, because PHP's integers are signed.
 ///
 /// Only this crate implements it.
 #[diagnostic::on_unimplemented(
     message = "an encrypted column can't hold a `{Self}`",
-    label = "expected `String`, `Vec<u8>`, `f64`, `bool`, `i8` to `i64` or `u8` to `u32`"
+    label = "expected `String`, `Vec<u8>`, `f64`, `bool`, `i8` to `i64`, `u8` to `u32` or `Json<..>`"
 )]
-pub trait Plaintext: engine::Plaintext + Closed {
+pub trait Plaintext: Clone + PartialEq + Send + Sync + 'static + Closed {
+    /// What the type is called in an error.
+    #[doc(hidden)]
+    const NAME: &'static str;
+
+    /// Whether this is a JSON document.
+    #[doc(hidden)]
+    const IS_JSON: bool = false;
+
+    /// The bytes to encrypt.
+    #[doc(hidden)]
+    fn to_bytes(&self) -> laravel::Result<Bytes>;
+
+    #[doc(hidden)]
+    fn from_bytes(bytes: &[u8]) -> laravel::Result<Self>;
+
     /// Reads the text of a column that isn't encrypted yet.
     #[doc(hidden)]
     fn from_text(text: &str) -> Option<Self>;
+
+    /// Overwrites the value in memory, as far as the type allows.
+    #[doc(hidden)]
+    fn wipe(&mut self);
+
+    /// Whether this is the same value, so that the stored one can stay.
+    #[doc(hidden)]
+    fn is_same(&self, other: &Self) -> laravel::Result<bool> {
+        // As bytes, because a float that isn't a number doesn't equal itself.
+        Ok(self.to_bytes()? == other.to_bytes()?)
+    }
+
+    /// The document, for a column that encrypts some of its keys. It fails if the document couldn't be read again.
+    #[doc(hidden)]
+    fn to_document(&self, _: &JsonMap) -> laravel::Result<Value> {
+        Err(SealError::Unrepresentable.into())
+    }
+
+    #[doc(hidden)]
+    fn from_document(_: Value) -> laravel::Result<Self> {
+        Err(engine::OpenError::WrongType { expected: Self::NAME }.into())
+    }
 }
 
 /// Keeps other crates from implementing a trait, so that it can still get more methods.
 pub trait Closed {}
 
+/// The formats of the engine.
+macro_rules! of_engine {
+    () => {
+        const NAME: &'static str = <Self as engine::Plaintext>::NAME;
+
+        fn to_bytes(&self) -> laravel::Result<Bytes> {
+            Ok(engine::Plaintext::to_bytes(self)?)
+        }
+
+        fn from_bytes(bytes: &[u8]) -> laravel::Result<Self> {
+            Ok(engine::Plaintext::from_bytes(bytes)?)
+        }
+
+        fn wipe(&mut self) {
+            engine::Plaintext::wipe(self);
+        }
+    };
+}
+
+impl Closed for String {}
+
 impl Plaintext for String {
+    of_engine!();
+
     fn from_text(text: &str) -> Option<Self> {
         Some(text.to_owned())
     }
 }
 
+impl Closed for Vec<u8> {}
+
 impl Plaintext for Vec<u8> {
+    of_engine!();
+
     /// The text doesn't tell: PostgreSQL turns a `bytea` column into text like `\x00ff`.
     fn from_text(_: &str) -> Option<Self> {
         None
     }
 }
 
+impl Closed for bool {}
+
 impl Plaintext for bool {
+    of_engine!();
+
     fn from_text(text: &str) -> Option<Self> {
         match text.trim() {
             "1" | "true" => Some(true),
@@ -47,7 +121,11 @@ impl Plaintext for bool {
 
 macro_rules! number {
     ($($type:ty)*) => {$(
+        impl Closed for $type {}
+
         impl Plaintext for $type {
+            of_engine!();
+
             fn from_text(text: &str) -> Option<Self> {
                 text.trim().parse().ok()
             }
@@ -59,11 +137,12 @@ number!(f64 i8 i16 i32 i64 u8 u16 u32);
 
 /// Whether `WAXJACK_PLAINTEXT_COLUMNS` lists the column. The first time it's asked for a listed column, it warns.
 pub(crate) fn is_allowed(field: &Field) -> bool {
-    let config = laravel::config();
-    let is_listed = config
-        .get::<WaxjackConfig>()
-        .is_some_and(|config| lists(&config.plaintext_columns, field));
-    if is_listed && config.get::<Warned>().is_some_and(|warned| warned.is_first(field)) {
+    let is_listed = is_listed(field);
+    if is_listed
+        && laravel::config()
+            .get::<Warned>()
+            .is_some_and(|warned| warned.is_first(field))
+    {
         tracing::warn!(
             "`{}.{}` holds plaintext. Encrypt the table, then remove the column from `WAXJACK_PLAINTEXT_COLUMNS`.",
             field.table,
@@ -72,6 +151,13 @@ pub(crate) fn is_allowed(field: &Field) -> bool {
     }
 
     is_listed
+}
+
+/// The same without the warning, for a column that may turn out to be encrypted.
+pub(crate) fn is_listed(field: &Field) -> bool {
+    laravel::config()
+        .get::<WaxjackConfig>()
+        .is_some_and(|config| lists(&config.plaintext_columns, field))
 }
 
 fn lists(columns: &[String], field: &Field) -> bool {
@@ -109,6 +195,7 @@ mod tests {
                 table: "members",
                 column: "mail",
             },
+            json: None,
             binding: Binding::None,
             sources: &[],
         };

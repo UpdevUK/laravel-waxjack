@@ -161,7 +161,7 @@ impl KeyRing {
     pub fn seal_json_leaf(
         &self,
         place: Place<'_>,
-        path: JsonPath,
+        path: JsonPath<'_>,
         aad: &[u8],
         plaintext: &[u8],
     ) -> Result<String, SealError> {
@@ -185,7 +185,7 @@ impl KeyRing {
     pub fn open_json_leaf(
         &self,
         place: Place<'_>,
-        path: JsonPath,
+        path: JsonPath<'_>,
         aad: &[u8],
         text: &str,
     ) -> Result<Opened, OpenError> {

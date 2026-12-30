@@ -1,0 +1,41 @@
+error[E0080]: evaluation panicked: only a JSON column has keys: write the type as `Ciphered<Json<..>, ..>`
+  --> tests/mistakes/json_types.rs:13:24
+   |
+13 |     #[encrypted(leaves(ssn))]
+   |                        ^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: a JSON column can't have a blind index, because one document can be written in several ways: keep the value to search for in a column of its own
+  --> tests/mistakes/json_types.rs:22:19
+   |
+22 |     #[blind_index(profile_index(fast))]
+   |                   ^^^^^^^^^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: a JSON column can't have a blind index, because one document can be written in several ways: keep the value to search for in a column of its own
+  --> tests/mistakes/json_types.rs:23:19
+   |
+23 |     #[blind_index(other_index(fast))]
+   |                   ^^^^^^^^^^^ evaluation of `_` failed here
+
+error[E0277]: a compound index can't cover a `Ciphered<laravel::db::Json<serde_json::Value>, SearchedTogetherProfile>`
+  --> tests/mistakes/json_types.rs:29:40
+   |
+28 | #[derive(Waxjack)]
+   |          ------- required by a bound introduced by this call
+29 | #[blind_index(town_index(columns(town, profile), fast))]
+   |                                        ^^^^^^^ expected text, bytes, an integer, a boolean, a `Date`, a `Uuid` or a `Ulid`
+   |
+   = help: the trait `laravel_waxjack::__private::Part` is not implemented for `Ciphered<laravel::db::Json<serde_json::Value>, SearchedTogetherProfile>`
+   = note: for an enum, write `impl laravel_waxjack::IndexedEnum for ..`
+   = note: floats, decimals and times have several forms as text, and PHP's depends on the server, so two of them can disagree about the index
+help: the trait `laravel_waxjack::__private::Part` is conditionally implemented for `Ciphered<T, S>`
+  --> src/covered.rs
+   |
+   | impl<T: Plaintext + Part, S: ColumnSpec<Value = T>> Part for Ciphered<T, S> {
+   | ^^^^^^^^^^^^^^^^^^^^----^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |                     |
+   |                     unsatisfied requirement introduced here: `laravel::db::Json<serde_json::Value>: laravel_waxjack::__private::Part`
+note: required by a bound in `laravel_waxjack::__private::part`
+  --> src/covered.rs
+   |
+   | pub fn part(column: &impl Part) -> laravel::Result<Covered> {
+   |                           ^^^^ required by this bound in `part`

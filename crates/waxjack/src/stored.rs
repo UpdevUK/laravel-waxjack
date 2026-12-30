@@ -5,7 +5,6 @@ use zeroize::Zeroizing;
 
 use crate::bound::Tie;
 use crate::column::{Field, NoSource, SourceValue};
-use crate::engine;
 use crate::{Ciphered, ColumnSpec, Plaintext, Sealed};
 
 /// An encrypted column as a model holds it: [`Ciphered`], [`Sealed`], or an `Option` of one.
@@ -43,7 +42,7 @@ impl<T: Plaintext, S: ColumnSpec<Value = T>> Stored for Ciphered<T, S> {
     }
 
     fn plaintext(&self) -> laravel::Result<Option<Zeroizing<Vec<u8>>>> {
-        Ok(Some(engine::Plaintext::to_bytes(&**self)?))
+        Ok(Some((**self).to_bytes()?))
     }
 
     fn is_plaintext(&self) -> bool {
@@ -63,10 +62,7 @@ impl<T: Plaintext, S: ColumnSpec<Value = T>> Stored for Ciphered<T, S> {
     }
 
     fn settle(&mut self, old: &Self, aad: Vec<u8>) -> laravel::Result<()> {
-        let is_kept = !old.uses_previous_key()
-            && old.tie().aad() == aad
-            // As bytes, because a float that isn't a number doesn't equal itself.
-            && self.plaintext()? == old.plaintext()?;
+        let is_kept = !old.uses_previous_key() && old.tie().aad() == aad && (**self).is_same(old)?;
         *self = if is_kept {
             old.clone()
         } else {

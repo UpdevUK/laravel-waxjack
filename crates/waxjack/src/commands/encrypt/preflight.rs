@@ -1,9 +1,8 @@
 //! Finds what would make a run fail, before it changes anything.
 
-use std::marker::PhantomData;
+use laravel::db::{self, AssertSqlSafe, Condition, Connection, Driver, Expr, col};
 
-use laravel::db::{self, AssertSqlSafe, Condition, Connection, Driver, Expr, FromRow, Row, col};
-
+use super::repairs::Repairs;
 use super::row::{self, KeyFits, Line};
 use crate::column::Field;
 use crate::{Waxjack, key_ring};
@@ -64,7 +63,7 @@ fn holds_text(type_name: &str, is_document: bool) -> bool {
 
 /// Whether there are encrypted values and no configured key opens any of the first and last ones. Then the run would
 /// encrypt the rest with a wrong key.
-pub(super) async fn has_wrong_key<M: Waxjack>(connection: &Connection) -> laravel::Result<bool> {
+pub(super) async fn has_wrong_key<M: Waxjack>(connection: &Connection, repairs: &Repairs) -> laravel::Result<bool> {
     let ring = key_ring()?;
     let prefixes = ring.prefixes();
     let is_encrypted = || {
@@ -78,20 +77,23 @@ pub(super) async fn has_wrong_key<M: Waxjack>(connection: &Connection) -> larave
     let mut is_any_closed = false;
     for is_from_end in [false, true] {
         let key = col(M::META.key.name());
-        let rows: Vec<Sample<M>> = connection
+        let rows = connection
             .table(M::META.table)
             .use_write_connection()
             .select(Line::<M>::columns())
             .filter(is_encrypted())
             .order_by(if is_from_end { key.desc() } else { key.asc() })
             .limit(SAMPLE)
-            .get()
+            .into_query()
+            .select()
             .await?;
-        let says = |fits| rows.iter().any(|Sample(found, _)| *found == fits);
-        if says(KeyFits::Yes) {
-            return Ok(false);
+        for row in &rows {
+            match row::key_fits::<M>(row, repairs) {
+                KeyFits::Yes => return Ok(false),
+                KeyFits::No => is_any_closed = true,
+                KeyFits::Unknown => {}
+            }
         }
-        is_any_closed |= says(KeyFits::No);
         if (rows.len() as u64) < SAMPLE {
             // That was all of them.
             break;
@@ -116,15 +118,6 @@ fn starts_with(field: &Field, prefix: &str, driver: Driver) -> Condition {
         col(column)
     };
     text.like_case_sensitive(format!("%\"{prefix}%"))
-}
-
-/// What the encrypted values of a row say about the configured keys.
-struct Sample<M>(KeyFits, PhantomData<fn() -> M>);
-
-impl<M: Waxjack> FromRow for Sample<M> {
-    fn from_row(row: &Row) -> laravel::Result<Self> {
-        Ok(Self(row::key_fits::<M>(row), PhantomData))
-    }
 }
 
 #[cfg(test)]

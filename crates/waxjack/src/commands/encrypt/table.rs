@@ -7,12 +7,17 @@ use std::pin::Pin;
 use super::pass::{self, Options, Report};
 use super::preflight;
 use super::prune::{self, Pruned};
+use super::repairs::Repairs;
+use crate::column::Field;
 use crate::{Waxjack, upkeep};
 
 type Work<'a, T> = Pin<Box<dyn Future<Output = laravel::Result<T>> + Send + 'a>>;
 
 /// The table of a model.
 pub(crate) trait Table: fmt::Debug + Sync {
+    /// The model's encrypted columns.
+    fn fields(&self) -> Vec<Field>;
+
     /// The names of the model's blind indexes.
     fn indexes(&self) -> Vec<&'static str>;
 
@@ -23,12 +28,12 @@ pub(crate) trait Table: fmt::Debug + Sync {
     fn obstacles(&self) -> Work<'_, Vec<String>>;
 
     /// See [`preflight::has_wrong_key`].
-    fn has_wrong_key(&self) -> Work<'_, bool>;
+    fn has_wrong_key<'a>(&'a self, repairs: &'a Repairs) -> Work<'a, bool>;
 
     fn count(&self) -> Work<'_, u64>;
 
     /// See [`pass::run`].
-    fn run<'a>(&'a self, options: Options, goes_on: &'a mut (dyn FnMut() -> bool + Send)) -> Work<'a, Report>;
+    fn run<'a>(&'a self, options: Options<'a>, goes_on: &'a mut (dyn FnMut() -> bool + Send)) -> Work<'a, Report>;
 
     /// See [`prune::find`].
     fn unused<'a>(&'a self, used: &'a [&'a str]) -> Work<'a, Pruned>;
@@ -52,6 +57,10 @@ impl<M: Waxjack> fmt::Debug for TableOf<M> {
 }
 
 impl<M: Waxjack> Table for TableOf<M> {
+    fn fields(&self) -> Vec<Field> {
+        M::COLUMNS.iter().map(|column| (column.field)()).collect()
+    }
+
     fn indexes(&self) -> Vec<&'static str> {
         M::INDEXES.iter().map(|index| index.spec.name).collect()
     }
@@ -66,8 +75,8 @@ impl<M: Waxjack> Table for TableOf<M> {
         Box::pin(async { preflight::obstacles::<M>(&upkeep::connection(M::META.connection)?).await })
     }
 
-    fn has_wrong_key(&self) -> Work<'_, bool> {
-        Box::pin(async { preflight::has_wrong_key::<M>(&upkeep::connection(M::META.connection)?).await })
+    fn has_wrong_key<'a>(&'a self, repairs: &'a Repairs) -> Work<'a, bool> {
+        Box::pin(async move { preflight::has_wrong_key::<M>(&upkeep::connection(M::META.connection)?, repairs).await })
     }
 
     fn count(&self) -> Work<'_, u64> {
@@ -77,7 +86,7 @@ impl<M: Waxjack> Table for TableOf<M> {
         })
     }
 
-    fn run<'a>(&'a self, options: Options, goes_on: &'a mut (dyn FnMut() -> bool + Send)) -> Work<'a, Report> {
+    fn run<'a>(&'a self, options: Options<'a>, goes_on: &'a mut (dyn FnMut() -> bool + Send)) -> Work<'a, Report> {
         Box::pin(async move { pass::run::<M>(&upkeep::connection(M::META.connection)?, options, goes_on).await })
     }
 
@@ -97,6 +106,10 @@ pub(crate) struct Nothing;
 
 #[cfg(test)]
 impl Table for Nothing {
+    fn fields(&self) -> Vec<Field> {
+        Vec::new()
+    }
+
     fn indexes(&self) -> Vec<&'static str> {
         Vec::new()
     }
@@ -109,7 +122,7 @@ impl Table for Nothing {
         unreachable!()
     }
 
-    fn has_wrong_key(&self) -> Work<'_, bool> {
+    fn has_wrong_key<'a>(&'a self, _: &'a Repairs) -> Work<'a, bool> {
         unreachable!()
     }
 
@@ -117,7 +130,7 @@ impl Table for Nothing {
         unreachable!()
     }
 
-    fn run<'a>(&'a self, _: Options, _: &'a mut (dyn FnMut() -> bool + Send)) -> Work<'a, Report> {
+    fn run<'a>(&'a self, _: Options<'a>, _: &'a mut (dyn FnMut() -> bool + Send)) -> Work<'a, Report> {
         unreachable!()
     }
 

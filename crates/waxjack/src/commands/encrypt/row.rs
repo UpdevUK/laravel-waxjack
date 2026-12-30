@@ -4,17 +4,18 @@ use std::any::Any;
 use std::borrow::Cow;
 use std::fmt;
 
-use laravel::db::{ColumnIndex, Expr, FromRow, IntoExpr, Row, Value};
+use laravel::db::{ColumnIndex, Expr, IntoExpr, Row, Value};
 use laravel::model::ModelKey;
 use thiserror::Error;
 use zeroize::Zeroizing;
 
+use super::repairs::Repairs;
 use crate::bound::{self, Tie};
 use crate::column::{ColumnName, Field, Recognized};
 use crate::covered::Covered;
 use crate::engine::OpenError;
 use crate::index::{Index, IndexColumn, Input};
-use crate::reader::{Form, Reader};
+use crate::reader::{Context, Form, Reader};
 use crate::stored::Stored;
 use crate::value::Ciphered;
 use crate::{ColumnSpec, Waxjack, key_ring};
@@ -25,7 +26,7 @@ use crate::{ColumnSpec, Waxjack, key_ring};
 pub struct AnyColumn {
     /// A function, so that the compiler reports a mistake in the column only where it is.
     pub(super) field: fn() -> Field,
-    find: fn(&Row) -> laravel::Result<Found>,
+    find: fn(&Row, &Repairs) -> laravel::Result<Found>,
 }
 
 impl AnyColumn {
@@ -58,7 +59,7 @@ impl Found {
     }
 }
 
-fn find<C: Stored + Send + Sync + 'static>(row: &Row) -> laravel::Result<Found> {
+fn find<C: Stored + Send + Sync + 'static>(row: &Row, repairs: &Repairs) -> laravel::Result<Found> {
     let field = C::FIELD;
     let stored: Zeroizing<Option<String>> = Zeroizing::new(row.try_get(field.column)?);
     let null = || C::null().ok_or(NullInRequired(field.name()));
@@ -72,9 +73,10 @@ fn find<C: Stored + Send + Sync + 'static>(row: &Row) -> laravel::Result<Found> 
         });
     };
 
-    let aad = aad_of(&field, row)?;
+    let contexts = contexts(&field, row, repairs)?;
     let Recognized { value, form, sealed } =
-        field.recognize::<<C::Spec as ColumnSpec>::Value>(text, &[field.context(&aad)], &[])?;
+        field.recognize::<<C::Spec as ColumnSpec>::Value>(text, &contexts, &repairs.plaintext_prefixes)?;
+    let aad = contexts[0].aad.to_vec();
     let Some(value) = value else {
         return Ok(Found {
             stored,
@@ -115,10 +117,10 @@ pub(super) enum KeyFits {
 }
 
 /// Looks at all encrypted columns of a row. One ciphertext that can be opened is enough, whatever is in it.
-pub(super) fn key_fits<M: Waxjack>(row: &Row) -> KeyFits {
+pub(super) fn key_fits<M: Waxjack>(row: &Row, repairs: &Repairs) -> KeyFits {
     let mut fits = KeyFits::Unknown;
     for column in M::COLUMNS {
-        for opened in try_to_open(&(column.field)(), row).unwrap_or_default() {
+        for opened in try_to_open(&(column.field)(), row, repairs).unwrap_or_default() {
             match opened {
                 Ok(()) => return KeyFits::Yes,
                 Err(OpenError::NotAuthentic | OpenError::BackendNotConfigured { .. }) => fits = KeyFits::No,
@@ -132,23 +134,26 @@ pub(super) fn key_fits<M: Waxjack>(row: &Row) -> KeyFits {
 }
 
 /// What came of each ciphertext that a row has in a column.
-fn try_to_open(field: &Field, row: &Row) -> laravel::Result<Vec<Result<(), OpenError>>> {
+fn try_to_open(field: &Field, row: &Row, repairs: &Repairs) -> laravel::Result<Vec<Result<(), OpenError>>> {
     let stored: Zeroizing<Option<String>> = Zeroizing::new(row.try_get(field.column)?);
     let Some(text) = stored.as_deref() else {
         return Ok(Vec::new());
     };
-
     let ring = key_ring()?;
-    let aad = aad_of(field, row)?;
+    let reader = Reader {
+        ring: &ring,
+        contexts: &contexts(field, row, repairs)?,
+        plaintext_prefixes: &repairs.plaintext_prefixes,
+    };
 
-    Ok(field.try_to_open(&Reader::of(&ring, &[field.context(&aad)]), text))
+    Ok(field.try_to_open(&reader, text))
 }
 
-/// The bytes that tie the value of a column to its row.
-fn aad_of(field: &Field, row: &Row) -> laravel::Result<Vec<u8>> {
+/// What the value of a column should be encrypted with, and then what else it can have been encrypted with.
+fn contexts<'a>(field: &Field, row: &Row, repairs: &'a Repairs) -> laravel::Result<Vec<Context<'a>>> {
     let index = row.column_names().iter().position(|name| *name == field.column);
 
-    field.aad_of(row, index.expect("the query selects the column"))
+    repairs.contexts(field, row, index.expect("the query selects the column"))
 }
 
 /// What a row needs.
@@ -160,10 +165,10 @@ pub(super) struct Plan<M: 'static> {
 }
 
 impl<M: Waxjack> Plan<M> {
-    fn read(row: &Row) -> Result<Self, Vec<laravel::Error>> {
+    fn read(row: &Row, repairs: &Repairs) -> Result<Self, Vec<laravel::Error>> {
         let (mut found, mut problems) = (Vec::new(), Vec::new());
         for column in M::COLUMNS {
-            match (column.find)(row) {
+            match (column.find)(row, repairs) {
                 Ok(value) => found.push(value),
                 Err(error) => problems.push(error),
             }
@@ -252,7 +257,7 @@ impl<K: ModelKey> IntoExpr for RowKey<K> {
     }
 }
 
-/// A row of the model's table. A query for many rows doesn't fail because of one of them.
+/// A row of the model's table.
 pub(super) struct Line<M: Waxjack> {
     pub(super) key: RowKey<M::Key>,
     /// If the row can't be read, this has an error for each column that is to blame.
@@ -271,16 +276,12 @@ impl<M: Waxjack> Line<M> {
                 .chain([M::META.key.name()]),
         )
     }
-}
 
-impl<M: Waxjack> FromRow for Line<M>
-where
-    M::Key: ModelKey,
-{
-    fn from_row(row: &Row) -> laravel::Result<Self> {
+    /// A row that can't be read is no error, because the others can still be encrypted.
+    pub(super) fn read(row: &Row, repairs: &Repairs) -> laravel::Result<Self> {
         Ok(Self {
             key: RowKey::read(row, M::META.key.name())?,
-            plan: Plan::read(row),
+            plan: Plan::read(row, repairs),
         })
     }
 }

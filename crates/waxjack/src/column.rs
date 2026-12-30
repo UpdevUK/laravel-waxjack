@@ -84,7 +84,8 @@ struct Unreadable<E: std::error::Error + 'static> {
 #[derive(Debug, Error)]
 #[error(
     "can't read {name}. It opens only with the {} that it was saved with. Look for an update with a query that has changed \
-     that, or for another column of the same name in this query",
+     that, which `waxjack:encrypt` can repair with `--from-binding`, or for another column of the same name in this \
+     query",
     names(.others)
 )]
 struct Elsewhere {
@@ -97,8 +98,8 @@ struct Elsewhere {
 #[derive(Debug, Error)]
 #[error(
     "can't read {name}, because its key `{key}` opens only at its own place in the document and with the {} that it was \
-     saved with. Look for an update with a query that has moved the value or changed that, or for another column of the \
-     same name in this query",
+     saved with. Look for an update with a query that has moved the value, or that has changed the other column, which \
+     `waxjack:encrypt` can repair with `--from-binding`, or for another column of the same name in this query",
     names(.others)
 )]
 struct KeyElsewhere {

@@ -81,6 +81,10 @@ name = "plaintext"
 required-features = ["database-sqlite"]
 
 [[test]]
+name = "repairs"
+required-features = ["database-sqlite"]
+
+[[test]]
 name = "rules"
 required-features = ["database-sqlite"]
 

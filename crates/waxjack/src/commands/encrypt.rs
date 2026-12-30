@@ -3,6 +3,7 @@
 mod pass;
 mod preflight;
 mod prune;
+mod repairs;
 mod row;
 mod table;
 
@@ -14,7 +15,8 @@ use thiserror::Error;
 
 use self::pass::{End, Options, Report};
 use self::prune::Pruned;
-use crate::engine::RootKey;
+use self::repairs::{Mistake, Repairs};
+use crate::engine::{KeyRing, RootKey};
 use crate::model::Registration;
 use crate::{ProviderName, WaxjackConfig, key_ring};
 
@@ -51,6 +53,19 @@ async fn encrypt(
     /// Delete the rows of this index, for a model that shares its index table with a PHP application.
     #[arg(long, value_name = "INDEX")]
     prune_index: Vec<String>,
+    /// The name that the table had when values were encrypted. They are encrypted again for the present one.
+    #[arg(long, value_name = "TABLE")]
+    from_table: Option<String>,
+    /// Values were encrypted before their column was bound to anything. They are bound to the rows that they are in.
+    #[arg(long)]
+    from_unbound: bool,
+    /// A value that a column had when others were bound to it, such as `clinic=north`. They are bound to its present
+    /// value.
+    #[arg(long, value_name = "COLUMN=VALUE")]
+    from_binding: Vec<String>,
+    /// Plaintext can start with this, such as `user:`, although it looks like the prefix of a ciphertext.
+    #[arg(long, value_name = "PREFIX")]
+    plaintext_prefix: Vec<String>,
     console: &mut Console,
 ) -> laravel::Result<u8> {
     let is_all = models.is_empty();
@@ -65,6 +80,13 @@ async fn encrypt(
     if let Err(misuse) = prunes.check(&models) {
         return Ok(misuse.report(console));
     }
+    let repairs = Repairs::new(from_table, from_unbound, &from_binding, plaintext_prefix);
+    let ring = key_ring()?;
+    let repairs = repairs.map_err(Misuse::from);
+    let repairs = match repairs.and_then(|repairs| check_repairs(repairs, &models, &ring)) {
+        Ok(repairs) => repairs,
+        Err(misuse) => return Ok(misuse.report(console)),
+    };
     if is_key_lost() {
         console.error(
             "With `WAXJACK_PROVIDER=random` the key is lost when this command ends, and nothing could read the values \
@@ -73,7 +95,7 @@ async fn encrypt(
         return Ok(1);
     }
     // Every model, before the first one is changed.
-    if !is_ready(&models, console).await? {
+    if !is_ready(&models, &repairs, console).await? {
         console.error("Nothing was changed.");
         return Ok(1);
     }
@@ -82,6 +104,7 @@ async fn encrypt(
         writes: true,
         desc,
         rebuild_indexes,
+        repairs: &repairs,
     };
     let shutdown = console.trap_shutdown()?;
     let is_clean = match run(&models, options, &shutdown, console).await? {
@@ -99,7 +122,10 @@ async fn encrypt(
         console.success(format!("{} with the current key.", encrypted(&models, is_all)));
         Ok(0)
     } else {
-        console.error("Some rows were left unchanged. Correct them, and run the command again.");
+        console.error(
+            "Some rows were left unchanged. Correct them, or see `waxjack:encrypt --help` if they were encrypted under \
+             other circumstances. Then run the command again.",
+        );
         Ok(1)
     }
 }
@@ -119,12 +145,19 @@ async fn check(
         Ok(models) => models,
         Err(misuse) => return Ok(misuse.report(console)),
     };
-    if !is_ready(&models, console).await? {
+    let repairs = Repairs::default();
+    if !is_ready(&models, &repairs, console).await? {
         return Ok(1);
     }
 
+    let options = Options {
+        writes: false,
+        desc: false,
+        rebuild_indexes: false,
+        repairs: &repairs,
+    };
     let shutdown = console.trap_shutdown()?;
-    let outcome = run(&models, Options::default(), &shutdown, console).await?;
+    let outcome = run(&models, options, &shutdown, console).await?;
     for model in &models {
         notice_signals().await;
         if shutdown.is_requested() {
@@ -203,6 +236,10 @@ enum Misuse {
         "`{0}`, or another model with the same name in the index table, has a blind index `{1}`, so its rows are in use"
     )]
     IndexInUse(&'static str, String),
+    #[error("`--from-table` and `--from-binding` are about one model, so name it")]
+    ManyModels,
+    #[error(transparent)]
+    Repair(#[from] Mistake),
 }
 
 impl Misuse {
@@ -273,16 +310,28 @@ fn is_key(argument: &str) -> bool {
         .any(|key| RootKey::parse(key).is_ok())
 }
 
+/// Refuses repairs that can't have an effect on the models.
+fn check_repairs(repairs: Repairs, models: &[Model], ring: &KeyRing) -> Result<Repairs, Misuse> {
+    if repairs.needs_one_model() && models.len() != 1 {
+        return Err(Misuse::ManyModels);
+    }
+    let fields: Vec<_> = models.iter().flat_map(|model| model.operations.fields()).collect();
+    repairs.check(models[0].model, &fields, &ring.prefixes())?;
+
+    Ok(repairs)
+}
+
 /// Whether nothing stands in the way of a run. If something does, it says what.
-async fn is_ready(models: &[Model], console: &mut Console) -> laravel::Result<bool> {
+async fn is_ready(models: &[Model], repairs: &Repairs, console: &mut Console) -> laravel::Result<bool> {
     let mut is_ready = true;
     for model in models {
         let mut obstacles = model.operations.obstacles().await?;
         // Without the columns there is nothing to try the key on.
-        if obstacles.is_empty() && model.operations.has_wrong_key().await? {
+        if obstacles.is_empty() && model.operations.has_wrong_key(repairs).await? {
             obstacles.push(
                 "no configured key opens any of the encrypted values that were tried, so the key is probably wrong. If \
-                 it was replaced, add the old one to `WAXJACK_PREVIOUS_KEYS`"
+                 it was replaced, add the old one to `WAXJACK_PREVIOUS_KEYS`. If the table had another name, or if \
+                 its values weren't bound to their rows, see `waxjack:encrypt --help`"
                     .to_owned(),
             );
         }
@@ -310,7 +359,7 @@ enum Outcome {
 
 async fn run(
     models: &[Model],
-    options: Options,
+    options: Options<'_>,
     shutdown: &Shutdown,
     console: &mut Console,
 ) -> laravel::Result<Outcome> {
@@ -360,7 +409,7 @@ async fn run(
 }
 
 /// What a run has found, in one line.
-struct Summary<'a>(&'a Report, Options);
+struct Summary<'a>(&'a Report, Options<'a>);
 
 impl fmt::Display for Summary<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -392,6 +441,7 @@ impl fmt::Display for Summary<'_> {
         for (number, noun, what) in [
             (report.plaintext, "value", plaintext),
             (report.previous, "value", previous),
+            (report.misplaced, "value", "repaired"),
             (report.nulls, "encrypted NULL", nulls),
             (report.indexes, "index row", indexes),
             (report.leftovers, "index row", leftovers),

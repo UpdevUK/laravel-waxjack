@@ -2,8 +2,9 @@
 
 use std::collections::{HashMap, HashSet};
 use std::thread;
+use std::time::Duration;
 
-use laravel::db::{Builder, Connection, FromRow, Row, Values, col};
+use laravel::db::{Builder, Connection, DatabaseError, FromRow, Row, Values, col};
 use laravel::model::ModelKey;
 use laravel::task;
 use thiserror::Error;
@@ -18,7 +19,10 @@ use crate::upkeep::{self, Leftovers};
 const PAGE: u64 = 100;
 
 /// How often a row is planned again because somebody else has changed it.
-const TRIES: usize = 5;
+const TRIES: u32 = 5;
+
+/// How long to wait before the second try if MariaDB refuses a write at once. The wait gets longer each time.
+const PAUSE: Duration = Duration::from_millis(100);
 
 /// How often a transaction starts again after a deadlock.
 const ATTEMPTS: u32 = 5;
@@ -460,12 +464,19 @@ async fn write<M: Waxjack>(
     options: Options,
     mut work: Work<M>,
 ) -> Result<Option<Work<M>>, Vec<laravel::Error>> {
-    for _ in 0..TRIES {
+    for pause in 1..=TRIES {
         let written = connection.transaction_with_attempts(ATTEMPTS, async |_| {
             // The hashes are done already, so the row isn't locked for long.
             write_locked::<M>(connection, key, &work).await
         });
-        match written.await.map_err(|error| vec![error])? {
+        let written = match written.await {
+            Err(error) if is_refused_at_once(&error) && pause < TRIES => {
+                tokio::time::sleep(PAUSE * pause).await;
+                continue;
+            }
+            written => written.map_err(|error| vec![error])?,
+        };
+        match written {
             Written::Done => return Ok(Some(work)),
             Written::Gone => return Ok(None),
             Written::Unreadable(problems) => return Err(problems),
@@ -480,13 +491,28 @@ async fn write<M: Waxjack>(
     Err(vec![KeepsChanging.into()])
 }
 
+/// Whether MariaDB has refused to write a row that somebody else has changed. From 11.6 on it doesn't wait for the other
+/// transaction to end, so all attempts are over in no time.
+fn is_refused_at_once(error: &laravel::Error) -> bool {
+    let error = error
+        .downcast_ref::<DatabaseError>()
+        .and_then(DatabaseError::as_server_error);
+
+    error.is_some_and(|error| error.mysql_errno == Some(1020))
+}
+
 async fn write_locked<M: Waxjack>(
     connection: &Connection,
     key: &RowKey<M::Key>,
     work: &Work<M>,
 ) -> laravel::Result<Written<M>> {
-    let row = || rows::<M>(connection).filter(col(M::META.key.name()).eq(key.clone()));
-    let now: Option<Line<M>> = row().lock_for_no_key_update().first().await?;
+    // Both queries lock the row. After a query without a lock, MariaDB would refuse to write index rows that somebody else
+    // is changing.
+    let row = || {
+        let rows = rows::<M>(connection).filter(col(M::META.key.name()).eq(key.clone()));
+        rows.lock_for_no_key_update()
+    };
+    let now: Option<Line<M>> = row().first().await?;
     match now.map(|line| line.plan) {
         None => return Ok(Written::Gone),
         Some(Err(problems)) => return Ok(Written::Unreadable(problems)),

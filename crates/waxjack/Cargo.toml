@@ -18,7 +18,7 @@ serde = { version = "1", default-features = false, features = ["std"] }
 # Without `float_roundtrip`, a number in a document can be read as its neighbour.
 serde_json = { version = "1", default-features = false, features = ["std", "float_roundtrip"] }
 thiserror.workspace = true
-tokio = { version = "1", default-features = false, features = ["sync"] }
+tokio = { version = "1", default-features = false, features = ["sync", "time"] }
 tracing = { version = "0.1", default-features = false }
 zeroize.workspace = true
 

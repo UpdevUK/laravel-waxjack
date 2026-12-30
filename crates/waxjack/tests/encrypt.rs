@@ -44,6 +44,7 @@ support::on_each_database! {
     changes_that_are_not_committed_yet_are_waited_for
     a_plain_value_is_bound_to_what_its_row_has_in_the_end
     a_deadlock_is_no_problem
+    index_rows_that_somebody_is_changing_are_waited_for
     edits_during_a_check_are_no_problem
     two_runs_do_not_disturb_each_other
     outdated_index_rows_are_found
@@ -966,6 +967,37 @@ async fn a_deadlock_is_no_problem() -> laravel::Result<()> {
     let rows = index_rows().await?;
     run("encrypt User --rebuild-indexes", 0).await;
     assert_eq!(index_rows().await?, rows);
+    Ok(())
+}
+
+/// MariaDB doesn't wait by itself if the command has looked at the index row before.
+async fn index_rows_that_somebody_is_changing_are_waited_for() -> laravel::Result<()> {
+    create_users(&db::default_connection()?).await?;
+    db::table("users").insert(values! { email: "rob@example.com" }).await?;
+    run("encrypt User", 0).await;
+    // It belongs to an age that is gone.
+    let row = index_row("user", 1, "age_index").set("value", "0123");
+    db::table("blind_indexes").insert(row).await?;
+
+    let is_locked = Notify::new();
+    let application = db::transaction(async |_| {
+        db::table("blind_indexes")
+            .filter(col("name").eq("age_index"))
+            .update(values! { value: "4567" })
+            .await?;
+        is_locked.notify_one();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        Ok(())
+    });
+    let command = async {
+        is_locked.notified().await;
+        run("encrypt User", 0).await
+    };
+    let (application, text) = tokio::join!(application, command);
+    application?;
+
+    assert!(text.contains("`User`: 1 row, 1 index row deleted\n"), "{text}");
+    run("check User", 0).await;
     Ok(())
 }
 

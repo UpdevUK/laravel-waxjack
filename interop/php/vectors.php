@@ -21,10 +21,12 @@ use ParagonIE\CipherSweet\Backend\ModernCrypto;
 use ParagonIE\CipherSweet\BlindIndex;
 use ParagonIE\CipherSweet\CipherSweet;
 use ParagonIE\CipherSweet\CompoundIndex;
+use ParagonIE\CipherSweet\Contract\StaticBlindIndexKeyProviderInterface;
 use ParagonIE\CipherSweet\EncryptedField;
 use ParagonIE\CipherSweet\EncryptedJsonField;
 use ParagonIE\CipherSweet\EncryptedRow;
 use ParagonIE\CipherSweet\JsonFieldMap;
+use ParagonIE\CipherSweet\KeyProvider\MultiTenantProvider;
 use ParagonIE\CipherSweet\KeyProvider\StringProvider;
 use ParagonIE\CipherSweet\Transformation\AlphaCharactersOnly;
 use ParagonIE\CipherSweet\Transformation\AlphaNumericCharactersOnly;
@@ -295,6 +297,47 @@ function transformations(): array
     return $results;
 }
 
+/** The same value for two tenants with keys of their own. All tenants have the index keys of a third one. */
+function tenants(object $backend): array
+{
+    $keys = [
+        'north' => 'FAKE-TEST-KEY-OF-TENANT-NORTH-00',
+        'south' => 'FAKE-TEST-KEY-OF-TENANT-SOUTH-00',
+        'indexes' => ROOT_KEY,
+    ];
+    $provider = new class(array_map(fn (string $key) => new StringProvider($key), $keys)) extends MultiTenantProvider implements StaticBlindIndexKeyProviderInterface {
+        public function getStaticBlindIndexTenant(): string
+        {
+            return 'indexes';
+        }
+
+        public function setStaticBlindIndexTenant(string|int|null $tenant = null): void
+        {
+            throw new LogicException('The tenant is always the same');
+        }
+    };
+    $engine = new CipherSweet($provider, $backend);
+    if (!$engine->isMultiTenantSupported()) {
+        return [];
+    }
+
+    $tenants = [];
+    foreach (['north', 'south'] as $tenant) {
+        $provider->setActiveTenant($tenant);
+        $field = new EncryptedField($engine, 'contacts', 'ssn');
+        $field->addBlindIndex(new BlindIndex('ssn_index', [], 128, true));
+        [$ciphertext, $indexes] = $field->prepareForStorage('123-45-6789', $tenant);
+        $tenants[] = [
+            'key' => bin2hex($keys[$tenant]),
+            'aad' => bin2hex($tenant),
+            'ciphertext' => $ciphertext,
+            'index' => $indexes['ssn_index'],
+        ];
+    }
+
+    return $tenants;
+}
+
 $vectors = [
     'library' => 'paragonie/ciphersweet ' . InstalledVersions::getPrettyVersion('paragonie/ciphersweet'),
     'root_key' => bin2hex(ROOT_KEY),
@@ -310,6 +353,7 @@ foreach ($backends as $name => $backend) {
         'typed' => typed(engine($backend)),
         'indexes' => indexes(engine($backend)),
         'compound_indexes' => compoundIndexes(engine($backend)),
+        'tenants' => tenants($backend),
     ];
 }
 

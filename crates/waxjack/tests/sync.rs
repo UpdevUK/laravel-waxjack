@@ -381,16 +381,22 @@ async fn a_sync_reads_the_current_row_and_locks_it() -> laravel::Result<()> {
     .id;
     let (has_read, has_saved, has_synced, has_looked) = (Notify::new(), Notify::new(), Notify::new(), Notify::new());
 
-    let sync = db::transaction(async |_| {
-        // From now on, MySQL shows this transaction the row as it is here.
-        let user = User::find_or_fail(id).await?;
-        has_read.notify_one();
-        has_saved.notified().await;
-        sync(&user).await?;
+    let sync = async {
+        let synced = db::transaction(async |_| {
+            // From now on, MySQL shows this transaction the row as it is here.
+            let user = User::find_or_fail(id).await?;
+            has_read.notify_one();
+            has_saved.notified().await;
+            sync(&user).await?;
+            has_synced.notify_one();
+            has_looked.notified().await;
+            Ok(())
+        })
+        .await;
+        // If the sync has failed, the other one still waits for it.
         has_synced.notify_one();
-        has_looked.notified().await;
-        Ok(())
-    });
+        synced
+    };
     let update = async {
         has_read.notified().await;
         db::transaction(async |_| {
@@ -410,8 +416,19 @@ async fn a_sync_reads_the_current_row_and_locks_it() -> laravel::Result<()> {
         Ok::<_, laravel::Error>(free)
     };
     let (sync, free) = tokio::join!(sync, update);
-    sync?;
-    assert_eq!(free?, 0);
+    match sync {
+        // Since 11.6, it refuses a row that has changed after the transaction first read it.
+        Err(error) if db::default_connection()?.driver() == Driver::MariaDb => {
+            assert!(
+                format!("{error:#}").contains("Record has changed since last read"),
+                "{error:#}"
+            );
+        }
+        synced => {
+            synced?;
+            assert_eq!(free?, 0);
+        }
+    }
 
     let rows = index().await?;
     assert_eq!(rows, index_of(id, &[("York", "robert@example.com", None)]).await?);

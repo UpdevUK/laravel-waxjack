@@ -105,6 +105,18 @@ name = "sync"
 required-features = ["database-sqlite"]
 
 [[test]]
+name = "tenant_commands"
+required-features = ["database-sqlite"]
+
+[[test]]
+name = "tenant_keys"
+required-features = ["database-sqlite"]
+
+[[test]]
+name = "tenants"
+required-features = ["database-sqlite"]
+
+[[test]]
 name = "transaction_rule"
 required-features = ["database-sqlite"]
 

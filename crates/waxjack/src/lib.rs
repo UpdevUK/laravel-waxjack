@@ -132,9 +132,10 @@ pub use laravel_waxjack_engine as engine;
 /// looked like when it was made. What a function in `with` or `pack` does isn't a part of that, unless the function gets
 /// another name.
 ///
-/// The index rows follow `create!`, `update!` and `delete` of a model. Other writes leave the index as it is: `insert`, `upsert`, `update_values`, an update or a delete with a query, and everything that is saved
-/// `quietly`, `without_events` or while events are faked, as seeders and tests often do. [`sync()`] brings the index up to
-/// date, and says what to do about rows that are gone.
+/// The index rows follow `create!`, `update!` and `delete` of a model. Other writes leave the index as it is: `insert`,
+/// `upsert`, `update_values`, an update or a delete with a query, and everything that is saved `quietly`,
+/// `without_events` or while events are faked, as seeders and tests often do. [`sync()`] brings the index up to date, and
+/// says what to do about rows that are gone.
 ///
 /// A create or an update of an indexed value must be inside a transaction:
 ///

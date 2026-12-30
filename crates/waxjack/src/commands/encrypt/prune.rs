@@ -6,7 +6,7 @@ use laravel::db::{self, Builder, Connection, FromRow, Row, col};
 use laravel::model::ModelKey;
 
 use super::row::RowKey;
-use crate::Waxjack;
+use crate::{Waxjack, tenant};
 
 /// How many rows of a model lose their index rows at once.
 const PAGE: u64 = 500;
@@ -82,6 +82,8 @@ pub(super) async fn delete<M: Waxjack>(
 
 /// Deletes the index rows that the model had under another morph name, as long as `goes_on` says so. `used` has the names
 /// that are in use. It depends on the database whether `Member` is the same name as `member`, so it decides.
+///
+/// The rows of other tenants keep theirs, because only a run for that tenant makes the new ones.
 pub(super) async fn delete_morph<M: Waxjack>(
     connection: &Connection,
     morph: &str,
@@ -93,8 +95,18 @@ pub(super) async fn delete_morph<M: Waxjack>(
     }
 
     let is_unused = || column::<M>("indexable_type").is_not_in(used.iter().map(|&name| name.to_owned()));
+    let own = tenant::own_value::<M>()?;
+    let rows = || {
+        let rows = rows_of::<M>(connection, morph).filter(is_unused());
+        let Some((tenant, own)) = &own else {
+            return rows;
+        };
+        let is_foreign = col(format!("{}.{tenant}", M::META.table)).is_distinct_from(own.clone());
 
-    delete_in_pages::<M>(|| rows_of::<M>(connection, morph).filter(is_unused()), goes_on).await
+        rows.filter(!db::exists(row_of_index_row::<M>(connection).filter(is_foreign)))
+    };
+
+    delete_in_pages::<M>(rows, goes_on).await
 }
 
 /// Deletes the rows of a query in small steps, so that others never wait for long.
@@ -157,12 +169,16 @@ async fn unused<M: Waxjack>(connection: &Connection, used: &[&str]) -> laravel::
 
 /// The index rows whose row is gone from the model's table.
 fn orphans<M: Waxjack>(connection: &Connection) -> Builder {
-    let key = col(format!("{}.{}", M::META.table, M::META.key.name()));
-    let row = connection
-        .table(M::META.table)
-        .filter(key.eq(column::<M>("indexable_id")));
+    index_rows::<M>(connection).filter(!db::exists(row_of_index_row::<M>(connection)))
+}
 
-    index_rows::<M>(connection).filter(!db::exists(row))
+/// The row of the model's table that an index row belongs to, for a query inside one for the index table.
+fn row_of_index_row<M: Waxjack>(connection: &Connection) -> Builder {
+    let key = col(format!("{}.{}", M::META.table, M::META.key.name()));
+
+    connection
+        .table(M::META.table)
+        .filter(key.eq(column::<M>("indexable_id")))
 }
 
 /// All index rows of the model.

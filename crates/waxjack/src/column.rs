@@ -1,7 +1,7 @@
 use std::fmt;
 
 use laravel::ErrorContext;
-use laravel::db::{Decode, Row};
+use laravel::db::{self, Decode, Row};
 use serde_json::Value;
 use thiserror::Error;
 use zeroize::Zeroize;
@@ -65,6 +65,8 @@ pub struct Source {
     pub(crate) read: fn(&Row, &str) -> laravel::Result<SourceValue>,
     /// See [`Binds::source_of_text`].
     pub(crate) of_text: fn(&str) -> Option<String>,
+    /// See [`Binds::value_of_text`].
+    pub(crate) value: fn(&str) -> Option<db::Value<'static>>,
 }
 
 impl Source {
@@ -74,6 +76,7 @@ impl Source {
             column,
             read: |row, name| row.try_get::<C>(name)?.source(),
             of_text: C::source_of_text,
+            value: C::value_of_text,
         }
     }
 }

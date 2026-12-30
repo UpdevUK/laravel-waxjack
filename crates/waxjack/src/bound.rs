@@ -188,6 +188,9 @@ pub trait Binds {
 
     /// The same for a value that somebody has typed. It's `None` if it's no value of this type.
     fn source_of_text(text: &str) -> Option<String>;
+
+    /// Such a value for a query that compares the column with it.
+    fn value_of_text(text: &str) -> Option<Value<'static>>;
 }
 
 macro_rules! binds {
@@ -199,6 +202,10 @@ macro_rules! binds {
 
             fn source_of_text(text: &str) -> Option<String> {
                 text.parse::<Self>().ok().map(|value| value.to_string())
+            }
+
+            fn value_of_text(text: &str) -> Option<Value<'static>> {
+                Some(text.parse::<Self>().ok()?.into())
             }
         }
     )+};
@@ -224,6 +231,10 @@ impl Binds for bool {
             None
         }
     }
+
+    fn value_of_text(text: &str) -> Option<Value<'static>> {
+        Self::source_of_text(text).map(|value| (value == "1").into())
+    }
 }
 
 impl<C: Binds> Binds for Option<C> {
@@ -233,6 +244,10 @@ impl<C: Binds> Binds for Option<C> {
 
     fn source_of_text(text: &str) -> Option<String> {
         C::source_of_text(text)
+    }
+
+    fn value_of_text(text: &str) -> Option<Value<'static>> {
+        C::value_of_text(text)
     }
 }
 
@@ -251,6 +266,10 @@ where
 
     fn source_of_text(text: &str) -> Option<String> {
         Some(text.to_owned())
+    }
+
+    fn value_of_text(text: &str) -> Option<Value<'static>> {
+        Some(text.to_owned().into())
     }
 }
 

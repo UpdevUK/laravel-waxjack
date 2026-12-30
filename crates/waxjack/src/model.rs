@@ -6,6 +6,7 @@ use laravel::model::{Changes, Draft, Model};
 use thiserror::Error;
 
 use crate::bound::{BoundColumn, Patch};
+use crate::column::Source;
 use crate::commands::{AnyColumn, Table, TableOf};
 use crate::index::Index;
 use crate::tenant::TenantColumn;
@@ -62,7 +63,7 @@ pub struct Registration {
     is_indexed: bool,
     pub(crate) is_shared_with_php: bool,
     /// The column that says which tenant a row belongs to.
-    pub(crate) tenant: Option<&'static str>,
+    pub(crate) tenant: Option<Source>,
     listen: fn(&mut Dispatcher),
     pub(crate) operations: &'static dyn Table,
 }
@@ -79,7 +80,7 @@ impl Registration {
             is_indexed: !M::INDEXES.is_empty(),
             is_shared_with_php: M::SHARED_WITH_PHP,
             tenant: match &M::TENANT {
-                Some(tenant) => Some(tenant.source.column),
+                Some(tenant) => Some(tenant.source),
                 None => None,
             },
             listen: upkeep::listen::<M>,

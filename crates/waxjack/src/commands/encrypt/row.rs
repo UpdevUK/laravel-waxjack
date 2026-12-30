@@ -18,7 +18,7 @@ use crate::index::{Index, IndexColumn, Input};
 use crate::reader::{Context, Form, Reader};
 use crate::stored::Stored;
 use crate::value::Ciphered;
-use crate::{ColumnSpec, Waxjack, key_ring};
+use crate::{ColumnSpec, Waxjack, key_ring, tenant};
 
 /// An encrypted column of a model, for code that goes through all of them.
 #[doc(hidden)]
@@ -166,6 +166,8 @@ pub(super) struct Plan<M: 'static> {
 
 impl<M: Waxjack> Plan<M> {
     fn read(row: &Row, repairs: &Repairs) -> Result<Self, Vec<laravel::Error>> {
+        // MySQL can take `North` for `north`, and then the query finds the rows of both.
+        tenant::check_row::<M>(row).map_err(|error| vec![error])?;
         let (mut found, mut problems) = (Vec::new(), Vec::new());
         for column in M::COLUMNS {
             match (column.find)(row, repairs) {
@@ -273,7 +275,8 @@ impl<M: Waxjack> Line<M> {
         bound::with_sources::<M>(
             encrypted
                 .chain(covered.map(|column| column.column))
-                .chain([M::META.key.name()]),
+                .chain([M::META.key.name()])
+                .chain(tenant::column::<M>()),
         )
     }
 

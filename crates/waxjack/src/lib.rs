@@ -432,6 +432,8 @@ pub use laravel_waxjack_engine as engine;
 /// | `--prune` | Deletes the index rows of indexes that no model has any more, and of rows that are gone |
 /// | `--prune-index=email_index` | Deletes the rows of one such index. With `shared_with_php` it's the only way, because the other indexes can be PHP's |
 /// | `--prune-morph=user` | Deletes the index rows that the model had under another morph name. The command makes new ones under the present name first. If it leaves a row unchanged, the old ones stay |
+/// | `--tenant=north` | Does the rows of one [tenant](for_tenant). It's needed if each tenant has keys of its own |
+/// | `--whole-table` | Says that all rows of a table belong to this tenant, for models without `#[waxjack(tenant = "..")]` |
 ///
 /// `--prune` knows only the models of this application. If another one has index rows in the same table under the same
 /// morph names, its indexes count as unused. Delete yours with `--prune-index` then.
@@ -439,7 +441,7 @@ pub use laravel_waxjack_engine as engine;
 /// `laravel waxjack:check User` tells what the command would do, and changes nothing. It succeeds only if nothing is
 /// left to do. Run it before you add a check constraint with [`is_ciphertext`], and without a name before you remove a
 /// previous key. By then, no instance may write with that key any more. Don't change the keys of rows while it runs,
-/// because it could miss one that moves.
+/// because it could miss one that moves. It takes `--tenant` and `--whole-table` too.
 ///
 /// - On MySQL and MariaDB, a `text` column holds a value of up to 49,000 bytes, because the ciphertext is longer. Use
 ///   `table.medium_text(..)` for more.

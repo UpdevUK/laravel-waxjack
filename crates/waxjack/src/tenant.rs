@@ -3,7 +3,7 @@
 use std::fmt;
 use std::sync::Arc;
 
-use laravel::db::Row;
+use laravel::db::{Builder, Row, Value, col};
 use laravel::model::{Changes, Column, Draft};
 use thiserror::Error;
 
@@ -110,6 +110,26 @@ pub fn of_new<M, C: Binds + 'static>(draft: &Draft<M>, column: Column<M, C>) -> 
 /// The name of the model's tenant column.
 pub(crate) fn column<M: Waxjack>() -> Option<&'static str> {
     M::TENANT.map(|tenant| tenant.source.column)
+}
+
+/// The model's tenant column and the value that it has in the rows of the active tenant.
+pub(crate) fn own_value<M: Waxjack>() -> laravel::Result<Option<(&'static str, Value<'static>)>> {
+    let Some(TenantColumn { source, .. }) = M::TENANT else {
+        return Ok(None);
+    };
+    let tenant = active()?;
+    let value = (source.value)(&tenant)
+        .ok_or_else(|| laravel::Error::msg(format!("no row can have `{tenant}` in the column `{}`", source.column)))?;
+
+    Ok(Some((source.column, value)))
+}
+
+/// Leaves only the active tenant's rows in a query for the model's table, if a column says whose they are.
+pub(crate) fn own_rows<M: Waxjack>(rows: Builder) -> laravel::Result<Builder> {
+    Ok(match own_value::<M>()? {
+        Some((column, value)) => rows.filter(col(column).eq(value)),
+        None => rows,
+    })
 }
 
 /// Fails if a new row doesn't belong to the active tenant.

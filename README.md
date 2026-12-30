@@ -34,6 +34,8 @@ Make a key. It goes into `.env` as `WAXJACK_KEY`. **Without it, nothing that it 
 laravel waxjack:generate-key
 ```
 
+If PHP has already encrypted your tables, don't make a new key. Set `WAXJACK_KEY` to the one that PHP uses, as in [Move an application](docs/from-php.md#move-an-application).
+
 Encrypted columns are text columns, and `blind_indexes` holds the hashes for searches:
 
 ```rust

@@ -388,8 +388,12 @@ async fn values_are_bound_to_the_rows_that_they_are_in() -> laravel::Result<()> 
     }
     // They are bound now, so they open nowhere else.
     db::table("patients").update(values! { clinic: "north" }).await?;
-    let error = Patient::find(1).await.unwrap_err();
-    assert!(format!("{error:#}").contains("--from-binding"), "{error:#}");
+    let error = format!("{:#}", Patient::find(1).await.unwrap_err());
+    assert!(
+        error.contains("It opens only with the `id` and `clinic` and `ward` that it was saved with"),
+        "{error}"
+    );
+    assert!(error.contains("`waxjack:encrypt --help`"), "{error}");
     Ok(())
 }
 
@@ -757,7 +761,8 @@ async fn repairs_that_make_no_sense_are_refused() -> laravel::Result<()> {
                 ("Patient --from-binding=clinic", "needs a column and the value that it had"),
                 ("Patient --from-binding=clinic=", "needs a column and the value that it had"),
                 ("Patient --from-binding==north", "needs a column and the value that it had"),
-                ("Member --plaintext-prefix=user", "can't be the prefix of a ciphertext"),
+                ("Member --plaintext-prefix=user", "so write `--plaintext-prefix=user:`"),
+                ("Member --plaintext-prefix=nacl", "never taken for plaintext"),
                 ("Member --plaintext-prefix=User:", "can't be the prefix of a ciphertext"),
                 ("Member --plaintext-prefix=nacl:", "never taken for plaintext"),
                 ("Member --plaintext-prefix=fips:", "never taken for plaintext"),

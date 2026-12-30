@@ -40,6 +40,8 @@ pub(super) enum Mistake {
         column: String,
         others: String,
     },
+    #[error("a prefix ends with a colon, so write `--plaintext-prefix={0}:`")]
+    NoColon(String),
     #[error(
         "`{0}` can't be the prefix of a ciphertext, so a text that starts with it is encrypted without \
          `--plaintext-prefix` too. A prefix has 2 to 16 lower-case letters or digits, and a colon"
@@ -116,11 +118,16 @@ impl Repairs {
         }
 
         for prefix in &self.plaintext_prefixes {
-            if !engine::is_prefix(prefix) {
-                return Err(Mistake::NoPrefix(prefix.clone()));
+            let with_colon = format!("{}:", prefix.trim_end_matches(':'));
+            if known_prefixes.contains(&with_colon.as_str()) {
+                return Err(Mistake::PrefixOfCiphertext(with_colon));
             }
-            if known_prefixes.contains(&prefix.as_str()) {
-                return Err(Mistake::PrefixOfCiphertext(prefix.clone()));
+            if !engine::is_prefix(prefix) {
+                return Err(if engine::is_prefix(&with_colon) {
+                    Mistake::NoColon(prefix.clone())
+                } else {
+                    Mistake::NoPrefix(prefix.clone())
+                });
             }
         }
 

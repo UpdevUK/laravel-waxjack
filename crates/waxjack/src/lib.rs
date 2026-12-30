@@ -249,8 +249,8 @@ pub use laravel_waxjack_engine as engine;
 /// - **An update with a query that changes one of the other columns leaves the encrypted value behind, and then it can't
 ///   be read any more.** The same goes for `increment` on such a column if the model is out of date. Load the models, and
 ///   set the column with `update!`. If it has happened, `waxjack:encrypt` [can repair it](#values-that-dont-open).
-/// - If you change or remove a binding, the values from before can't be read any more. If you add one, run
-///   `laravel waxjack:encrypt Patient --from-unbound`.
+/// - If you change or remove a binding, the values from before can't be read any more. The same goes for adding one, but
+///   then `laravel waxjack:encrypt Patient --from-unbound` [can repair them](#values-that-dont-open).
 ///
 /// The binding is one of CipherSweet's, so PHP can read the values if its row is configured in the same way:
 ///
@@ -347,7 +347,8 @@ pub use laravel_waxjack_engine as engine;
 /// The database can still see how many elements a list has, which keys are `null`, and about how long a text is.
 ///
 /// A text column holds documents of up to 127 levels. The `json` type of MySQL refuses more than 100 levels, and that of
-/// MariaDB more than 31. MySQL's can also round a number of 17 digits in a `clear` key.
+/// MariaDB more than 31. MySQL's can also round a number of 17 digits in a `clear` key. In every column, a number there
+/// that fits neither 64 bits nor a float is rounded when the document is written, as in PHP. Keep such a number as text.
 ///
 /// A document that is set to an equal one stays as it is in the database. The order of its keys doesn't count.
 ///
@@ -416,7 +417,8 @@ pub use laravel_waxjack_engine as engine;
 /// The application can go on while the command runs. `WAXJACK_PLAINTEXT_COLUMNS=users.email` lets it read the rows
 /// that aren't encrypted yet. A search finds a row as soon as the command has done it. A row is written together with its
 /// index rows, and only if nobody has changed it meanwhile. No events are dispatched, and `updated_at` stays the same.
-/// You can stop the command at any time and run it again.
+/// You can stop the command at any time and run it again. Only [values that don't
+/// open](#values-that-dont-open) are different: the application can't read them until the command has done them.
 ///
 /// If a value can't be read, or isn't one of the column's type, the command leaves the whole row unchanged. It names the
 /// row, goes on, and fails at the end. If no key opens any of the encrypted values that it looks at first, it stops
@@ -447,9 +449,12 @@ pub use laravel_waxjack_engine as engine;
 ///
 /// ## Values that don't open
 ///
-/// Some changes keep the right key from opening a value. If you know which change it was, tell the command. It tries this
-/// only for values that don't open as they should, encrypts them as the model says now, and brings their indexes up to
-/// date. It still leaves the others alone.
+/// Some changes keep the right key from opening a value. Then the application can't read the value, a query fails if one
+/// of its rows has such a value, and a search doesn't find it. So plan such a change for a time when nobody uses the
+/// table. A renamed table needs none, if the model keeps the old name with `#[waxjack(table = "users")]`.
+///
+/// If you know which change it was, tell the command. It tries this only for values that don't open as they should,
+/// encrypts them as the model says now, and brings their indexes up to date. It still leaves the others alone.
 ///
 /// | What has happened | Option |
 /// |---|---|

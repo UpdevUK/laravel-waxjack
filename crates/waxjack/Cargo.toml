@@ -9,21 +9,46 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+inventory = "0.3"
 laravel = { package = "laravel-rust", version = "0.7", default-features = false, features = ["database"] }
 laravel-waxjack-engine.workspace = true
 laravel-waxjack-macros.workspace = true
 thiserror.workspace = true
+tracing = { version = "0.1", default-features = false }
 zeroize.workspace = true
 
 [dev-dependencies]
+serde_json = "1"
 tokio = { version = "1", features = ["macros", "rt", "time"] }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
+trybuild = "1"
+
+[[test]]
+name = "columns"
+required-features = ["database-sqlite"]
 
 [[test]]
 name = "configuration"
 required-features = ["database-sqlite"]
 
 [[test]]
+name = "derive"
+required-features = ["database-sqlite"]
+
+[[test]]
+name = "mistakes"
+required-features = ["database-sqlite"]
+
+[[test]]
+name = "plaintext"
+required-features = ["database-sqlite"]
+
+[[test]]
 name = "schema"
+required-features = ["database-sqlite"]
+
+[[test]]
+name = "shared_morph_name"
 required-features = ["database-sqlite"]
 
 # The application picks its database. A default here would be forced on every application, because Cargo unifies

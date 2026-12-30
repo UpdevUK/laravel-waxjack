@@ -75,7 +75,10 @@ pub struct WaxjackConfig {
     /// index can't get apart.
     #[env("WAXJACK_REQUIRE_TRANSACTION", default = true)]
     pub require_transaction: bool,
-    /// Columns, such as `users.email`, whose plaintext may still be read while a table is being encrypted.
+    /// Columns, such as `users.email`, whose plaintext may still be read while a table is being encrypted. What a model
+    /// writes is encrypted all the same.
+    ///
+    /// A column of bytes can't be read before it's encrypted, because its text doesn't tell which bytes it stands for.
     #[env("WAXJACK_PLAINTEXT_COLUMNS", separator = ",")]
     pub plaintext_columns: Vec<String>,
     /// The prefixes of custom backends that are no longer configured, such as `kms1:`. Their values are never taken

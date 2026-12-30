@@ -1,0 +1,41 @@
+error: name the type of the value and the column, as in `Ciphered<String, UserEmail>`
+ --> tests/mistakes/no_marker.rs:9:16
+  |
+9 |     pub email: Ciphered<String>,
+  |                ^^^^^^^^^^^^^^^^
+
+error[E0107]: struct takes 2 generic arguments but 1 generic argument was supplied
+ --> tests/mistakes/no_marker.rs:9:16
+  |
+9 |     pub email: Ciphered<String>,
+  |                ^^^^^^^^ ------ supplied 1 generic argument
+  |                |
+  |                expected 2 generic arguments
+  |
+note: struct defined here, with 2 generic parameters: `T`, `S`
+ --> src/value.rs
+  |
+  | pub struct Ciphered<T: Plaintext, S> {
+  |            ^^^^^^^^ -             -
+help: add missing generic argument
+  |
+9 |     pub email: Ciphered<String, S>,
+  |                               +++
+
+error[E0107]: struct takes 2 generic arguments but 1 generic argument was supplied
+ --> tests/mistakes/no_marker.rs:9:16
+  |
+9 |     pub email: Ciphered<String>,
+  |                ^^^^^^^^ ------ supplied 1 generic argument
+  |                |
+  |                expected 2 generic arguments
+  |
+note: struct defined here, with 2 generic parameters: `T`, `S`
+ --> src/value.rs
+  |
+  | pub struct Ciphered<T: Plaintext, S> {
+  |            ^^^^^^^^ -             -
+help: add missing generic argument
+  |
+9 |     pub email: Ciphered<String, _>,
+  |                               +++

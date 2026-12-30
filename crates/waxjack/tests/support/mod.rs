@@ -1,36 +1,48 @@
 //! Runs each test on SQLite, PostgreSQL, MySQL and MariaDB.
+#![allow(
+    dead_code,
+    unused_imports,
+    unused_macros,
+    reason = "each test binary uses a part of it"
+)]
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use laravel::Application;
 use laravel::config::database::{ConnectionConfig, Database};
 use laravel::db::{AssertSqlSafe, DatabaseManager};
+use laravel::foundation::ApplicationBuilder;
+use laravel_waxjack::WaxjackServiceProvider;
 
 /// Turns test functions into one test per database. Each gets an empty database of its own.
 ///
 /// The servers come from `LARAVEL_TEST_POSTGRES_URL`, `LARAVEL_TEST_MYSQL_URL` and `LARAVEL_TEST_MARIADB_URL`. Their
 /// tests are ignored by default, so that `cargo test` works without a server. The tests create and drop databases
 /// whose names start with `waxjack_test_`.
+///
+/// `with crate::function;` before the tests names the function that makes the application, if it isn't [`app`].
 macro_rules! on_each_database {
     ($($test:ident)*) => {
+        $crate::support::on_each_database!(with $crate::support::app; $($test)*);
+    };
+    (with $app:path; $($test:ident)*) => {
         mod sqlite {
             $(
                 #[tokio::test]
                 async fn $test() -> laravel::Result<()> {
-                    let app = $crate::support::app($crate::support::sqlite());
-                    app.scope(super::$test).await
+                    $app($crate::support::sqlite()).scope(super::$test).await
                 }
             )*
         }
 
         $crate::support::on_each_database!(
-            @server postgres "database-postgres" "LARAVEL_TEST_POSTGRES_URL" "requires a PostgreSQL server" $($test)*);
+            @server postgres "database-postgres" "LARAVEL_TEST_POSTGRES_URL" "requires a PostgreSQL server" $app; $($test)*);
         $crate::support::on_each_database!(
-            @server mysql "database-mysql" "LARAVEL_TEST_MYSQL_URL" "requires a MySQL server" $($test)*);
+            @server mysql "database-mysql" "LARAVEL_TEST_MYSQL_URL" "requires a MySQL server" $app; $($test)*);
         $crate::support::on_each_database!(
-            @server mariadb "database-mysql" "LARAVEL_TEST_MARIADB_URL" "requires a MariaDB server" $($test)*);
+            @server mariadb "database-mysql" "LARAVEL_TEST_MARIADB_URL" "requires a MariaDB server" $app; $($test)*);
     };
-    (@server $module:ident $feature:literal $variable:literal $reason:literal $($test:ident)*) => {
+    (@server $module:ident $feature:literal $variable:literal $reason:literal $app:path; $($test:ident)*) => {
         #[cfg(feature = $feature)]
         mod $module {
             $(
@@ -39,7 +51,7 @@ macro_rules! on_each_database {
                 async fn $test() -> laravel::Result<()> {
                     let test = concat!(module_path!(), "::", stringify!($test));
                     let connection = $crate::support::empty_database($variable, test).await?;
-                    $crate::support::app(connection).scope(super::$test).await
+                    $app(connection).scope(super::$test).await
                 }
             )*
         }
@@ -47,14 +59,28 @@ macro_rules! on_each_database {
 }
 pub(crate) use on_each_database;
 
+/// The key of the tests. It protects nothing.
+pub const KEY: &str = "46414b452d544553542d4b45592d4e4f542d464f522d50524f44554354494f4e";
+
+/// A key that they had before, with the `boring` backend. It protects nothing either.
+pub const PREVIOUS_KEY: &str = "2222222222222222222222222222222222222222222222222222222222222222";
+
 pub fn app(connection: ConnectionConfig) -> Application {
+    configure(connection).create()
+}
+
+pub fn configure(connection: ConnectionConfig) -> ApplicationBuilder {
     Application::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_env("WAXJACK_KEY", KEY)
+        .with_env("WAXJACK_PREVIOUS_KEYS", format!("boring:{PREVIOUS_KEY}"))
+        .with_providers(|providers| {
+            providers.add(WaxjackServiceProvider);
+        })
         .with_config(move |config, _| {
             config.database.default = "app".into();
             config.database.add_connection("app", connection);
         })
-        .create()
 }
 
 pub fn sqlite() -> ConnectionConfig {

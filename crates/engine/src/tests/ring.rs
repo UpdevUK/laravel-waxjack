@@ -287,12 +287,62 @@ fn only_a_value_that_nothing_marks_as_ciphertext_counts_as_plaintext() {
     ];
     for text in plain {
         assert_eq!(open(&text), OpenError::NotCiphertext, "{text}");
+        assert!(!ring.is_ciphertext(&text), "{text}");
     }
 
     // The message can end up in a log, and what looks like a prefix could be private.
     let error = open(&format!("4111111111111111:{}", "A".repeat(60)));
     assert!(matches!(error, OpenError::UnknownPrefix { .. }));
     assert!(!error.to_string().contains("4111"), "{error}");
+}
+
+#[test]
+fn a_ciphertext_with_a_damaged_prefix_is_no_plaintext() {
+    let ring = ring(Arc::new(Nacl))
+        .with_retired_prefixes(["kms1:".to_owned()])
+        .unwrap();
+    let sealed = ring.seal(EMAIL, b"", b"rob@example.com").unwrap();
+    let body = sealed.strip_prefix("nacl:").unwrap();
+
+    for text in [
+        format!("\"{sealed}\""),
+        format!("'{sealed}'"),
+        format!("[\"{sealed}\"]"),
+        format!("\u{a0}{sealed}"),
+        format!("\u{200b}{sealed}"),
+        format!("\0{sealed}"),
+        format!("NACL:{body}"),
+        format!("Nacl:{body}"),
+        format!("nacl%3A{body}"),
+        format!("nacl%3a{body}"),
+        format!("'fips:{body}"),
+        format!("Kms1:{body}"),
+    ] {
+        assert_eq!(
+            ring.open(EMAIL, b"", &text).unwrap_err(),
+            OpenError::Damaged,
+            "{text:?}"
+        );
+        assert!(ring.is_ciphertext(&text), "{text:?}");
+    }
+    for text in [
+        sealed.clone(),
+        format!(" {sealed}\n"),
+        format!("kms2:{body}"),
+        "nacl:".to_owned(),
+    ] {
+        assert!(ring.is_ciphertext(&text), "{text:?}");
+    }
+    for text in [
+        body,
+        "Salt is NaCl: a compound of two elements",
+        "nacl",
+        ":",
+        "%3a",
+        "é:é",
+    ] {
+        assert!(!ring.is_ciphertext(text), "{text:?}");
+    }
 }
 
 #[test]

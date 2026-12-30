@@ -1,0 +1,11 @@
+error[E0080]: evaluation panicked: `second` is an encrypted column, but its type has another name here: write `Ciphered<..>` or `Sealed<..>` in the model
+  --> tests/mistakes/type_alias.rs:14:17
+   |
+14 |     pub second: Mail,
+   |                 ^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: `note` is an encrypted column, but its type has another name here: write `Ciphered<..>` or `Sealed<..>` in the model
+  --> tests/mistakes/type_alias.rs:16:15
+   |
+16 |     pub note: Note,
+   |               ^^^^ evaluation of `_` failed here

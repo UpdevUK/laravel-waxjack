@@ -1,0 +1,170 @@
+use std::marker::PhantomData;
+
+use laravel::model::Model;
+use thiserror::Error;
+
+/// A model with encrypted columns. [`derive@crate::Waxjack`] implements it.
+pub trait Waxjack: Model {
+    #[doc(hidden)]
+    const INDEX_TABLE: &'static str;
+}
+
+/// A model that the derive has announced, so that the service provider knows it.
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct Registration {
+    model: &'static str,
+    table: &'static str,
+    connection: Option<&'static str>,
+    morph: &'static str,
+    index_table: &'static str,
+}
+
+impl Registration {
+    /// Describes a model.
+    pub const fn new<M: Waxjack>() -> Self {
+        Self {
+            model: M::META.name,
+            table: M::META.table,
+            connection: M::META.connection,
+            morph: M::META.morph,
+            index_table: M::INDEX_TABLE,
+        }
+    }
+
+    /// Whether the index rows of the two models can't be told apart, although they belong to different tables. The rows
+    /// are on the model's own connection. MySQL doesn't tell `User` from `user`.
+    fn collides_with(&self, other: &Self, default_connection: &str) -> bool {
+        let connection = |model: &Self| model.connection.unwrap_or(default_connection);
+
+        connection(self) == connection(other)
+            && self.index_table == other.index_table
+            && self.morph.eq_ignore_ascii_case(other.morph)
+            && self.table != other.table
+    }
+}
+
+inventory::collect!(Registration);
+
+/// Two models would find, replace and delete each other's index rows.
+#[derive(Debug, Error)]
+#[error(
+    "`{}` (table `{}`) and `{}` (table `{}`) would share their rows in `{}`, because they are called `{}` and `{}` \
+     there: give one of them another name with `#[model(morph = \"..\")]`",
+    .0.model, .0.table, .1.model, .1.table, .0.index_table, .0.morph, .1.morph
+)]
+struct SharedIndexRows(&'static Registration, &'static Registration);
+
+/// Checks the models of the application against each other.
+pub(crate) fn check_models(default_connection: &str) -> laravel::Result<()> {
+    let models = || inventory::iter::<Registration>.into_iter();
+    for (position, model) in models().enumerate() {
+        if let Some(other) = models()
+            .take(position)
+            .find(|other| model.collides_with(other, default_connection))
+        {
+            return Err(SharedIndexRows(other, model).into());
+        }
+    }
+
+    Ok(())
+}
+
+/// Finds encrypted columns whose type the derive doesn't recognize. An inherent constant hides that of a trait.
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct Probe<T>(PhantomData<T>);
+
+#[doc(hidden)]
+pub trait NotEncrypted {
+    /// Whether the type is an encrypted column.
+    const IS_ENCRYPTED: bool = false;
+}
+
+impl<T> NotEncrypted for Probe<T> {}
+
+macro_rules! encrypted {
+    ($([$($bound:tt)*] $type:ty;)*) => {$(
+        impl<$($bound)*> Probe<$type> {
+            /// Whether the type is an encrypted column.
+            pub const IS_ENCRYPTED: bool = true;
+        }
+    )*};
+}
+
+encrypted! {
+    [T: crate::Plaintext, S] crate::Ciphered<T, S>;
+    [T: crate::Plaintext, S] Option<crate::Ciphered<T, S>>;
+    [T, S] crate::Sealed<T, S>;
+    [T, S] Option<crate::Sealed<T, S>>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Registration;
+
+    const USER: Registration = Registration {
+        model: "User",
+        table: "users",
+        connection: None,
+        morph: "user",
+        index_table: "blind_indexes",
+    };
+
+    #[test]
+    fn models_collide_only_if_nothing_tells_their_rows_apart() {
+        let member = Registration {
+            table: "members",
+            ..USER
+        };
+        for (other, collides) in [
+            (Registration { ..member }, true),
+            (
+                Registration {
+                    morph: "User",
+                    ..member
+                },
+                true,
+            ),
+            (
+                Registration {
+                    connection: Some("app"),
+                    ..member
+                },
+                true,
+            ),
+            (Registration { ..USER }, false),
+            (
+                Registration {
+                    connection: Some("app"),
+                    ..USER
+                },
+                false,
+            ),
+            (
+                Registration {
+                    morph: "member",
+                    ..member
+                },
+                false,
+            ),
+            (
+                Registration {
+                    connection: Some("landlord"),
+                    ..member
+                },
+                false,
+            ),
+            (
+                Registration {
+                    index_table: "member_indexes",
+                    ..member
+                },
+                false,
+            ),
+        ] {
+            assert_eq!(USER.collides_with(&other, "app"), collides, "{other:?}");
+            assert_eq!(other.collides_with(&USER, "app"), collides, "{other:?}");
+        }
+    }
+}

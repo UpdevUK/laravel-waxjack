@@ -72,7 +72,7 @@ where
 #[diagnostic::on_unimplemented(
     message = "a compound index can't cover a `{Self}`",
     label = "expected text, bytes, an integer, a boolean, a `Date`, a `Uuid` or a `Ulid`",
-    note = "for an enum, write `impl laravel_waxjack::IndexedEnum for ..`",
+    note = "for an enum, write `impl waxjack::IndexedEnum for ..`",
     note = "floats, decimals and times have several forms as text, and PHP's depends on the server, so two of them can \
             disagree about the index"
 )]
@@ -121,8 +121,8 @@ parts! {
 /// ```
 /// use laravel::Enum;
 /// use laravel::model::model;
-/// use laravel_waxjack::{Ciphered, IndexedEnum, Waxjack};
 /// use serde::{Deserialize, Serialize};
+/// use waxjack::{Ciphered, IndexedEnum, Waxjack};
 ///
 /// #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Enum)]
 /// #[serde(rename_all = "snake_case")]

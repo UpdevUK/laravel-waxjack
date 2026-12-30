@@ -1,6 +1,6 @@
 use laravel::model::model;
 use laravel::validation::Rule;
-use laravel_waxjack::{BlindIndex, Ciphered, EncryptedUnique, Waxjack};
+use waxjack::{BlindIndex, Ciphered, EncryptedUnique, Waxjack};
 
 #[model(hooks)]
 #[derive(Waxjack)]

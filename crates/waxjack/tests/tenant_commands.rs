@@ -12,12 +12,12 @@ use laravel::db::{self, Driver, Values, col, values};
 use laravel::model::model;
 use laravel::str::{Ulid, Uuid};
 use laravel::{Application, Enum};
-use laravel_waxjack::engine::{Boring, KeyRing, RootKey, Suite};
-use laravel_waxjack::{
-    Ciphered, IndexedEnum, KeyType, TenantKeyProvider, Waxjack, WaxjackConfig, blind_indexes, for_tenant, key_ring,
-};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
+use waxjack::engine::{Boring, KeyRing, RootKey, Suite};
+use waxjack::{
+    Ciphered, IndexedEnum, KeyType, TenantKeyProvider, Waxjack, WaxjackConfig, blind_indexes, for_tenant, key_ring,
+};
 
 use crate::support::commands::{run, set_app};
 use crate::support::{index_rows, on_each_database};
@@ -280,7 +280,7 @@ async fn a_check_looks_at_the_rows_of_its_tenant() -> laravel::Result<()> {
 
 async fn one_key_becomes_one_for_each_tenant() -> laravel::Result<()> {
     create_tables().await?;
-    let place = laravel_waxjack::engine::Place {
+    let place = waxjack::engine::Place {
         table: "patients",
         column: "name",
     };
@@ -424,7 +424,7 @@ async fn a_key_of_another_tenant_is_noticed() -> laravel::Result<()> {
 
     // With one that can be read, the others are named.
     db::table("patients").filter(col("id").eq(1)).delete().await?;
-    let place = laravel_waxjack::engine::Place {
+    let place = waxjack::engine::Place {
         table: "patients",
         column: "name",
     };
@@ -470,7 +470,7 @@ async fn a_tenant_is_not_mixed_up_with_one_in_other_case() -> laravel::Result<()
     assert!(stored().await?[1].2.starts_with("brng:"));
 
     // A wrong key is noticed too, however many rows of the first one are around.
-    let place = laravel_waxjack::engine::Place {
+    let place = waxjack::engine::Place {
         table: "patients",
         column: "name",
     };

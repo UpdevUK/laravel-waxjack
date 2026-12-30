@@ -9,8 +9,8 @@ use laravel::config::app::Environment;
 use laravel::config::database::ConnectionConfig;
 use laravel::db;
 use laravel::model::{Changes, Draft, Hooks, create, model, update};
-use laravel_waxjack::{Ciphered, KeyType, Waxjack, before_create, before_delete, before_update, blind_indexes};
 use support::index_rows;
+use waxjack::{Ciphered, KeyType, Waxjack, before_create, before_delete, before_update, blind_indexes};
 
 support::on_each_database! {
     with crate::application;

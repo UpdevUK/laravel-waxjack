@@ -6,7 +6,7 @@
 //! ```
 //! use laravel::db;
 //! use laravel::model::{create, model};
-//! use laravel_waxjack::{Ciphered, Waxjack};
+//! use waxjack::{Ciphered, Waxjack};
 //!
 //! #[model(hooks)]
 //! #[derive(Waxjack)]
@@ -31,7 +31,7 @@
 //! # Install
 //!
 //! ```sh
-//! cargo add laravel-waxjack
+//! cargo add waxjack
 //! laravel waxjack:generate-key
 //! ```
 //!
@@ -89,20 +89,20 @@ mod value;
 
 // The test helpers are shared with the integration tests, which know this crate by its name.
 #[cfg(all(test, feature = "database-sqlite"))]
-extern crate self as laravel_waxjack;
+extern crate self as waxjack;
 
 #[cfg(all(test, feature = "database-sqlite"))]
 #[path = "../tests/support/mod.rs"]
 mod support;
 
 /// Keys, ciphers and blind index hashes, for key providers and backends of the application's own.
-pub use laravel_waxjack_engine as engine;
+pub use waxjack_engine as engine;
 
 /// Makes the encrypted columns of a model work. Put it under `#[model(hooks)]`.
 ///
 /// ```
 /// use laravel::model::model;
-/// use laravel_waxjack::{Ciphered, Waxjack};
+/// use waxjack::{Ciphered, Waxjack};
 ///
 /// #[model(hooks)]
 /// #[derive(Waxjack)]
@@ -138,7 +138,7 @@ pub use laravel_waxjack_engine as engine;
 ///
 /// ```
 /// # use laravel::model::model;
-/// # use laravel_waxjack::{Ciphered, Waxjack};
+/// # use waxjack::{Ciphered, Waxjack};
 /// # #[model(hooks)]
 /// # #[derive(Waxjack)]
 /// # pub struct User { pub id: i64, #[serde(skip)] #[blind_index(email_index)] pub email: Ciphered<String, UserEmail> }
@@ -209,7 +209,7 @@ pub use laravel_waxjack_engine as engine;
 ///
 /// ```no_run
 /// # use laravel::model::{create, model};
-/// # use laravel_waxjack::{Ciphered, Waxjack};
+/// # use waxjack::{Ciphered, Waxjack};
 /// # #[model(hooks)]
 /// # #[derive(Waxjack)]
 /// # pub struct User { pub id: i64, #[serde(skip)] #[blind_index(email_index)] pub email: Ciphered<String, UserEmail> }
@@ -232,7 +232,7 @@ pub use laravel_waxjack_engine as engine;
 ///
 /// ```
 /// # use laravel::model::model;
-/// # use laravel_waxjack::{Ciphered, Waxjack};
+/// # use waxjack::{Ciphered, Waxjack};
 /// #[model(hooks)]
 /// #[derive(Waxjack)]
 /// #[blind_index(name_and_town(columns(last_name(lowercase), town), bits = 64))]
@@ -268,8 +268,8 @@ pub use laravel_waxjack_engine as engine;
 ///
 /// ```
 /// # use laravel::model::model;
-/// # use laravel_waxjack::{Ciphered, Waxjack};
 /// use laravel::str::Ulid;
+/// # use waxjack::{Ciphered, Waxjack};
 ///
 /// #[model(hooks)]
 /// #[derive(Waxjack)]
@@ -293,7 +293,7 @@ pub use laravel_waxjack_engine as engine;
 /// ```
 /// # use laravel::db;
 /// # use laravel::model::{model, update};
-/// # use laravel_waxjack::{Ciphered, Waxjack, secret};
+/// # use waxjack::{Ciphered, Waxjack, secret};
 /// # #[model(hooks)]
 /// # #[derive(Waxjack)]
 /// # pub struct Patient {
@@ -354,8 +354,8 @@ pub use laravel_waxjack_engine as engine;
 /// ```
 /// use laravel::db::Json;
 /// # use laravel::model::{create, model};
-/// # use laravel_waxjack::{Ciphered, Waxjack, secret};
 /// use serde::{Deserialize, Serialize};
+/// # use waxjack::{Ciphered, Waxjack, secret};
 ///
 /// #[derive(Clone, PartialEq, Serialize, Deserialize)]
 /// pub struct Profile {
@@ -571,7 +571,7 @@ pub use laravel_waxjack_engine as engine;
 ///   column.
 /// - `bind`, `aad` and `literal`: what its values are bound to. See above.
 /// - `leaves`, `clear` and `strict`: which keys of a JSON document are encrypted. See above.
-pub use laravel_waxjack_macros::Waxjack;
+pub use waxjack_macros::Waxjack;
 
 pub use bound::{BoundSpec, RowValue};
 pub use column::ColumnSpec;

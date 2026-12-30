@@ -11,11 +11,11 @@ use laravel::Application;
 use laravel::config::database::ConnectionConfig;
 use laravel::db::{self, Json, col, values};
 use laravel::model::{Fill, create, model, row, update};
-use laravel_waxjack::engine::{Boring, JsonKey, JsonPath, KeyRing, OpenError, Place, RootKey, Suite};
-use laravel_waxjack::{Ciphered, KeyType, Sealed, Waxjack, blind_indexes, key_ring, secret, sync};
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
+use waxjack::engine::{Boring, JsonKey, JsonPath, KeyRing, OpenError, Place, RootKey, Suite};
+use waxjack::{Ciphered, KeyType, Sealed, Waxjack, blind_indexes, key_ring, secret, sync};
 
 support::on_each_database! {
     documents_from_php_are_read

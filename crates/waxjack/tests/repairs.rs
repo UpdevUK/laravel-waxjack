@@ -12,11 +12,11 @@ use laravel::db::{self, Connection, Driver, Json, Values, col, values};
 use laravel::model::{create, model};
 use laravel::str::Uuid;
 use laravel::time::civil::Date;
-use laravel_waxjack::engine::{Backend, Binding, Boring, JsonKey, JsonPath, KeyRing, Nacl, Place, RootKey, Suite};
-use laravel_waxjack::{Ciphered, KeyType, Waxjack, blind_indexes, secret};
 use serde_json::{Value, json};
 use support::commands::{run, set_app};
 use support::{KEY, PREVIOUS_KEY, index_rows};
+use waxjack::engine::{Backend, Binding, Boring, JsonKey, JsonPath, KeyRing, Nacl, Place, RootKey, Suite};
+use waxjack::{Ciphered, KeyType, Waxjack, blind_indexes, secret};
 
 support::on_each_database! {
     with crate::application;
@@ -203,7 +203,7 @@ async fn stored(table: &str, columns: [&str; 2]) -> laravel::Result<Vec<(String,
     db::table(table).order_by(col("id")).select(columns).get().await
 }
 
-fn text_of(document: &Ciphered<Json<Value>, impl laravel_waxjack::ColumnSpec<Value = Json<Value>>>) -> &str {
+fn text_of(document: &Ciphered<Json<Value>, impl waxjack::ColumnSpec<Value = Json<Value>>>) -> &str {
     document.0["ssn"].as_str().unwrap()
 }
 

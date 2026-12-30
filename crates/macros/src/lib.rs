@@ -1,4 +1,4 @@
-//! The derive macro of `laravel-waxjack`. Use it through that crate.
+//! The derive macro of `waxjack`. Use it through that crate.
 
 use proc_macro::TokenStream;
 use syn::{DeriveInput, parse_macro_input};
@@ -9,7 +9,7 @@ mod index;
 mod leaves;
 mod parse;
 
-/// Makes the encrypted columns of a model work. The documentation is in `laravel-waxjack`.
+/// Makes the encrypted columns of a model work. The documentation is in `waxjack`.
 #[proc_macro_derive(Waxjack, attributes(waxjack, encrypted, blind_index))]
 pub fn derive_waxjack(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);

@@ -14,7 +14,7 @@ use laravel::Application;
 use laravel::config::database::{ConnectionConfig, Database};
 use laravel::db::{self, AssertSqlSafe, Connection, DatabaseManager, FromRow, col};
 use laravel::foundation::ApplicationBuilder;
-use laravel_waxjack::WaxjackServiceProvider;
+use waxjack::WaxjackServiceProvider;
 
 /// Turns test functions into one test per database. Each gets an empty database of its own.
 ///

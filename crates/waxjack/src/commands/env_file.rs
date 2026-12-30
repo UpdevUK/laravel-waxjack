@@ -355,7 +355,7 @@ mod tests {
 
     impl Directory {
         fn new(test: &str) -> Self {
-            let path = std::env::temp_dir().join(format!("laravel-waxjack-{}-{test}", std::process::id()));
+            let path = std::env::temp_dir().join(format!("waxjack-{}-{test}", std::process::id()));
             fs::create_dir_all(&path).unwrap();
 
             Self(path)

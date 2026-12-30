@@ -6,8 +6,8 @@ mod support;
 
 use laravel::db;
 use laravel::model::{create, model, update};
-use laravel_waxjack::{Ciphered, KeyType, Waxjack, blind_indexes, sync};
 use support::commands::{run, set_app};
+use waxjack::{Ciphered, KeyType, Waxjack, blind_indexes, sync};
 
 #[model(hooks)]
 #[derive(Waxjack)]

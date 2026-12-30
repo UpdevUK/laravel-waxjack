@@ -1,6 +1,6 @@
 use laravel::db;
 use laravel::model::model;
-use laravel_waxjack::{Ciphered, Waxjack};
+use waxjack::{Ciphered, Waxjack};
 
 #[model(hooks)]
 #[derive(Waxjack)]

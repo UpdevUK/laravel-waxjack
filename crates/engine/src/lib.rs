@@ -1,7 +1,7 @@
 //! The encryption and blind indexes of [Waxjack](https://github.com/UpdevUK/laravel-waxjack), without the framework, in
 //! the formats of [CipherSweet](https://github.com/paragonie/ciphersweet).
 //!
-//! Applications use the `laravel-waxjack` crate, which builds on this one.
+//! Applications use the `waxjack` crate, which builds on this one.
 //!
 //! Every construction here is CipherSweet's own, built from the RustCrypto crates. The unit tests compare the output
 //! with what `paragonie/ciphersweet` 4.12.0 writes.
@@ -9,7 +9,7 @@
 //! ```
 //! use std::sync::Arc;
 //!
-//! use laravel_waxjack_engine::{KeyRing, Nacl, Place, RootKey, Suite};
+//! use waxjack_engine::{KeyRing, Nacl, Place, RootKey, Suite};
 //!
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
 //! let ring = KeyRing::new(Suite::new(Arc::new(Nacl), RootKey::generate()?), []);

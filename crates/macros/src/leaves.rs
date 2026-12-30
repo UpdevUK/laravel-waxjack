@@ -227,7 +227,7 @@ impl Step {
 
 impl Keys {
     pub(crate) fn expand(&self) -> TokenStream {
-        let private = quote!(::laravel_waxjack::__private);
+        let private = quote!(::waxjack::__private);
         let listed = self.listed.iter().map(|key| {
             let steps = key.steps.iter().map(|step| match step {
                 Step::Key(key) => quote!(#private::Step::Key(#key)),

@@ -7,8 +7,8 @@ use std::{env, fs};
 
 use laravel::Application;
 use laravel::testing::MakesConsoleRequests;
-use laravel_waxjack::engine::{Place, RootKey};
-use laravel_waxjack::{WaxjackServiceProvider, key_ring};
+use waxjack::engine::{Place, RootKey};
+use waxjack::{WaxjackServiceProvider, key_ring};
 
 const KEY: &str = "WAXJACK_KEY";
 const PREVIOUS_KEYS: &str = "WAXJACK_PREVIOUS_KEYS";

@@ -1,6 +1,6 @@
 use laravel::db::FromRow;
 use laravel::model::model;
-use laravel_waxjack::{Ciphered, Sealed, Waxjack};
+use waxjack::{Ciphered, Sealed, Waxjack};
 
 #[model(hooks)]
 #[derive(Waxjack)]

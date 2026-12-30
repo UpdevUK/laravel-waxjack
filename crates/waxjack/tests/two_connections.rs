@@ -9,7 +9,7 @@ use laravel::config::database::ConnectionConfig;
 use laravel::db;
 use laravel::model::{create, model};
 use laravel::testing::MakesConsoleRequests;
-use laravel_waxjack::{Ciphered, KeyType, Waxjack, blind_indexes};
+use waxjack::{Ciphered, KeyType, Waxjack, blind_indexes};
 
 #[model(hooks)]
 #[derive(Waxjack)]

@@ -14,11 +14,11 @@ use laravel::db::{self, Values, col, values};
 use laravel::foundation::ApplicationBuilder;
 use laravel::model::{create, model, update};
 use laravel::task;
-use laravel_waxjack::engine::{
+use waxjack::engine::{
     Backend, Boring, FieldKey, FipsAlgorithms, IndexError, IndexKey, KeyRing, Nacl, OpenError, Place, RootKey,
     SealError, SlowCost, Suite,
 };
-use laravel_waxjack::{
+use waxjack::{
     Ciphered, Sealed, TenantKeyProvider, Waxjack, WaxjackConfig, active_tenant, blind_indexes, for_tenant, key_ring,
     secret, sync,
 };
@@ -102,7 +102,7 @@ async fn create_tables() -> laravel::Result<()> {
     connection
         .schema()
         .create("blind_indexes", |table| {
-            blind_indexes(table, laravel_waxjack::KeyType::Integer);
+            blind_indexes(table, waxjack::KeyType::Integer);
         })
         .await
 }

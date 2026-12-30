@@ -131,7 +131,7 @@ impl<T: Plaintext, S: ColumnSpec<Value = T>> Ciphered<T, S> {
     ///
     /// ```
     /// # use laravel::model::{model, update};
-    /// # use laravel_waxjack::{Ciphered, Waxjack};
+    /// # use waxjack::{Ciphered, Waxjack};
     /// # #[model(hooks)]
     /// # #[derive(Waxjack)]
     /// # pub struct User { pub id: i64, #[serde(skip)] pub email: Ciphered<String, UserEmail> }
@@ -220,9 +220,9 @@ impl<T: Plaintext, S> Drop for Ciphered<T, S> {
 ///
 /// ```
 /// # use laravel::model::model;
-/// # use laravel_waxjack::{Ciphered, Waxjack};
 /// use laravel::db::{self, FromRow};
-/// use laravel_waxjack::Sealed;
+/// # use waxjack::{Ciphered, Waxjack};
+/// use waxjack::Sealed;
 ///
 /// # #[model(hooks)]
 /// # #[derive(Waxjack)]

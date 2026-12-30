@@ -16,10 +16,8 @@ use laravel::model::{self, Created, create, model};
 use laravel::queue::{Queueable, job};
 use laravel::session::Session;
 use laravel::testing::{MakesHttpRequests, RunsJobs};
-use laravel_waxjack::engine::{Boring, KeyRing, RootKey, Suite};
-use laravel_waxjack::{
-    Ciphered, KeyType, TenantKeyProvider, Waxjack, WaxjackConfig, active_tenant, blind_indexes, for_tenant,
-};
+use waxjack::engine::{Boring, KeyRing, RootKey, Suite};
+use waxjack::{Ciphered, KeyType, TenantKeyProvider, Waxjack, WaxjackConfig, active_tenant, blind_indexes, for_tenant};
 
 #[model(hooks)]
 #[derive(Waxjack, Authenticatable)]

@@ -11,7 +11,7 @@ use laravel::config::database::ConnectionConfig;
 use laravel::db::{self, values};
 use laravel::event::Event;
 use laravel::model::{Changes, Created, Draft, HasMany, Hooks, Updated, create, model, update};
-use laravel_waxjack::{Ciphered, KeyType, Sealed, Waxjack, before_create, before_update, blind_indexes, secret};
+use waxjack::{Ciphered, KeyType, Sealed, Waxjack, before_create, before_update, blind_indexes, secret};
 
 support::on_each_database! { with crate::app;
     hooks_and_listeners_see_plain_values

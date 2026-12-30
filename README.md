@@ -13,12 +13,12 @@ Waxjack does for Laravel for Rust what [spatie/laravel-ciphersweet](https://gith
 Add the package, and register it in `src/app.rs`:
 
 ```sh
-cargo add laravel-waxjack
+cargo add waxjack
 ```
 
 ```rust
 .with_providers(|providers| {
-    providers.add(laravel_waxjack::WaxjackServiceProvider);
+    providers.add(waxjack::WaxjackServiceProvider);
 })
 ```
 
@@ -44,7 +44,7 @@ Encrypted columns are text columns, and `blind_indexes` holds the hashes for sea
 
 ```rust
 use laravel::db::Transaction;
-use laravel_waxjack::{KeyType, blind_indexes};
+use waxjack::{KeyType, blind_indexes};
 
 pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     tx.schema()
@@ -66,7 +66,7 @@ The type of a field says that its column is encrypted. You choose the names `Cus
 ```rust
 use laravel::db;
 use laravel::model::{create, model};
-use laravel_waxjack::{Ciphered, Waxjack, secret};
+use waxjack::{Ciphered, Waxjack, secret};
 
 #[model(hooks)]
 #[derive(Waxjack)]
@@ -111,7 +111,7 @@ pub async fn remove(customer: Customer) -> laravel::Result<()> {
 
 - [The guide](https://github.com/UpdevUK/laravel-waxjack/blob/main/docs/guide.md): models, searches, validation, logins, existing tables, new keys, tenants and tests.
 - [Coming from PHP](https://github.com/UpdevUK/laravel-waxjack/blob/main/docs/from-php.md): what the PHP features are called here, how to move an application or share its tables, and every difference.
-- [The reference](https://docs.rs/laravel-waxjack), with all options and their limits.
+- [The reference](https://docs.rs/waxjack), with all options and their limits.
 
 ## Requirements
 
@@ -122,9 +122,9 @@ pub async fn remove(customer: Customer) -> laravel::Result<()> {
 
 | Crate | Purpose |
 |---|---|
-| `laravel-waxjack` | The package that applications add |
-| `laravel-waxjack-macros` | Its derive macro |
-| `laravel-waxjack-engine` | Encryption and blind indexes, without the framework |
+| `waxjack` | The package that applications add |
+| `waxjack-macros` | Its derive macro |
+| `waxjack-engine` | Encryption and blind indexes, without the framework |
 
 ## Name
 

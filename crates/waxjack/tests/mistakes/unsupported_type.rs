@@ -1,4 +1,4 @@
-use laravel_waxjack::Plaintext;
+use waxjack::Plaintext;
 
 fn is_supported<T: Plaintext>() {}
 

@@ -11,8 +11,8 @@ use laravel::config::database::ConnectionConfig;
 use laravel::db::{self, col};
 use laravel::model::{Changes, Draft, Hooks, create, model, update};
 use laravel::{Application, Enum};
-use laravel_waxjack::engine::{Boring, KeyRing, RootKey, Suite};
-use laravel_waxjack::{
+use waxjack::engine::{Boring, KeyRing, RootKey, Suite};
+use waxjack::{
     Ciphered, IndexedEnum, KeyType, TenantKeyProvider, Waxjack, WaxjackConfig, before_create, before_update,
     blind_indexes, for_tenant, secret, sync,
 };

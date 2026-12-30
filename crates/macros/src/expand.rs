@@ -38,9 +38,9 @@ pub(crate) fn model(model: &Model<'_>) -> TokenStream {
         .map(|column| {
             let sources: Vec<_> = sources(column).collect();
             let draft = unused_if(sources.is_empty(), quote!(draft));
-            let from_draft = sources.iter().map(
-                |source| quote_spanned!(source.span()=> ::laravel_waxjack::__private::source_of(draft, Self::#source)?),
-            );
+            let from_draft = sources
+                .iter()
+                .map(|source| quote_spanned!(source.span()=> ::waxjack::__private::source_of(draft, Self::#source)?));
             let from_model = sources.iter().map(|source| self::source(&quote!(self), source));
 
             (
@@ -56,7 +56,7 @@ pub(crate) fn model(model: &Model<'_>) -> TokenStream {
             .map(|field| {
                 let ty = model.type_of(field);
 
-                quote!(::laravel_waxjack::__private::is_changed::<#ty>(&self.#field, changes.old(Self::#field)))
+                quote!(::waxjack::__private::is_changed::<#ty>(&self.#field, changes.old(Self::#field)))
             })
             .reduce(|one, other| quote!(#one || #other))
     });
@@ -99,15 +99,15 @@ pub(crate) fn model(model: &Model<'_>) -> TokenStream {
             #[allow(clippy::unused_async_trait_impl)]
             impl ::laravel::model::Hooks for #ident {
                 async fn creating(draft: &mut ::laravel::model::Draft<Self>) -> ::laravel::Result<()> {
-                    ::laravel_waxjack::before_create(draft)
+                    ::waxjack::before_create(draft)
                 }
 
                 async fn updating(&mut self, changes: &::laravel::model::Changes<Self>) -> ::laravel::Result<()> {
-                    ::laravel_waxjack::before_update(self, changes).await
+                    ::waxjack::before_update(self, changes).await
                 }
 
                 async fn deleting(&self) -> ::laravel::Result<()> {
-                    ::laravel_waxjack::before_delete(self)
+                    ::waxjack::before_delete(self)
                 }
             }
         }
@@ -117,26 +117,26 @@ pub(crate) fn model(model: &Model<'_>) -> TokenStream {
         #(#columns)*
 
         #[automatically_derived]
-        impl ::laravel_waxjack::Waxjack for #ident {
+        impl ::waxjack::Waxjack for #ident {
             const INDEX_TABLE: &'static str = #index_table;
 
-            const COLUMNS: &'static [::laravel_waxjack::__private::AnyColumn] =
-                &[#(::laravel_waxjack::__private::AnyColumn::of::<#types>()),*];
+            const COLUMNS: &'static [::waxjack::__private::AnyColumn] =
+                &[#(::waxjack::__private::AnyColumn::of::<#types>()),*];
 
-            const INDEXES: &'static [::laravel_waxjack::__private::Index<Self>] = &[#(#indexes),*];
+            const INDEXES: &'static [::waxjack::__private::Index<Self>] = &[#(#indexes),*];
 
-            const BOUND: &'static [::laravel_waxjack::__private::BoundColumn<Self>] = &[#(#bound),*];
+            const BOUND: &'static [::waxjack::__private::BoundColumn<Self>] = &[#(#bound),*];
 
             const SHARED_WITH_PHP: bool = #is_shared;
 
-            const TENANT: ::std::option::Option<::laravel_waxjack::__private::TenantColumn<Self>> = #tenant;
+            const TENANT: ::std::option::Option<::waxjack::__private::TenantColumn<Self>> = #tenant;
 
             fn __query() -> ::laravel::db::Builder<Self> {
                 Self::query()
             }
 
             fn __seal_again(draft: &mut ::laravel::model::Draft<Self>) -> ::laravel::Result<()> {
-                #(::laravel_waxjack::__private::seal_again(draft, Self::#fields, #of_draft)?;)*
+                #(::waxjack::__private::seal_again(draft, Self::#fields, #of_draft)?;)*
                 ::std::result::Result::Ok(())
             }
 
@@ -144,7 +144,7 @@ pub(crate) fn model(model: &Model<'_>) -> TokenStream {
                 let mut is_written = false;
                 #(
                     let is_touched = #are_touched;
-                    is_written |= ::laravel_waxjack::__private::settle(
+                    is_written |= ::waxjack::__private::settle(
                         &mut self.#fields,
                         changes.old(Self::#fields),
                         is_touched,
@@ -161,8 +161,8 @@ pub(crate) fn model(model: &Model<'_>) -> TokenStream {
 
         #hooks
 
-        ::laravel_waxjack::__private::inventory::submit! {
-            ::laravel_waxjack::__private::Registration::new::<#ident>()
+        ::waxjack::__private::inventory::submit! {
+            ::waxjack::__private::Registration::new::<#ident>()
         }
 
         #(#checks)*
@@ -204,7 +204,7 @@ fn column(model: &Model<'_>, column: &Column<'_>) -> TokenStream {
     .map(|row| {
         quote! {
             #[automatically_derived]
-            impl ::laravel_waxjack::BoundSpec for #marker {
+            impl ::waxjack::BoundSpec for #marker {
                 type Row = #row;
             }
         }
@@ -217,14 +217,14 @@ fn column(model: &Model<'_>, column: &Column<'_>) -> TokenStream {
         #vis struct #marker;
 
         #[automatically_derived]
-        impl ::laravel_waxjack::ColumnSpec for #marker {
+        impl ::waxjack::ColumnSpec for #marker {
             type Value = #value;
 
-            const FIELD: ::laravel_waxjack::__private::Field = ::laravel_waxjack::__private::Field {
+            const FIELD: ::waxjack::__private::Field = ::waxjack::__private::Field {
                 model: #meta.name,
                 table: #meta.table,
                 column: #ident::#field.name(),
-                place: ::laravel_waxjack::engine::Place {
+                place: ::waxjack::engine::Place {
                     table: #key_table,
                     column: #key_column,
                 },
@@ -235,7 +235,7 @@ fn column(model: &Model<'_>, column: &Column<'_>) -> TokenStream {
         }
 
         // The compiler checks the names in this one, even if nothing uses the column.
-        const _: ::laravel_waxjack::engine::Binding = #binding;
+        const _: ::waxjack::engine::Binding = #binding;
 
         #row
     }
@@ -246,12 +246,12 @@ fn json_checks(column: &Column<'_>) -> TokenStream {
     let ty = column.value;
     let has_keys = column.options.keys.iter().map(|keys| {
         quote_spanned! {keys.span()=>
-            const _: () = ::laravel_waxjack::__private::has_keys::<#ty>();
+            const _: () = ::waxjack::__private::has_keys::<#ty>();
         }
     });
     let has_index = column.indexes.iter().map(|index| {
         quote_spanned! {index.name.span()=>
-            const _: () = ::laravel_waxjack::__private::has_index::<#ty>();
+            const _: () = ::waxjack::__private::has_index::<#ty>();
         }
     });
 
@@ -278,7 +278,7 @@ fn unused_if(is_unused: bool, name: TokenStream) -> TokenStream {
 
 /// The value of a column that another one is bound to. An error about its type points to the name in the attribute.
 fn source(model: &TokenStream, source: &Ident) -> TokenStream {
-    quote_spanned!(source.span()=> ::laravel_waxjack::__private::source(&#model.#source)?)
+    quote_spanned!(source.span()=> ::waxjack::__private::source(&#model.#source)?)
 }
 
 /// The description of a plain column that an attribute names.
@@ -288,7 +288,7 @@ fn described(model: &Model<'_>, source: &Ident) -> TokenStream {
     let ty = at(source.span(), model.type_of(source).to_token_stream());
 
     quote_spanned! {source.span()=>
-        ::laravel_waxjack::__private::Source::of::<#ty>(#ident::#source.name())
+        ::waxjack::__private::Source::of::<#ty>(#ident::#source.name())
     }
 }
 
@@ -301,11 +301,11 @@ fn tenant(model: &Model<'_>) -> TokenStream {
     let source = described(model, tenant);
 
     quote_spanned! {tenant.span()=>
-        ::std::option::Option::Some(::laravel_waxjack::__private::TenantColumn {
+        ::std::option::Option::Some(::waxjack::__private::TenantColumn {
             source: #source,
-            of_new: |draft| ::laravel_waxjack::__private::tenant_of_new(draft, #ident::#tenant),
-            of: |model| ::laravel_waxjack::__private::source(&model.#tenant),
-            of_old: |changes| ::laravel_waxjack::__private::source(changes.old(#ident::#tenant)),
+            of_new: |draft| ::waxjack::__private::tenant_of_new(draft, #ident::#tenant),
+            of: |model| ::waxjack::__private::source(&model.#tenant),
+            of_old: |changes| ::waxjack::__private::source(changes.old(#ident::#tenant)),
         })
     }
 }
@@ -340,13 +340,13 @@ fn binding(model: &Model<'_>, column: &Column<'_>) -> TokenStream {
         .map_or_else(Span::call_site, |source| source.column.span());
 
     match binding.form {
-        Form::None => quote!(::laravel_waxjack::engine::Binding::None),
+        Form::None => quote!(::waxjack::engine::Binding::None),
         Form::Context | Form::Fields => quote_spanned! {span=>
-            ::laravel_waxjack::__private::canonical(&[#(#names),*], &[#(#literal),*], #context)
+            ::waxjack::__private::canonical(&[#(#names),*], &[#(#literal),*], #context)
         },
         Form::Raw => match &names[..] {
-            [name] => quote!(::laravel_waxjack::engine::Binding::Column(#name)),
-            _ => quote!(::laravel_waxjack::engine::Binding::Literal(#(#literal)*)),
+            [name] => quote!(::waxjack::engine::Binding::Column(#name)),
+            _ => quote!(::waxjack::engine::Binding::Literal(#(#literal)*)),
         },
     }
 }
@@ -361,7 +361,7 @@ fn bound_column(model: &Model<'_>, column: &Column<'_>) -> TokenStream {
 
         quote! {
             |model, changes| {
-                ::laravel_waxjack::__private::is_changed::<#ty>(&model.#field, changes.old(#ident::#field))
+                ::waxjack::__private::is_changed::<#ty>(&model.#field, changes.old(#ident::#field))
             }
         }
     };
@@ -370,12 +370,12 @@ fn bound_column(model: &Model<'_>, column: &Column<'_>) -> TokenStream {
     let are_changed = sources.iter().map(|source| is_changed(source));
 
     quote! {
-        ::laravel_waxjack::__private::BoundColumn {
+        ::waxjack::__private::BoundColumn {
             column: #ident::#field.name(),
             is_changed: #is_set,
-            is_null: |model| ::laravel_waxjack::__private::is_null(&model.#field),
-            check: |model| ::laravel_waxjack::__private::check(&model.#field),
-            is_tied: |model| ::laravel_waxjack::__private::is_tied(&model.#field, || {
+            is_null: |model| ::waxjack::__private::is_null(&model.#field),
+            check: |model| ::waxjack::__private::check(&model.#field),
+            is_tied: |model| ::waxjack::__private::is_tied(&model.#field, || {
                 ::std::result::Result::Ok(::std::vec![#(#values),*])
             }),
             sources: &[#((#ident::#sources.name(), #are_changed)),*],
@@ -403,9 +403,9 @@ fn current(model: &Model<'_>) -> TokenStream {
     quote! {
         fn __current(
             #row: &::laravel::db::Row,
-        ) -> ::laravel::Result<::std::vec::Vec<::laravel_waxjack::__private::Patch<Self>>> {
-            let patches: [::std::option::Option<::laravel_waxjack::__private::Patch<Self>>; _] = [
-                #(::laravel_waxjack::__private::take(row, Self::#fields, |model| &mut model.#fields)?),*
+        ) -> ::laravel::Result<::std::vec::Vec<::waxjack::__private::Patch<Self>>> {
+            let patches: [::std::option::Option<::waxjack::__private::Patch<Self>>; _] = [
+                #(::waxjack::__private::take(row, Self::#fields, |model| &mut model.#fields)?),*
             ];
             ::std::result::Result::Ok(patches.into_iter().flatten().collect())
         }
@@ -417,7 +417,7 @@ fn index(model: &Model<'_>, column: Option<&Column<'_>>, index: &Index) -> Token
     let name = index.stored_name();
     let bits = index.bits.as_ref().map_or_else(|| quote!(256), |bits| quote!(#bits));
     let hash = match &index.hash {
-        Some(Hash::Fast) => quote!(::laravel_waxjack::engine::IndexHash::Fast),
+        Some(Hash::Fast) => quote!(::waxjack::engine::IndexHash::Fast),
         Some(Hash::Slow(cost)) => slow_hash(cost),
         None => slow_hash(&Cost::default()),
     };
@@ -444,9 +444,9 @@ fn index(model: &Model<'_>, column: Option<&Column<'_>>, index: &Index) -> Token
     );
 
     quote! {
-        ::laravel_waxjack::__private::Index {
+        ::waxjack::__private::Index {
             place: #place,
-            spec: ::laravel_waxjack::engine::IndexSpec {
+            spec: ::waxjack::engine::IndexSpec {
                 name: #name,
                 bits: #bits,
                 hash: #hash,
@@ -493,8 +493,8 @@ fn searches(model: &Model<'_>) -> Option<TokenStream> {
             // With the place of the name, so that an error about a name that the framework uses points there.
             quote_spanned! {name.span()=>
                 #[doc = #doc]
-                #vis const #name: ::laravel_waxjack::BlindIndex<Self, #values, ::laravel_waxjack::#kind> =
-                    ::laravel_waxjack::BlindIndex::new(#position);
+                #vis const #name: ::waxjack::BlindIndex<Self, #values, ::waxjack::#kind> =
+                    ::waxjack::BlindIndex::new(#position);
             }
         })
         .collect();
@@ -514,16 +514,16 @@ fn searches(model: &Model<'_>) -> Option<TokenStream> {
 fn place(column: &Column<'_>) -> TokenStream {
     let marker = &column.marker;
 
-    quote!(<#marker as ::laravel_waxjack::ColumnSpec>::FIELD.place)
+    quote!(<#marker as ::waxjack::ColumnSpec>::FIELD.place)
 }
 
 fn compound_place(model: &Model<'_>) -> TokenStream {
     let table = key_table(model);
 
     quote! {
-        ::laravel_waxjack::engine::Place {
+        ::waxjack::engine::Place {
             table: #table,
-            column: ::laravel_waxjack::engine::COMPOUND_INDEXES,
+            column: ::waxjack::engine::COMPOUND_INDEXES,
         }
     }
 }
@@ -553,29 +553,29 @@ fn index_column(model: &Model<'_>, field: &Ident, steps: &[Step], take: &Ident) 
         |_| {
             quote_spanned! {field.span()=>
                 ::std::option::Option::Some(|value| {
-                    ::laravel_waxjack::__private::#take(::laravel_waxjack::__private::typed::<#ty>(value)?)
+                    ::waxjack::__private::#take(::waxjack::__private::typed::<#ty>(value)?)
                 })
             }
         },
     );
     let steps = steps.iter().map(|step| match step {
-        Step::Text(variant) => quote!(::laravel_waxjack::engine::Transform::#variant),
-        Step::With(function) => quote!(::laravel_waxjack::engine::Transform::Custom(#function)),
+        Step::Text(variant) => quote!(::waxjack::engine::Transform::#variant),
+        Step::With(function) => quote!(::waxjack::engine::Transform::Custom(#function)),
     });
     // With the place of the name in the attribute, so that an error about the type points there.
-    let of = quote_spanned!(field.span()=> |model| ::laravel_waxjack::__private::#take(&model.#field));
+    let of = quote_spanned!(field.span()=> |model| ::waxjack::__private::#take(&model.#field));
     let read = quote_spanned! {field.span()=>
-        |row| ::laravel_waxjack::__private::#take(&row.try_get::<#ty>(#ident::#field.name())?)
+        |row| ::waxjack::__private::#take(&row.try_get::<#ty>(#ident::#field.name())?)
     };
 
     quote! {
-        ::laravel_waxjack::__private::IndexColumn {
+        ::waxjack::__private::IndexColumn {
             column: #ident::#field.name(),
             name: #name,
             of: #of,
             read: #read,
             is_changed: |model, changes| {
-                ::laravel_waxjack::__private::is_changed::<#ty>(&model.#field, changes.old(#ident::#field))
+                ::waxjack::__private::is_changed::<#ty>(&model.#field, changes.old(#ident::#field))
             },
             of_value: #of_value,
             steps: &[#(#steps),*],
@@ -595,9 +595,9 @@ fn slow_hash(cost: &Cost) -> TokenStream {
     });
 
     quote! {
-        ::laravel_waxjack::engine::IndexHash::Slow(::laravel_waxjack::engine::SlowCost {
+        ::waxjack::engine::IndexHash::Slow(::waxjack::engine::SlowCost {
             #(#options)*
-            ..::laravel_waxjack::engine::SlowCost::DEFAULT
+            ..::waxjack::engine::SlowCost::DEFAULT
         })
     }
 }
@@ -624,7 +624,7 @@ fn on_text(model: &Model<'_>) -> Vec<TokenStream> {
         .flat_map(|(ty, steps)| steps.iter().map(move |step| (ty, step)))
         .filter_map(|(ty, step)| match step {
             Step::Text(variant) => Some(quote_spanned! {variant.span()=>
-                const _: () = ::laravel_waxjack::__private::on_text::<#ty>();
+                const _: () = ::waxjack::__private::on_text::<#ty>();
             }),
             Step::With(_) => None,
         })
@@ -643,9 +643,9 @@ fn not_encrypted(field: &Field) -> TokenStream {
     quote_spanned! {ty.span()=>
         const _: () = {
             #[allow(unused_imports)]
-            use ::laravel_waxjack::__private::NotEncrypted as _;
+            use ::waxjack::__private::NotEncrypted as _;
 
-            ::std::assert!(!<::laravel_waxjack::__private::Probe<#ty>>::IS_ENCRYPTED, #message);
+            ::std::assert!(!<::waxjack::__private::Probe<#ty>>::IS_ENCRYPTED, #message);
         };
     }
 }

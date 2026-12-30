@@ -15,13 +15,13 @@ use laravel::str::{Ulid, Uuid};
 use laravel::time::civil::Date;
 use laravel::validation::{Rule, Rules, ValidationError};
 use laravel::{Application, Enum, event};
-use laravel_waxjack::engine::{Binding, Boring, KeyRing, OpenError, Place, RootKey, Suite};
-use laravel_waxjack::{
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use waxjack::engine::{Binding, Boring, KeyRing, OpenError, Place, RootKey, Suite};
+use waxjack::{
     Ciphered, EncryptedExists, EncryptedUnique, IndexedEnum, KeyType, Sealed, Waxjack, before_create, before_update,
     blind_indexes, key_ring, secret, sync,
 };
-use serde::{Deserialize, Serialize};
-use serde_json::json;
 
 support::on_each_database! {
     values_from_php_open_in_their_row_only

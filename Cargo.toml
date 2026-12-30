@@ -11,8 +11,8 @@ repository = "https://github.com/UpdevUK/laravel-waxjack"
 
 [workspace.dependencies]
 # The derive uses hidden parts of the other two, so the three only work in the same version.
-laravel-waxjack-engine = { path = "crates/engine", version = "=0.1.0" }
-laravel-waxjack-macros = { path = "crates/macros", version = "=0.1.0" }
+waxjack-engine = { path = "crates/engine", version = "=0.1.0" }
+waxjack-macros = { path = "crates/macros", version = "=0.1.0" }
 thiserror = "2"
 zeroize = "1.9"
 
@@ -31,4 +31,4 @@ unwrap_used = "warn"
 argon2.opt-level = 3
 blake2.opt-level = 3
 sha2.opt-level = 3
-laravel-waxjack-engine.opt-level = 2
+waxjack-engine.opt-level = 2

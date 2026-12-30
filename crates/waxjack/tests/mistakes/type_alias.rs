@@ -1,5 +1,5 @@
 use laravel::model::model;
-use laravel_waxjack::{Ciphered, Sealed, Waxjack};
+use waxjack::{Ciphered, Sealed, Waxjack};
 
 type Mail = Ciphered<String, UserEmail>;
 type Note = Option<Sealed<String, UserEmail>>;

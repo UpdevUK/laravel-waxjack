@@ -1,7 +1,7 @@
 //! Bindings that would protect nothing, or that PHP couldn't read.
 
 use laravel::model::model;
-use laravel_waxjack::{Ciphered, Waxjack};
+use waxjack::{Ciphered, Waxjack};
 
 #[model(hooks)]
 #[derive(Waxjack)]

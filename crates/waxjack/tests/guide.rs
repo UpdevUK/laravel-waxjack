@@ -11,8 +11,8 @@ use laravel::db::{self, Transaction, col, values};
 use laravel::foundation::ApplicationBuilder;
 use laravel::str::Ulid;
 use laravel::testing::MakesHttpRequests;
-use laravel_waxjack::{KeyType, blind_indexes};
 use serde_json::json;
+use waxjack::{KeyType, blind_indexes};
 
 use crate::clinic::{Document, Patient};
 use crate::logins::{User, Users};
@@ -23,7 +23,7 @@ use crate::support::commands::{run, set_app};
 mod quick_start {
     pub mod migration {
         use laravel::db::Transaction;
-        use laravel_waxjack::{KeyType, blind_indexes};
+        use waxjack::{KeyType, blind_indexes};
 
         pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
             tx.schema()
@@ -42,7 +42,7 @@ mod quick_start {
 
     use laravel::db;
     use laravel::model::{create, model};
-    use laravel_waxjack::{Ciphered, Waxjack, secret};
+    use waxjack::{Ciphered, Waxjack, secret};
 
     #[model(hooks)]
     #[derive(Waxjack)]
@@ -83,8 +83,8 @@ mod clinic {
     use laravel::model::{create, model, update};
     use laravel::prelude::*;
     use laravel::str::Ulid;
-    use laravel_waxjack::{Ciphered, EncryptedUnique, Sealed, Waxjack, secret};
     use serde::{Deserialize, Serialize};
+    use waxjack::{Ciphered, EncryptedUnique, Sealed, Waxjack, secret};
 
     #[model(hooks)]
     #[derive(Waxjack)]
@@ -228,7 +228,7 @@ mod clinic {
                 .update()
                 .town(new)
                 .await?;
-            laravel_waxjack::sync(&patients).await
+            waxjack::sync(&patients).await
         })
         .await
     }
@@ -316,7 +316,7 @@ mod logins {
         use laravel::hash::PasswordHash;
         use laravel::model::model;
         use laravel::time::Timestamp;
-        use laravel_waxjack::{Ciphered, Waxjack};
+        use waxjack::{Ciphered, Waxjack};
 
         #[model(hooks)]
         #[derive(Waxjack, Authenticatable, MustVerifyEmail)]
@@ -418,7 +418,7 @@ mod logins {
 mod moved {
     pub mod migration {
         use laravel::db::Transaction;
-        use laravel_waxjack::add_source;
+        use waxjack::add_source;
 
         pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
             tx.schema().alter("blind_indexes", add_source).await
@@ -426,7 +426,7 @@ mod moved {
     }
 
     use laravel::model::model;
-    use laravel_waxjack::{Ciphered, Waxjack};
+    use waxjack::{Ciphered, Waxjack};
 
     #[model(hooks, morph = "App\\Models\\User")]
     #[derive(Waxjack)]
@@ -466,7 +466,7 @@ fn configure() -> ApplicationBuilder {
             config.database.add_connection("app", support::sqlite());
         })
         .with_providers(|providers| {
-            providers.add(laravel_waxjack::WaxjackServiceProvider);
+            providers.add(waxjack::WaxjackServiceProvider);
         })
         .with_services(|app| {
             app.singleton(async |_| Ok(Users));
@@ -530,7 +530,7 @@ async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
 /// A check constraint, for after the first `waxjack:check` that succeeds.
 mod lock {
     use laravel::db::Transaction;
-    use laravel_waxjack::is_ciphertext;
+    use waxjack::is_ciphertext;
 
     pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
         tx.schema()

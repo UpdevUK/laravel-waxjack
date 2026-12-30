@@ -13,11 +13,11 @@ use laravel::db;
 use laravel::foundation::{ApplicationBuilder, ServiceProvider};
 use laravel::model::{create, model};
 use laravel::testing::MakesConsoleRequests;
-use laravel_waxjack::engine::{
+use waxjack::engine::{
     Backend, Boring, FieldKey, FipsAlgorithms, IndexError, IndexKey, KeyRing, Nacl, OpenError, Place, RootKey,
     SealError, SlowCost, Suite,
 };
-use laravel_waxjack::{
+use waxjack::{
     BackendName, Ciphered, KeyFileFormat, KeyProvider, KeyType, ProviderName, TenantKeyProvider, Waxjack,
     WaxjackConfig, WaxjackServiceProvider, blind_indexes, key_ring,
 };

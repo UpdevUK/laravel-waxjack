@@ -5,9 +5,9 @@ set -eu
 
 # Joined with `&&` and kept in a variable, so that a failing `cargo tree` fails the check instead of finding nothing.
 tree=$(
-    cargo tree --locked --package laravel-waxjack-engine --edges normal,build --prefix none &&
-        cargo tree --locked --package laravel-waxjack-macros --edges normal,build --prefix none &&
-        cargo tree --locked --package laravel-waxjack --all-features --edges normal,build --prefix none --depth 1
+    cargo tree --locked --package waxjack-engine --edges normal,build --prefix none &&
+        cargo tree --locked --package waxjack-macros --edges normal,build --prefix none &&
+        cargo tree --locked --package waxjack --all-features --edges normal,build --prefix none --depth 1
 )
 
 found=$(echo "$tree" | awk '$2 ~ /^v[0-9]+\.[0-9]+\.[0-9]+-/ { print $1, $2 }' | sort -u)

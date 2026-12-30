@@ -20,7 +20,7 @@ pub enum KeyType {
 ///
 /// ```
 /// use laravel::db::Transaction;
-/// use laravel_waxjack::{KeyType, blind_indexes};
+/// use waxjack::{KeyType, blind_indexes};
 ///
 /// pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
 ///     tx.schema()
@@ -59,7 +59,7 @@ pub fn blind_indexes(table: &mut Blueprint, key: KeyType) {
 ///
 /// ```
 /// use laravel::db::Transaction;
-/// use laravel_waxjack::add_source;
+/// use waxjack::add_source;
 ///
 /// pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
 ///     tx.schema().alter("blind_indexes", add_source).await
@@ -79,7 +79,7 @@ pub fn add_source(table: &mut Blueprint) {
 ///
 /// ```
 /// use laravel::db::Transaction;
-/// use laravel_waxjack::is_ciphertext;
+/// use waxjack::is_ciphertext;
 ///
 /// pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
 ///     tx.schema()

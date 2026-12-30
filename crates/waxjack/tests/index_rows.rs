@@ -12,9 +12,9 @@ use std::task::Poll;
 use laravel::db::{self, Connection, col};
 use laravel::model::{HasMany, create, model, update};
 use laravel::str::Ulid;
-use laravel_waxjack::engine::{IndexHash, IndexSpec, Place, SlowCost, Transform};
-use laravel_waxjack::{Ciphered, KeyType, Sealed, Waxjack, blind_indexes, key_ring, secret};
 use support::{index_rows, index_rows_on};
+use waxjack::engine::{IndexHash, IndexSpec, Place, SlowCost, Transform};
+use waxjack::{Ciphered, KeyType, Sealed, Waxjack, blind_indexes, key_ring, secret};
 
 support::on_each_database! {
     a_create_writes_an_index_row_for_each_value

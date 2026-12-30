@@ -32,8 +32,8 @@ struct Active {
 ///
 /// ```
 /// # use laravel::model::{create, model};
-/// # use laravel_waxjack::{Ciphered, Waxjack};
-/// use laravel_waxjack::for_tenant;
+/// # use waxjack::{Ciphered, Waxjack};
+/// use waxjack::for_tenant;
 ///
 /// # #[model(hooks)]
 /// # #[derive(Waxjack)]
@@ -52,7 +52,7 @@ struct Active {
 /// ```
 /// use laravel::http::{Next, Request, Response, middleware};
 /// use laravel::session::Session;
-/// use laravel_waxjack::for_tenant;
+/// use waxjack::for_tenant;
 ///
 /// #[middleware]
 /// pub async fn use_keys_of_clinic(session: Session, request: Request, next: Next) -> laravel::Result<Response> {
@@ -83,8 +83,8 @@ struct Active {
 ///
 /// ```
 /// # use laravel::model::model;
-/// # use laravel_waxjack::{Ciphered, Waxjack, for_tenant};
 /// use laravel::queue::{Queueable, job};
+/// # use waxjack::{Ciphered, Waxjack, for_tenant};
 ///
 /// # #[model(hooks)]
 /// # #[derive(Waxjack)]
@@ -117,7 +117,7 @@ struct Active {
 ///
 /// ```
 /// use laravel::model::model;
-/// use laravel_waxjack::{Ciphered, Waxjack};
+/// use waxjack::{Ciphered, Waxjack};
 ///
 /// #[model(hooks)]
 /// #[derive(Waxjack)]
@@ -147,7 +147,7 @@ struct Active {
 /// ```
 /// # use laravel::db::{self, FromRow};
 /// # use laravel::model::model;
-/// # use laravel_waxjack::{Ciphered, Sealed, Waxjack, for_tenant};
+/// # use waxjack::{Ciphered, Sealed, Waxjack, for_tenant};
 /// # #[model(hooks)]
 /// # #[derive(Waxjack)]
 /// # #[waxjack(tenant = "clinic")]
@@ -175,7 +175,7 @@ struct Active {
 ///
 /// ```
 /// # use laravel::model::{create, model};
-/// # use laravel_waxjack::{Ciphered, Waxjack, for_tenant};
+/// # use waxjack::{Ciphered, Waxjack, for_tenant};
 /// # #[model(hooks)]
 /// # #[derive(Waxjack)]
 /// # pub struct Patient { pub id: i64, #[serde(skip)] pub name: Ciphered<String, PatientName> }
@@ -237,7 +237,7 @@ pub async fn for_tenant<T>(
 ///
 /// ```
 /// use laravel::model::{Changes, Draft, Hooks, model};
-/// use laravel_waxjack::{Ciphered, Waxjack, active_tenant, before_create, before_delete, before_update};
+/// use waxjack::{Ciphered, Waxjack, active_tenant, before_create, before_delete, before_update};
 ///
 /// #[model(hooks)]
 /// #[derive(Waxjack)]
@@ -295,7 +295,7 @@ pub(crate) fn whose_keys() -> String {
 
 #[derive(Debug, Error)]
 #[error(
-    "the keys depend on the tenant, and none is active here. Run this inside `laravel_waxjack::for_tenant`. What runs \
+    "the keys depend on the tenant, and none is active here. Run this inside `waxjack::for_tenant`. What runs \
      later or in another task needs a scope of its own: a job, a listener or callback after a transaction, a stream. If a \
      job holds a model, that is loaded before the job can open a scope, so give it the key of the model and the tenant"
 )]

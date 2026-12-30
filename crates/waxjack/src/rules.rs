@@ -21,9 +21,9 @@ use crate::{BlindIndex, IndexKind, IndexedEnum, Plaintext, SearchValue, Waxjack}
 /// use laravel::prelude::*;
 /// # use laravel::http::Request;
 /// use laravel::validation::{Rule, Rules};
-/// use laravel_waxjack::EncryptedUnique;
 /// # use laravel::model::model;
-/// # use laravel_waxjack::{Ciphered, Waxjack};
+/// use waxjack::EncryptedUnique;
+/// # use waxjack::{Ciphered, Waxjack};
 /// # #[model(hooks)]
 /// # #[derive(Waxjack)]
 /// # pub struct User {
@@ -91,7 +91,7 @@ use crate::{BlindIndex, IndexKind, IndexedEnum, Plaintext, SearchValue, Waxjack}
 /// ```
 /// # use laravel::db;
 /// # use laravel::model::{create, model};
-/// # use laravel_waxjack::{Ciphered, Waxjack};
+/// # use waxjack::{Ciphered, Waxjack};
 /// # #[model(hooks)]
 /// # #[derive(Waxjack)]
 /// # pub struct User { pub id: i64, #[serde(skip)] #[blind_index(email_index)] pub email: Ciphered<String, UserEmail> }
@@ -141,7 +141,7 @@ use crate::{BlindIndex, IndexKind, IndexedEnum, Plaintext, SearchValue, Waxjack}
 /// ```
 /// # use laravel::prelude::*;
 /// # use laravel::model::model;
-/// # use laravel_waxjack::{Ciphered, EncryptedUnique, Waxjack};
+/// # use waxjack::{Ciphered, EncryptedUnique, Waxjack};
 /// #[model(hooks)]
 /// #[derive(Waxjack)]
 /// #[blind_index(name_and_town(columns(last_name(lowercase), town)))]
@@ -178,9 +178,9 @@ pub struct EncryptedUnique<M: Waxjack, V, K> {
 ///
 /// ```
 /// use laravel::prelude::*;
-/// use laravel_waxjack::EncryptedExists;
 /// # use laravel::model::model;
-/// # use laravel_waxjack::{Ciphered, Waxjack};
+/// use waxjack::EncryptedExists;
+/// # use waxjack::{Ciphered, Waxjack};
 /// # #[model(hooks)]
 /// # #[derive(Waxjack)]
 /// # pub struct User {

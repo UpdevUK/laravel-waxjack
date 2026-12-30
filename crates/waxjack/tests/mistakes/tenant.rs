@@ -1,7 +1,7 @@
 //! Columns that can't say which tenant a row belongs to.
 
 use laravel::model::model;
-use laravel_waxjack::{Ciphered, Waxjack};
+use waxjack::{Ciphered, Waxjack};
 
 macro_rules! models {
     ($($model:ident { $($option:tt)+ })*) => {$(

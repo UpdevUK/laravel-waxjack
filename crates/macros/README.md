@@ -1,3 +1,3 @@
-# laravel-waxjack-macros
+# waxjack-macros
 
-The derive macro of [`laravel-waxjack`](https://crates.io/crates/laravel-waxjack), searchable encrypted columns for Laravel for Rust. Use it through that crate, which exports it.
+The derive macro of [`waxjack`](https://crates.io/crates/waxjack), searchable encrypted columns for Laravel for Rust. Use it through that crate, which exports it.

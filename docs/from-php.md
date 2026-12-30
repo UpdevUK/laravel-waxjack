@@ -88,7 +88,7 @@ pub struct User {
 
 The formats are the same, so the rows that PHP has written can be read and found as they are.
 
-1. Copy the settings to the new application under their [new names](#everything-else): `CIPHERSWEET_KEY` becomes `WAXJACK_KEY`, and `CIPHERSWEET_BACKEND` becomes `WAXJACK_BACKEND`. The old names have no effect here. If PHP reads the key from a file, also set `WAXJACK_FILE_FORMAT=exact`, because PHP takes every byte of the file as part of the key.
+1. Copy the settings to the new application under their [new names](#everything-else): `CIPHERSWEET_KEY` becomes `WAXJACK_KEY`, and `CIPHERSWEET_BACKEND` becomes `WAXJACK_BACKEND`. The old names have no effect here. If PHP reads the key from a file, also set `WAXJACK_FILE_FORMAT=exact`, because PHP takes every byte of the file as part of the key. If the key is 32 characters of text with a `$`, put it in single quotes in `.env`.
 2. Declare the models with the same names for tables, columns and indexes, because the keys depend on them. The table name is what `getTable()` returns. If the PHP connection has a `prefix`, the keys depend on the name without it: `#[model(hooks, table = "app_users")]` with `#[waxjack(table = "users", blind_indexes = "app_blind_indexes")]`.
 3. Give each model the morph name that is in `blind_indexes.indexable_type`: `morph = "App\\Models\\User"`, or the name from your morph map.
 4. Put `#[waxjack(shared_with_php)]` on the models for now, and run `laravel waxjack:check`. It changes nothing. It names the rows that it can't read, and tells how many index rows are missing or different. `matches` doesn't compile until step 6.
@@ -136,7 +136,7 @@ Both can write to the same tables. Do steps 1 to 4 [above](#move-an-application)
 
 **Saving**
 
-- An indexed value has to be saved in a transaction. `WAXJACK_REQUIRE_TRANSACTION=false` turns this off.
+- An indexed value has to be saved and deleted in a transaction. `WAXJACK_REQUIRE_TRANSACTION=false` turns this off.
 - A nullable column takes `secret(value)`.
 - An update encrypts the columns that have changed. PHP encrypts all of them each time.
 - Writes without events are encrypted too. PHP stores plaintext then. Only their blind indexes need `sync`.
@@ -169,6 +169,7 @@ Both can write to the same tables. Do steps 1 to 4 [above](#move-an-application)
 - `waxjack:encrypt` doesn't take a key. The new key is set first, and the old one stays in `WAXJACK_PREVIOUS_KEYS`, so the application can go on.
 - `waxjack:generate-key` doesn't replace a key without `--rotate` or `--force`.
 - An unknown backend or provider stops the application. PHP takes `nacl` for an unknown backend, and random keys for an unknown provider.
+- A `WAXJACK_FILE_PATH` without `WAXJACK_PROVIDER=file` stops the application. PHP ignores it.
 - `WAXJACK_PROVIDER=random` makes one key when the application starts. PHP makes a new one each time it needs a key, so it can't read what it has just written.
 - `--desc` takes the place of the sort direction, and `--from-table` that of the table name.
 

@@ -75,7 +75,7 @@ pub struct Customer {
 }
 ```
 
-Then save and find rows. An indexed value is saved in a transaction, so that a row can't lose its index:
+Then save and find rows. An indexed value is saved in a transaction, and its row is deleted in one, so that neither is left without the other:
 
 ```rust
 pub async fn register() -> laravel::Result<Customer> {

@@ -9,8 +9,10 @@ use crate::upkeep::{self, Leftovers, connection, connection_of};
 /// Makes the index rows of models match their rows in the database.
 ///
 /// The index follows `create!`, `update!` and `delete`. Some writes don't tell the package about the rows that they
-/// change: `insert`, `upsert`, `update_values`, an update or a delete with a query, and everything that is saved `quietly`
-/// or while events are faked. A search doesn't find these rows until this function has run for them:
+/// change: `insert`, `upsert`, `update_values`, an update or a delete with a query, a foreign key with `cascade_on_delete`,
+/// and everything that is saved `quietly` or while events are faked. If two models have the same table, a save through one
+/// of them [can leave out the index of the other](derive@Waxjack#blind-indexes). A search doesn't find these rows until
+/// this function has run for them:
 ///
 /// ```
 /// # use laravel::model::{create, model, row, update};
@@ -39,9 +41,11 @@ use crate::upkeep::{self, Leftovers, connection, connection_of};
 /// transaction again.
 ///
 /// If the row of a model doesn't exist any more, its index rows are deleted. A query can't find such a row. So before you
-/// delete rows with a query, or change a key `quietly`, read the models, and sync that list afterwards:
+/// delete rows with a query or through another model of the table, delete the parent of a foreign key that cascades, or
+/// change a key `quietly`, read the models, and sync that list afterwards:
 ///
 /// ```
+/// # use laravel::db;
 /// # use laravel::model::model;
 /// # use laravel_waxjack::{Ciphered, Waxjack, sync};
 /// # #[model(hooks)]
@@ -53,12 +57,17 @@ use crate::upkeep::{self, Leftovers, connection, connection_of};
 /// # }
 /// # async fn close() -> laravel::Result<()> {
 /// let closed = User::query().filter(User::town.eq("York"));
-/// let users = closed.clone().get().await?;
-/// closed.delete().await?;
-/// sync(&users).await?;
+/// db::transaction(async |_| {
+///     let users = closed.clone().get().await?;
+///     closed.delete().await?;
+///     sync(&users).await
+/// })
+/// .await?;
 /// # Ok(())
 /// # }
 /// ```
+///
+/// `laravel waxjack:encrypt --prune` deletes what other index rows without a row are left.
 ///
 /// On PostgreSQL, index rows can also stay behind if another transaction with the isolation level `repeatable read`
 /// deletes the row at the same time. No search returns a row that is gone, but its hashes are still in the table.

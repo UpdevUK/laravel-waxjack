@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use laravel::db::{self, FromRow, col};
 use laravel::model::{Faker, Fill, IntoCreate, create, factory, model, row, update};
+use laravel::validation::Sometimes;
 use laravel_waxjack::engine::{Boring, KeyRing, OpenError, Place, RootKey, Suite};
 use laravel_waxjack::{Ciphered, Sealed, Waxjack, key_ring, secret};
 
@@ -18,7 +19,10 @@ support::on_each_database! {
     a_sealed_value_opens_on_request
     a_nullable_column_takes_a_secret
     every_way_to_write_encrypts
+    a_value_that_looks_like_a_ciphertext_is_encrypted
+    a_partial_update_keeps_what_the_form_leaves_out
     an_untyped_condition_can_not_store_plaintext
+    a_condition_can_store_null
     an_unreadable_column_is_named
     a_column_that_is_not_text_is_named
     a_value_of_a_previous_key_is_replaced_when_it_is_set
@@ -320,6 +324,52 @@ async fn every_way_to_write_encrypts() -> laravel::Result<()> {
     Ok(())
 }
 
+async fn a_value_that_looks_like_a_ciphertext_is_encrypted() -> laravel::Result<()> {
+    create_users().await?;
+    let mut user = User::factory().create().await?;
+    let stored: String = db::table("users").value("email").await?.unwrap();
+
+    update!(user { email: &stored }).await?;
+
+    assert_eq!(opened(user.id, "email").await?, stored.as_bytes());
+    assert_eq!(*User::find_or_fail(user.id).await?.email, stored);
+    Ok(())
+}
+
+/// As the documentation of `secret` has it.
+async fn a_partial_update_keeps_what_the_form_leaves_out() -> laravel::Result<()> {
+    #[derive(Fill)]
+    #[fills(User)]
+    struct Form {
+        name: Sometimes<String>,
+        #[fill(skip)]
+        note: Sometimes<Option<String>>,
+    }
+
+    create_users().await?;
+    let mut user = User::factory().create().await?;
+    for (note, expected) in [
+        (Sometimes::Present(Some("calm".to_owned())), Some("calm")),
+        (Sometimes::Missing, Some("calm")),
+        (Sometimes::Present(None), None),
+    ] {
+        let form = Form {
+            name: Sometimes::Missing,
+            note,
+        };
+        let mut update = user.update().fill(&form);
+        if let Some(note) = form.note.present() {
+            update = update.note(secret(note));
+        }
+        update.await?;
+
+        user.refresh().await?;
+        let note = user.note.as_ref().map(|note| note.open()).transpose()?;
+        assert_eq!(note.as_deref(), expected);
+    }
+    Ok(())
+}
+
 async fn an_untyped_condition_can_not_store_plaintext() -> laravel::Result<()> {
     create_users().await?;
     let email = User::first_or_create(
@@ -341,7 +391,7 @@ async fn an_untyped_condition_can_not_store_plaintext() -> laravel::Result<()> {
     for (column, result) in [("email", email), ("note", note)] {
         let message = result.unwrap_err().to_string();
         assert!(
-            message.contains(&format!("`User.{column}` would be stored without encryption")),
+            message.contains(&format!("`User.{column}` can't be encrypted")),
             "{message}"
         );
         assert!(!message.contains("plain"), "{message}");
@@ -359,6 +409,30 @@ async fn an_untyped_condition_can_not_store_plaintext() -> laravel::Result<()> {
     )
     .await?;
     assert_eq!(opened(user.id, "email").await?, b"rob@example.com");
+    Ok(())
+}
+
+async fn a_condition_can_store_null() -> laravel::Result<()> {
+    create_users().await?;
+    let values = || {
+        create!(User {
+            email: "rob@example.com",
+            token: vec![]
+        })
+    };
+
+    let error = User::first_or_create(User::name.eq("Rob") & User::note.is_null(), values())
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("For NULL, write `User::note.eq(None)`"), "{error}");
+    assert_eq!(User::query().count().await?, 0);
+
+    for _ in 0..2 {
+        let user = User::first_or_create(User::name.eq("Rob") & User::note.eq(None), values()).await?;
+        assert!(user.note.is_none());
+        assert_eq!(User::query().count().await?, 1);
+    }
     Ok(())
 }
 

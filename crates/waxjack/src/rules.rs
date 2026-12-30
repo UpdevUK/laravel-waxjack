@@ -86,14 +86,36 @@ use crate::{BlindIndex, IndexKind, IndexedEnum, Plaintext, SearchValue, Waxjack}
 /// ```
 ///
 /// The type is the model's name in snake case, or the one from `#[model(morph = "..")]`. The second save then fails with a
-/// database error. This has conditions:
+/// database error. **Let that error leave the transaction of the save**, and look at it outside:
+///
+/// ```
+/// # use laravel::db;
+/// # use laravel::model::{create, model};
+/// # use laravel_waxjack::{Ciphered, Waxjack};
+/// # #[model(hooks)]
+/// # #[derive(Waxjack)]
+/// # pub struct User { pub id: i64, #[serde(skip)] #[blind_index(email_index)] pub email: Ciphered<String, UserEmail> }
+/// # async fn register(email: &str) -> laravel::Result<Option<User>> {
+/// match db::transaction(async |_| create!(User { email }).await).await {
+///     Ok(user) => Ok(Some(user)),
+///     Err(error) if db::is_unique_violation(&error) => Ok(None),
+///     Err(error) => Err(error),
+/// }
+/// # }
+/// ```
+///
+/// The row is written before its index row. If the transaction goes on after an `update!` with such an error, SQLite saves
+/// the row all the same. Inside another transaction, give the one save a `db::transaction` of its own, as above.
+///
+/// The unique index has conditions:
 ///
 /// - The database is PostgreSQL or SQLite. MySQL and MariaDB have no unique index over a part of a table. Don't imitate one
 ///   there: saving a row would then change the index row of the other one instead of failing.
 /// - The index is [`Exact`](crate::Exact). With fewer bits, different values can have the same hash.
 /// - All rows are indexed under the current key. While a key is being replaced, a value has two hashes.
 /// - Index rows can be out of date after writes that the index doesn't follow, and then block a value that is free until
-///   [`sync()`](crate::sync()) has run. After a delete with a query, that takes the models, read before the delete.
+///   [`sync()`](crate::sync()) has run. After a delete with a query or through a foreign key, that takes the models, read
+///   before the delete.
 ///
 /// # Rows that can't be read
 ///

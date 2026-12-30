@@ -1,4 +1,4 @@
-//! When an indexed value can only be saved inside a transaction.
+//! When an indexed value can only be saved and deleted inside a transaction.
 #![allow(clippy::unwrap_used, reason = "a failed unwrap fails the test")]
 #![allow(missing_docs, reason = "the models are examples")]
 
@@ -187,7 +187,8 @@ async fn only_indexed_values_need_a_transaction() -> laravel::Result<()> {
     let app = configure(Environment::Local).create();
     app.scope(async || {
         create_tables(&db::default_connection()?).await?;
-        create!(Visit { address: "192.0.2.1" }).await?;
+        let visit = create!(Visit { address: "192.0.2.1" }).await?;
+        visit.delete().await?;
 
         let mut user = db::transaction(async |_| create_user().await).await?;
         update!(user {
@@ -196,9 +197,40 @@ async fn only_indexed_values_need_a_transaction() -> laravel::Result<()> {
         })
         .await?;
         assert_eq!(*user.phone, "01632 960002");
+        Ok(())
+    })
+    .await
+}
 
-        // The row goes first, so what a dropped request leaves is an index row that finds nothing.
-        user.delete().await
+/// Otherwise a dropped request could leave the hashes of a user who is gone.
+#[tokio::test]
+async fn a_delete_needs_a_transaction_too() -> laravel::Result<()> {
+    let app = configure(Environment::Production).create();
+    app.scope(async || {
+        let connection = db::default_connection()?;
+        create_tables(&connection).await?;
+        let user = db::transaction(async |_| create_user().await).await?;
+
+        for delete in [user.clone().delete().await, User::destroy([user.id]).await.map(drop)] {
+            let message = delete.unwrap_err().to_string();
+            assert!(
+                message.starts_with(
+                    "a blind index depends on `User.email`, so both must be deleted in one transaction. Nothing was deleted."
+                ),
+                "{message}"
+            );
+            assert!(
+                message.contains("db::transaction(async |_| user.delete().await).await?"),
+                "{message}"
+            );
+        }
+        assert_eq!(count(&connection, "users").await?, 1);
+        assert_eq!(count(&connection, "blind_indexes").await?, 1);
+
+        db::transaction(async |_| user.delete().await).await?;
+        assert_eq!(count(&connection, "users").await?, 0);
+        assert_eq!(count(&connection, "blind_indexes").await?, 0);
+        Ok(())
     })
     .await
 }
@@ -400,7 +432,10 @@ async fn a_model_with_its_own_connection_needs_a_transaction_there() -> laravel:
 
         // In JSON, as in the payload of a job, a model doesn't say where it's from.
         let letter: Letter = serde_json::from_value(serde_json::to_value(&letter)?)?;
-        letter.delete().await?;
+        let delete = async || letter.clone().delete().await;
+        let message = db::transaction(async |_| delete().await).await.unwrap_err().to_string();
+        assert!(message.contains(expected), "{message}");
+        archive.transaction(async |_| delete().await).await?;
         assert_eq!(count(&archive, "blind_indexes").await?, 0);
         Ok(())
     })

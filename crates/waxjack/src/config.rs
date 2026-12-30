@@ -67,6 +67,7 @@ use crate::{KeyProvider, TenantKeyProvider};
 ///   random keys for an unknown provider.
 /// - `WAXJACK_PROVIDER=random` makes one key when the application starts. PHP makes a new one each time it needs a
 ///   key, so it can't read what it has just written.
+/// - A `WAXJACK_FILE_PATH` without `WAXJACK_PROVIDER=file` stops the application. PHP ignores it.
 /// - A current key file needs at least 32 bytes. To read what a shorter one encrypted, make a new key and put the old
 ///   file in `WAXJACK_PREVIOUS_FILE_PATHS`.
 /// - `waxjack:generate-key` doesn't replace a key without `--rotate` or `--force`. In PHP it asks in production, and
@@ -108,15 +109,16 @@ pub struct WaxjackConfig {
     /// How to read key files. It may be left out for files of exactly 32 bytes.
     #[env("WAXJACK_FILE_FORMAT")]
     pub file_format: Option<KeyFileFormat>,
-    /// Whether a value with a blind index can only be saved inside a database transaction, so that a row and its index
-    /// can't get apart.
+    /// Whether a value with a blind index can only be saved and deleted inside a database transaction, so that a row and
+    /// its index can't get apart.
     ///
-    /// Without it, a request that ends in the middle of a save can leave a row that no search finds.
+    /// Without it, a request that ends in the middle of a save can leave a row that no search finds. After a delete, the
+    /// hashes can stay, until `laravel waxjack:encrypt --prune` deletes them.
     ///
     /// An update that has to read its row first, because a value is bound to other columns, needs a transaction whatever
     /// this says. Without one, another update in between could make the value unreadable.
     ///
-    /// While `APP_ENV` is `testing`, only the requests that a test sends need a transaction. What a test saves itself
+    /// While `APP_ENV` is `testing`, only the requests that a test sends need a transaction. What a test writes itself
     /// doesn't, so factories work as usual. Jobs, commands and scheduled tasks aren't checked in tests either, not even
     /// a job that a request dispatches. In production they need a transaction.
     #[env("WAXJACK_REQUIRE_TRANSACTION", default = true)]
@@ -226,6 +228,7 @@ setting! {
         /// XChaCha20 with BLAKE2b.
         Boring = "boring",
         /// AES-256-CTR with HMAC-SHA384. These are algorithms that FIPS 140 allows. This package isn't certified.
+        /// [`Exact`](crate::Exact) says what its indexes do with zero bytes.
         Fips = "fips",
         /// The backend given to [`WaxjackConfig::use_backend`].
         Custom = "custom",

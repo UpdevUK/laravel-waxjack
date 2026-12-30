@@ -127,8 +127,7 @@ impl<T: Plaintext, S: ColumnSpec<Value = T>> Ciphered<T, S> {
     /// hasn't been encrypted yet.
     ///
     /// `laravel waxjack:encrypt` moves whole tables to the current key. For a single value, set the column to its
-    /// plain value. A clone would bring its ciphertext along, and nothing
-    /// would change:
+    /// plain value. A clone would bring its ciphertext along, and nothing would change:
     ///
     /// ```
     /// # use laravel::model::{model, update};

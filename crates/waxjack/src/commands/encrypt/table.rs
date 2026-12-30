@@ -5,6 +5,8 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::pin::Pin;
 
+use laravel::db::Connection;
+
 use super::pass::{self, Options, Report};
 use super::preflight;
 use super::prune::{self, Pruned};
@@ -66,6 +68,11 @@ impl<M> TableOf<M> {
     }
 }
 
+/// Where the table of a model is, and its index rows.
+fn connection<M: Waxjack>() -> laravel::Result<Connection> {
+    upkeep::connection(M::META.connection)
+}
+
 impl<M: Waxjack> fmt::Debug for TableOf<M> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_tuple("TableOf").field(&M::META.name).finish()
@@ -92,17 +99,16 @@ impl<M: Waxjack> Table for TableOf<M> {
     }
 
     fn obstacles(&self) -> Work<'_, Vec<String>> {
-        Box::pin(async { preflight::obstacles::<M>(&upkeep::connection(M::META.connection)?).await })
+        Box::pin(async { preflight::obstacles::<M>(&connection::<M>()?).await })
     }
 
     fn has_wrong_key<'a>(&'a self, repairs: &'a Repairs) -> Work<'a, bool> {
-        Box::pin(async move { preflight::has_wrong_key::<M>(&upkeep::connection(M::META.connection)?, repairs).await })
+        Box::pin(async move { preflight::has_wrong_key::<M>(&connection::<M>()?, repairs).await })
     }
 
     fn count(&self) -> Work<'_, u64> {
         Box::pin(async {
-            let connection = upkeep::connection(M::META.connection)?;
-            let rows = connection.table(M::META.table).use_write_connection();
+            let rows = connection::<M>()?.table(M::META.table).use_write_connection();
             tenant::own_rows::<M>(rows)?.count().await
         })
     }
@@ -112,22 +118,21 @@ impl<M: Waxjack> Table for TableOf<M> {
             let Some(of_nobody) = tenant::of_nobody::<M>() else {
                 return Ok(0);
             };
-            let connection = upkeep::connection(M::META.connection)?;
-            let rows = connection.table(M::META.table).use_write_connection();
+            let rows = connection::<M>()?.table(M::META.table).use_write_connection();
             rows.filter(of_nobody).count().await
         })
     }
 
     fn run<'a>(&'a self, options: Options<'a>, goes_on: &'a mut (dyn FnMut() -> bool + Send)) -> Work<'a, Report> {
-        Box::pin(async move { pass::run::<M>(&upkeep::connection(M::META.connection)?, options, goes_on).await })
+        Box::pin(async move { pass::run::<M>(&connection::<M>()?, options, goes_on).await })
     }
 
     fn unused<'a>(&'a self, used: &'a [&'a str]) -> Work<'a, Pruned> {
-        Box::pin(async { prune::find::<M>(&upkeep::connection(M::META.connection)?, used).await })
+        Box::pin(async { prune::find::<M>(&connection::<M>()?, used).await })
     }
 
     fn prune<'a>(&'a self, found: &'a Pruned, goes_on: &'a (dyn Fn() -> bool + Sync)) -> Work<'a, Pruned> {
-        Box::pin(async move { prune::delete::<M>(&upkeep::connection(M::META.connection)?, found, goes_on).await })
+        Box::pin(async move { prune::delete::<M>(&connection::<M>()?, found, goes_on).await })
     }
 
     fn prune_morph<'a>(
@@ -136,9 +141,7 @@ impl<M: Waxjack> Table for TableOf<M> {
         used: &'a [&'a str],
         goes_on: &'a (dyn Fn() -> bool + Sync),
     ) -> Work<'a, u64> {
-        Box::pin(async move {
-            prune::delete_morph::<M>(&upkeep::connection(M::META.connection)?, morph, used, goes_on).await
-        })
+        Box::pin(async move { prune::delete_morph::<M>(&connection::<M>()?, morph, used, goes_on).await })
     }
 }
 

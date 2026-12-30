@@ -237,7 +237,7 @@ pub async fn for_tenant<T>(
 ///
 /// ```
 /// use laravel::model::{Changes, Draft, Hooks, model};
-/// use laravel_waxjack::{Ciphered, Waxjack, active_tenant, before_create, before_update};
+/// use laravel_waxjack::{Ciphered, Waxjack, active_tenant, before_create, before_delete, before_update};
 ///
 /// #[model(hooks)]
 /// #[derive(Waxjack)]
@@ -261,6 +261,10 @@ pub async fn for_tenant<T>(
 ///
 ///     async fn updating(&mut self, changes: &Changes<Self>) -> laravel::Result<()> {
 ///         before_update(self, changes).await
+///     }
+///
+///     async fn deleting(&self) -> laravel::Result<()> {
+///         before_delete(self)
 ///     }
 /// }
 /// ```
@@ -371,7 +375,7 @@ pub(crate) fn check_new<M: Waxjack>(draft: &Draft<M>) -> laravel::Result<()> {
 /// Fails if the row that a create has made doesn't belong to the active tenant.
 pub(crate) fn check_created<M: Waxjack>(model: &M) -> laravel::Result<()> {
     M::TENANT.map_or(Ok(()), |column| {
-        check::<M>((column.of)(model)?, Problem::Other, When::After)
+        check::<M>((column.of)(model)?, Problem::Other, When::Created)
     })
 }
 
@@ -439,8 +443,11 @@ fn check<M: Waxjack>(row: SourceValue, problem: fn(Tenant, Arc<str>) -> Problem,
 pub(crate) enum When {
     /// Before the row is saved.
     Before,
-    /// After it. That can only be if the model has hooks of its own, and they don't call those of this package.
-    After,
+    /// After a create, which is taken back. That can only be if the model has hooks of its own, and they don't call those
+    /// of this package.
+    Created,
+    /// The same for an update, which only a rollback can take back.
+    Updated,
     /// While the row is read.
     Reading,
 }
@@ -451,9 +458,12 @@ pub(crate) enum When {
     "`{model}.{column}` says which tenant a row belongs to, {problem}{}",
     match .when {
         When::Before => ". Nothing was saved",
-        When::After => {
-            ". The row was saved, and unless this is rolled back, its tenant can't read it. The hooks of the model have to \
-             call `before_create(draft)` and `before_update(self, changes).await` as their last step"
+        When::Created => {
+            ". The `creating` hook of the model has to call `before_create(draft)` as its last step"
+        }
+        When::Updated => {
+            ". The row was saved, and unless this is rolled back, its tenant can't read it. The `updating` hook of the \
+             model has to call `before_update(self, changes).await` as its last step"
         }
         When::Reading => "",
     }
@@ -488,8 +498,8 @@ enum Problem {
     #[error("so a new row needs a value for it")]
     Missing,
     #[error(
-        "but its value comes from an untyped condition such as `col(\"..\").eq(..)`, so it can't be read here. Write the \
-         condition with the column of the model"
+        "but its value comes from a condition without a type, such as `col(\"..\").eq(..)`, so it can't be read here. Write \
+         the condition with the column of the model"
     )]
     Untyped,
 }

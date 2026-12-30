@@ -53,7 +53,8 @@ use crate::{IntoPlain, Plaintext, Waxjack, bound, key_ring, slow, upkeep};
 /// # }
 /// ```
 ///
-/// A value goes through the same steps as the column, so with `lowercase` the case of the searched text doesn't matter.
+/// A value goes through the same steps as the column, so with `lowercase` it doesn't matter whether the letters A
+/// to Z of the searched text are capitals.
 /// NULL can only be searched for in an index over several columns, and there it's written with a type, as in
 /// `("Lane", None::<&str>)`. For a single column, use the condition `User::age.is_null()`.
 ///
@@ -68,7 +69,7 @@ use crate::{IntoPlain, Plaintext, Waxjack, bound, key_ring, slow, upkeep};
 ///
 /// [`matches`](Self::matches) relies on the hashes. It needs an index with 64 bits or more, over encrypted columns
 /// alone, in a table that isn't shared with PHP, and it doesn't compile for others. Those are [`Checked`]: some rows that
-/// they find can have another value.
+/// they find can have another value. For bytes under the `fips` backend, see [`Exact`].
 ///
 /// # When the index has missed a change
 ///
@@ -85,6 +86,9 @@ pub struct BlindIndex<M: 'static, V, K> {
 
 /// A blind index that only finds rows with the searched value, if its [rows are up to
 /// date](BlindIndex#when-the-index-has-missed-a-change).
+///
+/// With the `fips` backend, two values that differ only by zero bytes at the end have the same hash, as in PHP. If the
+/// column holds bytes of different lengths, use [`first`](BlindIndex::first) or [`get`](BlindIndex::get).
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct Exact;
@@ -212,8 +216,8 @@ impl<M: Waxjack, V: 'static, K: IndexKind> BlindIndex<M, V, K> {
     ///
     /// The query can have filters, an order, a limit, an offset and relations to load. The limit and the offset count
     /// the rows that match. A row with a value that can't be decrypted is reported and left out, while it would make any
-    /// other query fail. A model that doesn't fit its table is still an error, such as one with a required column that
-    /// has a NULL.
+    /// other query fail. In a relation that the query loads, such a value is still an error. So is a model that doesn't
+    /// fit its table, such as one with a required column that has a NULL.
     ///
     /// For a [`Checked`] index, this reads the rows with the same hash first, until it has enough for the limit. If the
     /// index has few bits, that can be a large part of the table. If the query locks its rows, all the rows with the same
@@ -267,14 +271,15 @@ impl<M: Waxjack, V: 'static, K: IndexKind> BlindIndex<M, V, K> {
 
         let mut reported = HashSet::new();
         let mut found = Vec::new();
-        for _ in 0..ATTEMPTS {
+        for attempt in 1..=ATTEMPTS {
             let keys = self.matching_keys(&query, value.as_ref(), page, &mut reported).await?;
             let wanted = keys.len().saturating_sub(page.offset);
             found = match models(&query, &keys, page).await {
                 Ok(models) if models.len() == wanted && self.are_matches(&models, value.as_ref()) => return Ok(models),
                 // A row has changed since. Without another look, one that still matches could be missing for it.
                 Ok(models) => models,
-                Err(error) if is_unreadable(&error) => Vec::new(),
+                // The keys are those of rows that can be read, so either one has changed or a relation can't be loaded.
+                Err(error) if is_unreadable(&error) && attempt < ATTEMPTS => Vec::new(),
                 Err(error) => return Err(error),
             };
         }

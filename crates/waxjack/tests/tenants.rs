@@ -271,7 +271,7 @@ async fn a_row_is_created_for_its_own_tenant_only() -> laravel::Result<()> {
     let untyped = Patient::first_or_create(col("account_id").eq(2), create!(Patient { name: secret("Eve") }));
     assert_error(
         for_tenant(2, untyped).await,
-        &["untyped condition", "Nothing was saved"],
+        &["condition without a type", "Nothing was saved"],
     );
     assert_eq!((stored().await?, index_rows().await?), before);
 
@@ -506,22 +506,22 @@ async fn a_missing_tenant_is_none() -> laravel::Result<()> {
 
 async fn hooks_that_forget_the_tenant_are_noticed() -> laravel::Result<()> {
     create_tables().await?;
-    let forgotten = &[
-        "keys of tenant `Work`",
-        "The hooks of the model have to call `before_create(draft)` and `before_update(self, changes).await`",
-    ];
 
-    let created = db::transaction(async |_| {
-        for_tenant(
-            "Work",
-            create!(Letter {
-                r#type: Kind::Private,
-                text: "Hello"
-            }),
-        )
-        .await
-    });
-    assert_error(created.await, forgotten);
+    // The row is taken back, also if nothing rolls it back.
+    let created = for_tenant(
+        "Work",
+        create!(Letter {
+            r#type: Kind::Private,
+            text: "Hello"
+        }),
+    );
+    assert_error(
+        created.await,
+        &[
+            "keys of tenant `Work`",
+            "The `creating` hook of the model has to call `before_create(draft)`",
+        ],
+    );
     assert_eq!(db::table("letters").count().await?, 0);
 
     let mut letter = for_tenant(
@@ -533,7 +533,14 @@ async fn hooks_that_forget_the_tenant_are_noticed() -> laravel::Result<()> {
     )
     .await?;
     let updated = db::transaction(async |_| for_tenant("Work", update!(letter { r#type: Kind::Private })).await);
-    assert_error(updated.await, forgotten);
+    assert_error(
+        updated.await,
+        &[
+            "keys of tenant `Work`",
+            "The row was saved",
+            "The `updating` hook of the model has to call `before_update(self, changes).await`",
+        ],
+    );
     let kinds: Vec<Option<String>> = db::table("letters").pluck("letter_type").await?;
     assert_eq!(kinds, [Some("Work".to_owned())]);
     Ok(())

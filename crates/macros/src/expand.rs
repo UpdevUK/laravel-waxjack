@@ -105,6 +105,10 @@ pub(crate) fn model(model: &Model<'_>) -> TokenStream {
                 async fn updating(&mut self, changes: &::laravel::model::Changes<Self>) -> ::laravel::Result<()> {
                     ::laravel_waxjack::before_update(self, changes).await
                 }
+
+                async fn deleting(&self) -> ::laravel::Result<()> {
+                    ::laravel_waxjack::before_delete(self)
+                }
             }
         }
     });

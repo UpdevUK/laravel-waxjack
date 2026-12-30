@@ -97,6 +97,20 @@ pub struct Resident {
     pub street: String,
 }
 
+/// The attributes name fields without `r#`.
+#[model(hooks)]
+#[derive(Waxjack)]
+#[blind_index(type_and_use(columns(type, use), fast))]
+pub struct Parcel {
+    /// The key.
+    pub id: i64,
+    /// A column that isn't encrypted.
+    pub r#type: String,
+    /// An encrypted one.
+    #[serde(skip)]
+    pub r#use: Ciphered<String, ParcelUse>,
+}
+
 async fn create_users() -> laravel::Result<()> {
     db::default_connection()?
         .schema()

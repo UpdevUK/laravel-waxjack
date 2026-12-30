@@ -78,7 +78,7 @@ A blind index is a keyed hash of the value, in a table of its own. It makes the 
 
 | | |
 |---|---|
-| `lowercase`, `digits_only`, `alpha`, `alphanumeric`, `first_character`, `last_four_digits` | A search finds every value that is the same after these steps |
+| `lowercase`, `digits_only`, `alpha`, `alphanumeric`, `first_character`, `last_four_digits` | A search finds every value that is the same after these steps. `lowercase` changes only the letters A to Z |
 | `with = path::to::function` | A step of your own |
 | `bits = 32` | A shorter hash. Different values share it, so the database tells less, and a search has to look at more rows. Take a multiple of 8. The default is 256 |
 | `fast` | A quick hash, for long random values that nobody can guess. The default is slow on purpose: it takes tens of milliseconds and 32 MiB for each value |
@@ -110,9 +110,9 @@ pub async fn admit(input: Valid<Admit>) -> laravel::Result<Json<PatientPage>> {
 }
 ```
 
-In a struct that fills the model, put `#[fill(skip)]` on a nullable encrypted field, and set it in `create!`. The documentation of `secret` has an example.
+In a struct that fills the model, put `#[fill(skip)]` on a nullable encrypted field, and set it in `create!`. For an update, that takes a `Sometimes`, or a field that the request leaves out becomes NULL. The documentation of `secret` has an example of each.
 
-**A column that a blind index covers has to be saved in a transaction**, or nothing is saved and the error says so. That includes `town`, which isn't encrypted. When a browser disconnects, the framework drops the request. Between the two writes, that would leave a row that no search finds. Other columns need none, unless a value is [bound to them](#tie-a-value-to-its-row):
+**A column that a blind index covers has to be saved in a transaction**, or nothing is saved and the error says so. That includes `town`, which isn't encrypted. A model with a blind index has to be deleted in one too. When a browser disconnects, the framework drops the request. Between the two writes, that would leave a row that no search finds, or the hashes of somebody who was deleted. Other columns need none, unless a value is [bound to them](#tie-a-value-to-its-row):
 
 ```rust
 pub async fn weigh(mut patient: Patient, weight: f64) -> laravel::Result<()> {
@@ -120,7 +120,7 @@ pub async fn weigh(mut patient: Patient, weight: f64) -> laravel::Result<()> {
 }
 ```
 
-Some writes don't tell the package which rows they change: `insert`, `upsert`, an update or a delete with a query, and everything that is saved `quietly`, by a seeder with `without_events` or while events are faked. `insert` and `upsert` still encrypt. But a search doesn't find such a row until `sync` has brought its blind indexes up to date:
+Some writes don't tell the package which rows they change: `insert`, `upsert`, an update or a delete with a query, and everything that is saved `quietly`, by a seeder with `without_events` or while events are faked. Nor does the database, when a foreign key with `cascade_on_delete` deletes rows. `insert` and `upsert` still encrypt. But a search doesn't find such a row until `sync` has brought its blind indexes up to date:
 
 ```rust
 pub async fn move_town(old: &str, new: &str) -> laravel::Result<()> {
@@ -136,6 +136,14 @@ pub async fn move_town(old: &str, new: &str) -> laravel::Result<()> {
     .await
 }
 ```
+
+To delete rows with a query, or the parent of rows that a foreign key deletes, do the same: read the models, delete them, and pass the list to `sync`. `laravel waxjack:encrypt --prune` deletes the index rows that are left when a row is gone.
+
+If two models have the same table, a save or a delete through one leaves the blind indexes of the other as they are. After a save, the other finds the row neither by the old value nor by the new one, and its `EncryptedUnique` takes the new one for free. After a delete, its hashes stay. So give both the same `morph` name and the same `#[blind_index(..)]` lines, and they share their index rows.
+
+Polymorphic relations store the `morph` name too. If a model of an application with data gets another one, change it in their type columns in a migration. If you have made a unique index on `blind_indexes` for `EncryptedUnique`, its condition has the old name too, so make it anew in the same migration. Right after the deployment, run `laravel waxjack:encrypt Member --prune-morph=member`. It writes the index rows under the new name and deletes those under the old one. Until then, searches and `EncryptedUnique` miss the rows that are only indexed under the old name.
+
+If the two can't have one name, for example because a `#[morph]` enum lists both, call `sync` with the other model after each save, in the same transaction. Before a delete, read the other model too, and pass it to `sync` afterwards.
 
 > **`update_values` and the untyped query builder store what they get, without encryption.** A check constraint makes the database refuse that. See [below](#encrypt-a-table-that-has-rows).
 
@@ -192,7 +200,7 @@ pub struct Admit {
 
 Start with `bail`, or a slow hash is computed for input that another rule has refused already. `filter(..)` limits the rule to some rows. For an update, add the rule in a `rules` function, where `ignore_model(&patient)` can leave out the row. The documentation of `EncryptedUnique` has an example.
 
-Two requests can both find a value free at the same moment, as with the framework's rule. On PostgreSQL and SQLite, a unique index over a part of `blind_indexes` closes that gap. The documentation of `EncryptedUnique` has the SQL and the conditions.
+Two requests can both find a value free at the same moment, as with the framework's rule. On PostgreSQL and SQLite, a unique index over a part of `blind_indexes` closes that gap. The documentation of `EncryptedUnique` has the SQL, the conditions, and how to handle the error.
 
 ## Log users in
 
@@ -383,7 +391,7 @@ laravel waxjack:encrypt
 laravel waxjack:check
 ```
 
-The application can read and find everything at any time. When `check` succeeds, remove the old key, and keep it with the backups that need it.
+The application can read and find everything at any time. Only if two models have the same table and don't share their index rows, one of them misses rows until the command has done it too. When `check` succeeds, remove the old key, and keep it with the backups that need it.
 
 If several instances run at the same time, all of them have to know the new key before one of them writes with it:
 

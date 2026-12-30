@@ -115,6 +115,8 @@ enum Refusal {
     NothingToRotate,
     #[error("the key that is set can't be used: {0}. Correct it, or replace it with `--force`")]
     Unusable(#[source] KeyError),
+    #[error("key {number} in `{PREVIOUS_KEYS}` can't be used: {source}. Correct it first")]
+    UnusablePrevious { number: usize, source: KeyError },
     #[error(transparent)]
     File(#[from] EnvFileError),
 }
@@ -173,9 +175,10 @@ fn changes(
     if in_file.previous_keys != config.previous_keys || is_elsewhere(PREVIOUS_KEYS) {
         return Err(Refusal::SetElsewhere(PREVIOUS_KEYS));
     }
-    for text in &config.previous_keys {
+    for (text, number) in config.previous_keys.iter().zip(1..) {
         let (backend, text) = split_backend(text);
-        let entry = entry(backend.unwrap_or(config.backend), text).map_err(Refusal::Unusable)?;
+        let entry = entry(backend.unwrap_or(config.backend), text)
+            .map_err(|source| Refusal::UnusablePrevious { number, source })?;
         previous.push(',');
         previous.push_str(&entry);
     }

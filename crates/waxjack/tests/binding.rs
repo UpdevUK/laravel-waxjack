@@ -504,8 +504,21 @@ async fn a_new_row_needs_the_columns_that_its_values_are_bound_to() -> laravel::
         .await
         .unwrap_err()
         .to_string();
-        assert!(error.contains("`Patient.clinic_note` is bound to `clinic`"), "{error}");
+        assert!(
+            error.contains("`Patient.clinic_note` is bound to `clinic`, which is empty or isn't set"),
+            "{error}"
+        );
     }
+    let of_no_clinic = Patient::first_or_create(
+        Patient::clinic.is_null(),
+        create!(Patient {
+            id: 1,
+            name: "Rob",
+            clinic_note: secret("a note")
+        }),
+    );
+    let error = of_no_clinic.await.unwrap_err().to_string();
+    assert!(error.contains("comes from a condition without a type"), "{error}");
     assert_eq!(Patient::query().count().await?, 0);
 
     // NULL isn't sealed, so it isn't bound to anything.
@@ -1106,6 +1119,41 @@ async fn forgotten_helpers_are_reported() -> laravel::Result<()> {
     );
     assert_eq!(*Member::find(member.id).await?.unwrap().note, "another");
     Ok(())
+}
+
+/// The database can refuse to take a new row back.
+#[tokio::test]
+async fn a_new_row_that_stays_is_reported() -> laravel::Result<()> {
+    let app = app_without_the_rule(support::sqlite());
+
+    app.scope(async || {
+        create_tables().await?;
+        let create = async || {
+            create!(Member {
+                name: "careless",
+                clinic: "south",
+                note: secret("a note").for_row("south"),
+                remark: secret("a remark").for_row("north")
+            })
+            .await
+        };
+        let message = format!("{:#}", create().await.unwrap_err());
+        assert!(message.starts_with("`Member.remark` is bound"), "{message}");
+        assert_eq!(Member::query().count().await?, 0);
+
+        db::default_connection()?
+            .query("CREATE TRIGGER keep BEFORE DELETE ON members BEGIN SELECT RAISE(ABORT, 'no deletes'); END")
+            .statement()
+            .await?;
+        let message = format!("{:#}", create().await.unwrap_err());
+        assert!(
+            message.starts_with("the new row was saved, and it couldn't be deleted again: `Member.remark` is bound"),
+            "{message}"
+        );
+        assert_eq!(Member::query().count().await?, 1);
+        Ok(())
+    })
+    .await
 }
 
 /// The value of another row, too.

@@ -9,7 +9,7 @@ use laravel::config::app::Environment;
 use laravel::config::database::ConnectionConfig;
 use laravel::db;
 use laravel::model::{Changes, Draft, Hooks, create, model, update};
-use laravel_waxjack::{Ciphered, KeyType, Waxjack, before_create, before_update, blind_indexes};
+use laravel_waxjack::{Ciphered, KeyType, Waxjack, before_create, before_delete, before_update, blind_indexes};
 use support::index_rows;
 
 support::on_each_database! {
@@ -55,6 +55,10 @@ impl Hooks for User {
         }
 
         before_update(self, changes).await
+    }
+
+    async fn deleting(&self) -> laravel::Result<()> {
+        before_delete(self)
     }
 }
 
@@ -116,6 +120,11 @@ async fn the_helpers_do_the_work() -> laravel::Result<()> {
     assert_eq!(names().await?, ["copy_index", "email_index"]);
     let user = User::find(user.id).await?.unwrap();
     assert_eq!(user.copy.as_deref().unwrap(), "Rob was rob@example.com");
+
+    let error = user.clone().delete().await.unwrap_err();
+    assert!(error.to_string().contains("Nothing was deleted"), "{error}");
+    db::transaction(async |_| user.delete().await).await?;
+    assert_eq!(names().await?, [""; 0]);
     Ok(())
 }
 
@@ -169,5 +178,10 @@ async fn forgotten_helpers_do_not_hide_a_missing_transaction() -> laravel::Resul
         .await
     })
     .await?;
+
+    let error = row.delete().await.unwrap_err();
+    assert!(error.to_string().contains("The row was deleted without one"), "{error}");
+    assert!(error.to_string().contains("careless.delete()"), "{error}");
+    assert_eq!(names().await?, [""; 0]);
     Ok(())
 }

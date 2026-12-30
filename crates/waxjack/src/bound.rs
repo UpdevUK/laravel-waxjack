@@ -4,7 +4,7 @@ use std::fmt;
 
 use laravel::ErrorContext;
 use laravel::db::{Connection, Decode, FromRow, Row, Value, col};
-use laravel::model::{Changes, Column, Draft, KeySource, ModelKey};
+use laravel::model::{Changes, Column, Draft, KeySource, Model, ModelKey};
 use laravel::str::{Ulid, Uuid};
 use laravel::time::civil::Date;
 use thiserror::Error;
@@ -299,9 +299,18 @@ pub fn source(column: &impl Binds) -> laravel::Result<SourceValue> {
 
 /// The same for a new row, which needn't have a value for it.
 #[doc(hidden)]
-pub fn source_of<M, C: Binds + 'static>(draft: &Draft<M>, column: Column<M, C>) -> laravel::Result<SourceValue> {
-    draft.get(column).map_or(Ok(None), C::source)
+pub fn source_of<M: Model, C: Binds + 'static>(draft: &Draft<M>, column: Column<M, C>) -> laravel::Result<SourceValue> {
+    match draft.get(column) {
+        Some(value) => value.source(),
+        None if stored::sets_untyped(draft, column.name()) => Err(Untyped(column.name()).into()),
+        None => Ok(None),
+    }
 }
+
+/// A new row has a value for the column with this name, but it can't be read.
+#[derive(Debug, Error)]
+#[error("the value for `{0}` has no type")]
+pub(crate) struct Untyped(pub(crate) &'static str);
 
 /// An encrypted column that is bound to others.
 #[doc(hidden)]
@@ -568,8 +577,7 @@ pub(crate) fn check_new<M: Waxjack>(model: &M) -> laravel::Result<()> {
 #[derive(Debug, Error)]
 #[error(
     "`{model}.{column}` is bound to other columns of its row, and the new row has other values there than those that it \
-     was sealed for. If `{model}` has a `creating` hook, `before_create(draft)` has to be its last step. The row can't be \
-     read any more unless this create is rolled back"
+     was sealed for. If `{model}` has a `creating` hook, `before_create(draft)` has to be its last step"
 )]
 struct SealedTooEarly {
     model: &'static str,

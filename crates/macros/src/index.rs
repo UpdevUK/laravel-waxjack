@@ -171,6 +171,13 @@ impl Index {
         }
     }
 
+    pub(crate) fn parts_mut(&mut self) -> &mut [Part] {
+        match &mut self.covers {
+            Covers::Column(_) => &mut [],
+            Covers::Columns(parts, _) => parts,
+        }
+    }
+
     /// Whether the database can tell the rows with a value from all others, going by the size of the hash.
     pub(crate) fn is_long(&self) -> bool {
         self.bits

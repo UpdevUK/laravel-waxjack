@@ -21,6 +21,8 @@ pub(crate) struct Model<'a> {
     pub(crate) columns: Vec<Column<'a>>,
     /// The fields that aren't encrypted, as far as the macro can see.
     pub(crate) others: Vec<&'a Field>,
+    /// The fields with a mistake. It's reported already, so nothing that names one of them is another mistake.
+    mistaken: Vec<&'a Ident>,
     pub(crate) compound_indexes: Vec<Index>,
 }
 
@@ -80,6 +82,7 @@ impl<'a> Model<'a> {
             }),
             columns: Vec::new(),
             others: Vec::new(),
+            mistaken: Vec::new(),
             compound_indexes: Vec::new(),
         };
         for index in Index::of_model(&input.attrs) {
@@ -92,7 +95,10 @@ impl<'a> Model<'a> {
             match Column::parse(field) {
                 Ok(Some(column)) => model.columns.push(column),
                 Ok(None) => model.others.push(field),
-                Err(error) => errors.push(error),
+                Err(error) => {
+                    errors.push(error);
+                    model.mistaken.extend(&field.ident);
+                }
             }
         }
         for (position, column) in model.columns.iter().enumerate() {
@@ -104,6 +110,7 @@ impl<'a> Model<'a> {
                 errors.push(Error::new_spanned(&column.marker, message));
             }
         }
+        model.name_fields_of_indexes();
         model.check_index_names(&mut errors);
         model.check_compound_indexes(&mut errors);
         model.check_bindings(&mut errors);
@@ -114,6 +121,20 @@ impl<'a> Model<'a> {
 }
 
 impl Model<'_> {
+    /// Gives the columns of the compound indexes the names of their fields, so that `type` finds `r#type`.
+    fn name_fields_of_indexes(&mut self) {
+        let columns = self.columns.iter().map(|column| column.ident);
+        let others = self.others.iter().filter_map(|field| field.ident.as_ref());
+        let fields: Vec<_> = columns.chain(others).chain(self.mistaken.iter().copied()).collect();
+        for part in self.compound_indexes.iter_mut().flat_map(Index::parts_mut) {
+            if let Some(field) = fields.iter().find(|field| is_same(&part.column, field)) {
+                let span = part.column.span();
+                part.column = (*field).clone();
+                part.column.set_span(span);
+            }
+        }
+    }
+
     fn check_index_names(&self, errors: &mut Errors) {
         let mut names: Vec<String> = Vec::new();
         let indexes = self.columns.iter().flat_map(|column| &column.indexes);
@@ -147,8 +168,10 @@ impl Model<'_> {
     fn check_compound_indexes(&self, errors: &mut Errors) {
         for index in &self.compound_indexes {
             let parts = index.parts();
+            let is_mistaken = |name: &Ident| self.mistaken.contains(&name);
             for (position, part) in parts.iter().enumerate() {
-                let is_known = self.column(&part.column).is_some()
+                let is_known = is_mistaken(&part.column)
+                    || self.column(&part.column).is_some()
                     || self
                         .others
                         .iter()
@@ -163,7 +186,10 @@ impl Model<'_> {
                 let message = "name the columns that it covers, as in `columns(name(lowercase), town)`, or put the \
                                attribute on a column";
                 errors.push(Error::new(index.name.span(), message));
-            } else if parts.iter().all(|part| self.column(&part.column).is_none()) {
+            } else if !parts
+                .iter()
+                .any(|part| is_mistaken(&part.column) || self.column(&part.column).is_some())
+            {
                 let message = "none of its columns is encrypted, so an ordinary database index does the same";
                 errors.push(Error::new(index.name.span(), message));
             }
@@ -202,7 +228,8 @@ impl Model<'_> {
         if self.columns.iter().any(|column| is_same(name, column.ident)) {
             return Err(Error::new(name.span(), if_encrypted));
         }
-        let mut fields = self.others.iter().filter_map(|field| field.ident.as_ref());
+        let others = self.others.iter().filter_map(|field| field.ident.as_ref());
+        let mut fields = others.chain(self.mistaken.iter().copied());
         let field = fields.find(|field| is_same(name, field));
         let mut field = field
             .cloned()

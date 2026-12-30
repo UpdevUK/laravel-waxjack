@@ -180,5 +180,5 @@ error[E0277]: a `f64` can't say which row or tenant an encrypted value belongs t
 note: required by a bound in `laravel_waxjack::__private::source_of`
   --> src/bound.rs
    |
-   | pub fn source_of<M, C: Binds + 'static>(draft: &Draft<M>, column: Column<M, C>) -> laravel::Result<SourceValue> {
-   |                        ^^^^^ required by this bound in `source_of`
+   | pub fn source_of<M: Model, C: Binds + 'static>(draft: &Draft<M>, column: Column<M, C>) -> laravel::Result<SourceValue> {
+   |                               ^^^^^ required by this bound in `source_of`

@@ -120,7 +120,7 @@ pub struct Patient {
     pub clinic_note: Option<Sealed<String, PatientClinicNote>>,
 }
 
-/// What `EncryptedRow` of `paragonie/ciphersweet` 4.10 makes for patient 42 of the clinic `north`, whose notes are "a " and
+/// What `EncryptedRow` of `paragonie/ciphersweet` 4.12 makes for patient 42 of the clinic `north`, whose notes are "a " and
 /// the name of the column.
 const FROM_PHP: [(&str, &str); 6] = [
     (

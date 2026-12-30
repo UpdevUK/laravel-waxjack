@@ -208,7 +208,7 @@ pub struct Member {
     pub settings: Ciphered<Json<Settings>, MemberSettings>,
 }
 
-/// What `EncryptedRow` of `paragonie/ciphersweet` 4.10 makes of [`php_document`].
+/// What `EncryptedRow` of `paragonie/ciphersweet` 4.12 makes of [`php_document`].
 const FROM_PHP: &str = r#"{"ssn":"nacl:iR26T2n83uItwSkxrDBUSBuPLYRYnVbejlw_P9a312oEd6eHYMiQLCKVAN5GZGChQAPFdBA=","contact":{"phone":"nacl:7QIJreJ-XvPabLpIugo95eVMeWVRJh_TGUgl8h18gshrmFg745SzlYxRtKFGaOJEAJD0rg==","city":"York"},"home.phone":"nacl:kSFEd1TFswIN2L7rVFhkCjRkZj_zsHFmFrxT4FswoL4_7c-sCYXqQcULPFLbEypRahzExg==","first-name":"nacl:HOWQtJRQSZAaZX4KwtIwcu_XFRDE03QP1ZYmtG3O14M9wcuV3hCxhpFZz-OEnLZybl-_ew==","age":"nacl:abkg3jw68g5pwAg-pauhI59MtHs6RmNDcecI7jeIRnDWpxJtdeDDvhTs3jDas60a","weight":"nacl:gRTFlaw5rskRUaCgTfm4hdIcc4y2qLKQMW6zS-7tPqXNlBC1zjKRYyepiG2V2uef","smoker":"nacl:qVvCH8Xsop-30538CGnMXnV1xFBH8ZyZ0PDUt5adm6rAp9AahkoTWfg=","theme":"dark","visits":[{"note":"nacl:43sJk6wR3xx9R4prA4AZtarOv1rYxQkjt_-xetDJ5LlqV9ePXjYPzA0wRG7q","day":"2026-01-02"},{"note":"nacl:QWlr5kVaGm1ZpMcH0_TyDEO4WSIR8kkhjiADy5pDTDiv9sXAdxIvoq-_l7gDVA==","day":"2026-01-03"}],"codes":[1,2,"nacl:Zog-nnzrZenNolyZZmiWxcw7v8hGyCEKxAOFDLDWT43PMwivtODwxWxTaFnxrA53"]}"#;
 
 /// The same, bound to the row with the key 42.

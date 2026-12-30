@@ -1,10 +1,13 @@
 //! `check_backend` accepts the backends of this crate and finds each kind of mistake in others.
 
+use std::sync::Arc;
+
 use zeroize::Zeroizing;
 
 use super::backends;
 use crate::{
-    Backend, BackendFault, Boring, FieldKey, IndexError, IndexKey, OpenError, SealError, SlowCost, check_backend,
+    Backend, BackendFault, Boring, FieldKey, IndexError, IndexKey, KeyRing, OpenError, RootKey, SealError, SlowCost,
+    Suite, check_backend,
 };
 
 /// A backend that works, except for one mistake.
@@ -186,6 +189,9 @@ fn each_mistake_is_found() {
         (Mistake::Prefix("Faulty:"), BackendFault::Prefix),
         (Mistake::Prefix("f:"), BackendFault::Prefix),
         (Mistake::Prefix("a-prefix:"), BackendFault::Prefix),
+        (Mistake::Prefix("nacl:"), BackendFault::TakenPrefix),
+        (Mistake::Prefix("brng:"), BackendFault::TakenPrefix),
+        (Mistake::Prefix("fips:"), BackendFault::TakenPrefix),
         (Mistake::TooShort, BackendFault::Encoding),
         (Mistake::OtherCharacters, BackendFault::Encoding),
         (Mistake::RepeatedRandomness, BackendFault::RepeatedRandomness),
@@ -221,5 +227,17 @@ fn each_mistake_is_found() {
     ];
     for (mistake, fault) in mistakes {
         assert_eq!(check_backend(&Faulty(mistake)), Err(fault));
+    }
+}
+
+#[test]
+fn a_ring_checks_the_backends_of_all_its_suites() {
+    let suite = |backend: Arc<dyn Backend>| Suite::new(backend, RootKey::from_file(vec![1; 32]).unwrap());
+    let good = || suite(Arc::new(Faulty(Mistake::Prefix("good:"))));
+    let bad = || suite(Arc::new(Faulty(Mistake::IgnoresKey)));
+
+    assert_eq!(KeyRing::new(suite(Arc::new(Boring)), [good()]).check_backends(), Ok(()));
+    for ring in [KeyRing::new(bad(), [good()]), KeyRing::new(good(), [good(), bad()])] {
+        assert_eq!(ring.check_backends(), Err(BackendFault::OtherKey));
     }
 }

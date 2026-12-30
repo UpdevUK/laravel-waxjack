@@ -73,7 +73,7 @@ pub enum KeyError {
     #[error("the key is empty")]
     Empty,
     /// The text isn't in one of the three accepted forms.
-    #[error("the key isn't 64 hex digits, 44 base64url characters or 32 raw bytes")]
+    #[error("the key isn't 64 hex digits, 44 base64url characters or 32 characters of text")]
     Malformed,
     /// A key from a file has fewer than 32 bytes.
     #[error("the key has {0} bytes, and needs at least 32")]
@@ -105,6 +105,9 @@ pub enum BackendFault {
     /// The prefix isn't 2 to 16 lower-case letters or digits and a colon.
     #[error("the prefix must be 2 to 16 lower-case letters or digits, then a colon")]
     Prefix,
+    /// The prefix is that of a backend in this crate, whose values would be opened with the wrong cipher.
+    #[error("the prefixes `nacl:`, `brng:` and `fips:` belong to the built-in backends")]
+    TakenPrefix,
     /// The backend can't encrypt.
     #[error("the backend couldn't encrypt: {0}")]
     Seal(#[source] SealError),

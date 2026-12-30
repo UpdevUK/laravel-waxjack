@@ -2408,7 +2408,9 @@ dependencies = [
  "laravel-rust",
  "laravel-waxjack-engine",
  "laravel-waxjack-macros",
+ "thiserror",
  "tokio",
+ "zeroize",
 ]
 
 [[package]]

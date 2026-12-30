@@ -1,3 +1,5 @@
+use std::any::Any;
+
 use base64::Engine;
 use base64::engine::general_purpose::{URL_SAFE, URL_SAFE_PAD_INDIFFERENT};
 use zeroize::Zeroizing;
@@ -16,8 +18,9 @@ pub use nacl::Nacl;
 /// An authenticated cipher, the way it writes its ciphertext as text, and the hashes of blind indexes.
 ///
 /// [`check_backend`](crate::check_backend) tests what is required here.
-pub trait Backend: Send + Sync + 'static {
-    /// What marks a stored value as made by this backend: 2 to 16 lower-case letters or digits and a colon.
+pub trait Backend: Any + Send + Sync {
+    /// What marks a stored value as made by this backend: 2 to 16 lower-case letters or digits and a colon, but not the
+    /// prefix of a backend in this crate.
     fn prefix(&self) -> &'static str;
 
     /// Encrypts a value and returns the text after the prefix, at least 40 base64url characters.
@@ -71,6 +74,16 @@ pub trait Backend: Send + Sync + 'static {
     fn commits_to_key(&self) -> bool {
         false
     }
+}
+
+/// The prefixes of the backends in this crate.
+pub(crate) const BUILT_IN: [&str; 3] = ["nacl:", "brng:", "fips:"];
+
+/// Whether the backend is one of this crate's.
+pub(crate) fn is_built_in(backend: &dyn Backend) -> bool {
+    let backend: &dyn Any = backend;
+
+    backend.is::<Nacl>() || backend.is::<Boring>() || backend.is::<FipsAlgorithms>()
 }
 
 fn random<const N: usize>() -> Result<[u8; N], SealError> {

@@ -26,7 +26,8 @@ const KEY_LENGTH: usize = 32;
 pub struct RootKey(Zeroizing<Vec<u8>>);
 
 impl RootKey {
-    /// Reads a key as an environment variable holds it: 64 hex digits, 44 base64url characters or 32 raw bytes.
+    /// Reads a key as an environment variable holds it: 64 hex digits, 44 base64url characters or 32 characters of
+    /// text.
     ///
     /// Any 44 letters and digits are accepted, as in CipherSweet. They stand for 33 bytes, or 31 if they end in `==`.
     ///

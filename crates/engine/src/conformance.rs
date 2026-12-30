@@ -2,6 +2,7 @@ use std::collections::HashSet;
 
 use zeroize::Zeroizing;
 
+use crate::backend::{BUILT_IN, is_built_in};
 use crate::index::first_bits;
 use crate::ring::{MINIMUM_BODY, is_base64url, is_prefix};
 use crate::{Backend, BackendFault, IndexError, IndexKey, OpenError, Place, RootKey, SlowCost};
@@ -16,6 +17,9 @@ use crate::{Backend, BackendFault, IndexError, IndexKey, OpenError, Place, RootK
 pub fn check_backend(backend: &dyn Backend) -> Result<(), BackendFault> {
     if !is_prefix(backend.prefix()) {
         return Err(BackendFault::Prefix);
+    }
+    if BUILT_IN.contains(&backend.prefix()) && !is_built_in(backend) {
+        return Err(BackendFault::TakenPrefix);
     }
 
     let place = Place {

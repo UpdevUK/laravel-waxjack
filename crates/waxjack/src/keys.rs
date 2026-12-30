@@ -1,0 +1,407 @@
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::{Arc, OnceLock};
+
+use laravel::config::app::App;
+use zeroize::Zeroizing;
+
+use crate::engine::{
+    Backend, BackendFault, Boring, FipsAlgorithms, KeyError, KeyRing, Nacl, RootKey, Suite, check_backend, is_prefix,
+};
+use crate::{BackendName, KeyFileFormat, ProviderName, WaxjackConfig};
+
+/// The keys of the running application, with the cipher of each.
+///
+/// The columns and commands of this package use them. Call this only to encrypt something that isn't in a column.
+///
+/// ```no_run
+/// use laravel_waxjack::engine::Place;
+///
+/// # fn seal() -> laravel::Result<String> {
+/// let place = Place { table: "exports", column: "token" };
+/// let text = laravel_waxjack::key_ring()?.seal(place, b"", b"a secret")?;
+/// # Ok(text)
+/// # }
+/// ```
+///
+/// # Errors
+///
+/// If `WAXJACK_KEY` is missing or malformed, if the application doesn't have
+/// [`WaxjackServiceProvider`](crate::WaxjackServiceProvider), or if a service provider that comes before it
+/// asks for the keys.
+///
+/// # Panics
+///
+/// Outside the application, as [`laravel::config()`] does. A task started with `tokio::spawn` is outside, and one
+/// started with [`laravel::task::spawn`] isn't.
+pub fn key_ring() -> laravel::Result<Arc<KeyRing>> {
+    let config = laravel::config();
+    let keys = config.get::<Keys>().ok_or(SetupError::NoServiceProvider)?;
+
+    keys.0
+        .get()
+        .cloned()
+        .unwrap_or_else(|| Err(SetupError::NotLoaded.into()))
+}
+
+/// The keys, once the application has started. They are in the configuration because reading a column isn't async, so
+/// it can't ask the service container.
+#[derive(Default)]
+pub(crate) struct Keys(OnceLock<laravel::Result<Arc<KeyRing>>>);
+
+impl Keys {
+    pub(crate) async fn load(&self, config: &WaxjackConfig, app: &App) -> laravel::Result<()> {
+        let ring = match config.load_key_ring(app).await {
+            Ok(ring) => Ok(Arc::new(ring)),
+            Err(error) if error.downcast_ref().is_some_and(SetupError::can_wait) => {
+                laravel::report(error.clone());
+                Err(error)
+            }
+            Err(error) => return Err(error),
+        };
+        // An application starts once.
+        let _ = self.0.set(ring);
+
+        Ok(())
+    }
+}
+
+/// Gives the application its keys, for example from a vault or a key management service.
+///
+/// Pass one to [`WaxjackConfig::use_provider`]. The application asks it once, while it starts, and doesn't start if
+/// it fails. A new key therefore needs a restart. `WAXJACK_BACKEND` and the settings for previous keys don't apply to
+/// the ring, but `WAXJACK_RETIRED_PREFIXES` does. The application doesn't start either if a backend of its own in the
+/// ring fails [`check_backend`](crate::engine::check_backend).
+///
+/// ```
+/// use std::sync::Arc;
+///
+/// use laravel_waxjack::KeyProvider;
+/// use laravel_waxjack::engine::{KeyRing, Nacl, RootKey, Suite};
+///
+/// struct Vault;
+///
+/// impl Vault {
+///     async fn read(&self, name: &str) -> laravel::Result<String> {
+///         // ...
+/// #       Ok("4e1c44f87b4cdf21808762970b356891db180a9dd9850e7baf2a79ff3ab8a2fc".to_owned())
+///     }
+/// }
+///
+/// impl KeyProvider for Vault {
+///     async fn load(&self) -> laravel::Result<KeyRing> {
+///         let key = RootKey::parse(&self.read("waxjack").await?)?;
+///
+///         Ok(KeyRing::new(Suite::new(Arc::new(Nacl), key), []))
+///     }
+/// }
+/// ```
+pub trait KeyProvider: Send + Sync + 'static {
+    /// Returns the current key and the previous ones.
+    ///
+    /// The application waits for it however long it takes, and so does each command. Give requests a timeout.
+    fn load(&self) -> impl Future<Output = laravel::Result<KeyRing>> + Send;
+}
+
+type Loading<'a> = Pin<Box<dyn Future<Output = laravel::Result<KeyRing>> + Send + 'a>>;
+
+/// [`KeyProvider`] as a trait object. A trait with an `async` method can't be one itself.
+trait DynKeyProvider: Send + Sync {
+    fn load(&self) -> Loading<'_>;
+}
+
+impl<P: KeyProvider> DynKeyProvider for P {
+    fn load(&self) -> Loading<'_> {
+        Box::pin(KeyProvider::load(self))
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct CustomProvider(Arc<dyn DynKeyProvider>);
+
+impl CustomProvider {
+    pub(crate) fn new(provider: impl KeyProvider) -> Self {
+        Self(Arc::new(provider))
+    }
+}
+
+/// Why the settings don't give keys.
+#[derive(Debug, thiserror::Error)]
+enum SetupError {
+    #[error("add `WaxjackServiceProvider` to the application's `with_providers`")]
+    NoServiceProvider,
+    #[error("the keys aren't loaded yet: a service provider that uses them must come after `WaxjackServiceProvider`")]
+    NotLoaded,
+
+    #[error(
+        "`WAXJACK_KEY` isn't set: give it 64 random hex digits, for example from `openssl rand -hex 32`, or name a \
+         key file with `WAXJACK_PROVIDER=file` and `WAXJACK_FILE_PATH`"
+    )]
+    NoKey,
+    #[error("`WAXJACK_KEY` can't be used: {0}")]
+    Key(#[source] KeyError),
+    #[error("key {number} in `WAXJACK_PREVIOUS_KEYS` can't be used: {source}")]
+    PreviousKey { number: usize, source: KeyError },
+    #[error(
+        "key {number} in `WAXJACK_PREVIOUS_KEYS` can't be used: it isn't a key, or the backend in front of it isn't \
+         one of `{}`",
+        BackendName::NAMES.join("`, `")
+    )]
+    PreviousBackend { number: usize },
+
+    #[error("`WAXJACK_PROVIDER=file` needs the path of the key file in `WAXJACK_FILE_PATH`")]
+    NoFilePath,
+    #[error(
+        "`WAXJACK_FILE_PATH` is set, but the key comes from `WAXJACK_KEY`: set `WAXJACK_PROVIDER=file` too, \
+         or remove the path"
+    )]
+    UnusedFilePath,
+    #[error("the key file `{}` in `{variable}` can't be read: {source}", path.display())]
+    UnreadableFile {
+        variable: &'static str,
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error(
+        "`{variable}` can't be read as a file: {source}. Its value isn't shown, because it looks like a key, and keys \
+         belong in `WAXJACK_KEY` and `WAXJACK_PREVIOUS_KEYS`"
+    )]
+    KeyAsPath {
+        variable: &'static str,
+        source: std::io::Error,
+    },
+    #[error(
+        "`{text}` in `WAXJACK_PREVIOUS_FILE_PATHS` can't be read: {source}. If the part before the colon is meant \
+         as a backend, use one of `{}`",
+        BackendName::NAMES.join("`, `")
+    )]
+    PreviousFileBackend { text: String, source: std::io::Error },
+    #[error("the key file `{}` in `{variable}` can't be used: {source}", path.display())]
+    File {
+        variable: &'static str,
+        path: PathBuf,
+        source: KeyError,
+    },
+    #[error(
+        "the key file `{}` has {length} bytes, and a current key needs at least 32. To go on reading what it encrypted, \
+         make a new key and put this file in `WAXJACK_PREVIOUS_FILE_PATHS`",
+        path.display()
+    )]
+    ShortFile { path: PathBuf, length: usize },
+    #[error(
+        "the key file `{}` in `{variable}` doesn't have exactly 32 bytes, so set `WAXJACK_FILE_FORMAT`: `text` if \
+         it holds the text of a key, or `exact` if every byte belongs to the key, as in the PHP package",
+        path.display()
+    )]
+    NoFileFormat { variable: &'static str, path: PathBuf },
+
+    #[error(
+        "`WAXJACK_PROVIDER=random` can't be used in production, because its key is lost when the application stops"
+    )]
+    RandomInProduction,
+    #[error("a random key can't be made: {0}")]
+    Random(#[source] KeyError),
+    #[error("`WAXJACK_PROVIDER=custom` needs a provider: pass one to `WaxjackConfig::use_provider`")]
+    NoCustomProvider,
+    #[error("the `custom` backend is missing: pass one to `WaxjackConfig::use_backend`")]
+    NoCustomBackend,
+    #[error("the custom backend can't be used: {0}")]
+    CustomBackend(#[source] BackendFault),
+
+    #[error("`{0}` in `WAXJACK_RETIRED_PREFIXES` isn't a prefix, which looks like `kms1:`")]
+    RetiredPrefix(String),
+    #[error(
+        "`{0}` in `WAXJACK_PLAINTEXT_COLUMNS` isn't a table and a column, which look like `users.email`. Commas \
+         separate them"
+    )]
+    PlaintextColumn(String),
+}
+
+impl SetupError {
+    /// Whether the application starts all the same, because the command that generates a key has to run.
+    fn can_wait(&self) -> bool {
+        matches!(self, Self::NoKey | Self::Key(_))
+    }
+}
+
+const FILE_PATH: &str = "WAXJACK_FILE_PATH";
+const PREVIOUS_FILE_PATHS: &str = "WAXJACK_PREVIOUS_FILE_PATHS";
+
+impl WaxjackConfig {
+    async fn load_key_ring(&self, app: &App) -> laravel::Result<KeyRing> {
+        // Mistakes that stop the application come first, so that a missing key doesn't hide them.
+        self.check_lists()?;
+        if let Some(backend) = &self.custom_backend {
+            check_backend(&**backend).map_err(SetupError::CustomBackend)?;
+        }
+
+        let ring = if self.provider == ProviderName::Custom {
+            let CustomProvider(provider) = self.custom_provider.as_ref().ok_or(SetupError::NoCustomProvider)?;
+            let ring = provider.load().await?;
+            ring.check_backends().map_err(SetupError::CustomBackend)?;
+
+            ring
+        } else {
+            let backend = self.backend_named(self.backend)?;
+            let previous = [self.previous_key_suites()?, self.previous_file_suites(app)?].concat();
+
+            KeyRing::new(Suite::new(backend, self.current_key(app)?), previous)
+        };
+
+        Ok(ring.with_retired_prefixes(self.retired_prefixes.iter().cloned())?)
+    }
+
+    fn check_lists(&self) -> Result<(), SetupError> {
+        if let Some(text) = self.retired_prefixes.iter().find(|text| !is_prefix(text)) {
+            return Err(SetupError::RetiredPrefix(text.clone()));
+        }
+        if let Some(text) = self.plaintext_columns.iter().find(|text| !is_column(text)) {
+            return Err(SetupError::PlaintextColumn(text.clone()));
+        }
+
+        Ok(())
+    }
+
+    fn backend_named(&self, name: BackendName) -> Result<Arc<dyn Backend>, SetupError> {
+        match name {
+            BackendName::Nacl => Ok(Arc::new(Nacl)),
+            BackendName::Boring => Ok(Arc::new(Boring)),
+            BackendName::Fips => Ok(Arc::new(FipsAlgorithms)),
+            BackendName::Custom => self.custom_backend.clone().ok_or(SetupError::NoCustomBackend),
+        }
+    }
+
+    fn current_key(&self, app: &App) -> Result<RootKey, SetupError> {
+        match self.provider {
+            ProviderName::String if self.file_path.is_some() => Err(SetupError::UnusedFilePath),
+            ProviderName::String | ProviderName::Custom => {
+                let text = self.key.as_deref().ok_or(SetupError::NoKey)?;
+                RootKey::parse(text).map_err(SetupError::Key)
+            }
+            ProviderName::File => {
+                let path = self.file_path.as_deref().ok_or(SetupError::NoFilePath)?;
+                self.key_from_file(app, FILE_PATH, path, RootKey::from_file)
+                    .map_err(|error| match error {
+                        SetupError::File {
+                            path,
+                            source: KeyError::TooShort(length),
+                            ..
+                        } => SetupError::ShortFile { path, length },
+                        other => other,
+                    })
+            }
+            ProviderName::Random if app.env.is_production() => Err(SetupError::RandomInProduction),
+            ProviderName::Random => RootKey::generate().map_err(SetupError::Random),
+        }
+    }
+
+    fn previous_key_suites(&self) -> Result<Vec<Suite>, SetupError> {
+        self.previous_keys
+            .iter()
+            .zip(1..)
+            .map(|(text, number)| {
+                let (backend, key) = split_backend(text);
+                let key = RootKey::parse(key).map_err(|source| {
+                    // What is in front of the colon may be a part of the key, so the message can't show it.
+                    if backend.is_none() && text.contains(':') {
+                        SetupError::PreviousBackend { number }
+                    } else {
+                        SetupError::PreviousKey { number, source }
+                    }
+                })?;
+
+                Ok(Suite::new(self.backend_named(backend.unwrap_or(self.backend))?, key))
+            })
+            .collect()
+    }
+
+    fn previous_file_suites(&self, app: &App) -> Result<Vec<Suite>, SetupError> {
+        self.previous_file_paths
+            .iter()
+            .map(|text| {
+                let (backend, path) = split_backend(text);
+                let key = self
+                    .key_from_file(app, PREVIOUS_FILE_PATHS, Path::new(path), RootKey::from_previous_file)
+                    .map_err(|error| match error {
+                        SetupError::UnreadableFile { source, .. } if backend.is_none() && text.contains(':') => {
+                            let text = text.clone();
+                            SetupError::PreviousFileBackend { text, source }
+                        }
+                        other => other,
+                    })?;
+
+                Ok(Suite::new(self.backend_named(backend.unwrap_or(self.backend))?, key))
+            })
+            .collect()
+    }
+
+    /// Reads a key file. `exact` makes a key of its bytes.
+    fn key_from_file(
+        &self,
+        app: &App,
+        variable: &'static str,
+        path: &Path,
+        exact: fn(Vec<u8>) -> Result<RootKey, KeyError>,
+    ) -> Result<RootKey, SetupError> {
+        let full_path = app.base_path.join(path);
+        let bytes = match std::fs::read(&full_path) {
+            Ok(bytes) => bytes,
+            Err(source) if looks_like_a_key(path) => return Err(SetupError::KeyAsPath { variable, source }),
+            Err(source) => {
+                return Err(SetupError::UnreadableFile {
+                    variable,
+                    path: full_path,
+                    source,
+                });
+            }
+        };
+        let key = match self.file_format {
+            Some(KeyFileFormat::Text) => key_from_text(bytes),
+            None if bytes.len() != 32 && !bytes.is_empty() => {
+                return Err(SetupError::NoFileFormat {
+                    variable,
+                    path: full_path,
+                });
+            }
+            Some(KeyFileFormat::Exact) | None => exact(bytes),
+        };
+
+        key.map_err(|source| SetupError::File {
+            variable,
+            path: full_path,
+            source,
+        })
+    }
+}
+
+/// Whether the text can name a column, such as `users.email` or `shop.users.email`.
+fn is_column(text: &str) -> bool {
+    let is_name = |name: &str| {
+        !name.is_empty() && !name.contains(|character: char| character.is_whitespace() || "'\"`;*".contains(character))
+    };
+
+    text.contains('.') && text.split('.').all(is_name)
+}
+
+/// Whether a path is really a key, alone or behind the name of a backend, so that an error can't show it.
+fn looks_like_a_key(path: &Path) -> bool {
+    let text = path.to_string_lossy();
+    let key = text.rsplit_once(':').map_or(&*text, |(_, key)| key);
+
+    RootKey::parse(key).is_ok()
+}
+
+/// Splits `fips:rest` if the part before the colon is the name of a backend.
+fn split_backend(text: &str) -> (Option<BackendName>, &str) {
+    text.split_once(':')
+        .and_then(|(name, rest)| Some((Some(name.parse().ok()?), rest)))
+        .unwrap_or((None, text))
+}
+
+fn key_from_text(bytes: Vec<u8>) -> Result<RootKey, KeyError> {
+    let bytes = Zeroizing::new(bytes);
+    let text = str::from_utf8(&bytes).map_err(|_| KeyError::Malformed)?;
+    let line = text.strip_suffix('\n').unwrap_or(text);
+
+    RootKey::parse(line.strip_suffix('\r').unwrap_or(line))
+}

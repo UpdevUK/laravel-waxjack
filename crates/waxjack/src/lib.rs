@@ -337,8 +337,10 @@ pub use laravel_waxjack_engine as engine;
 ///   put the column into `WAXJACK_PLAINTEXT_COLUMNS`. Don't move a key from `leaves` to `clear`: it would be read as
 ///   its ciphertext. Copy the documents to a new column instead, also to go from `leaves` to a whole document or back.
 ///
-/// The database can still see how many elements a list has, which keys are `null`, and about how long a text is. MySQL's
-/// `json` type can round a number of 17 digits in a `clear` key. A text column keeps it.
+/// The database can still see how many elements a list has, which keys are `null`, and about how long a text is.
+///
+/// A text column holds documents of up to 127 levels. The `json` type of MySQL refuses more than 100 levels, and that of
+/// MariaDB more than 31. MySQL's can also round a number of 17 digits in a `clear` key.
 ///
 /// A document that is set to an equal one stays as it is in the database. The order of its keys doesn't count.
 ///

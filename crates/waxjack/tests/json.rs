@@ -694,8 +694,8 @@ async fn a_document_that_json_can_not_hold_is_refused() -> laravel::Result<()> {
         assert!(error.contains("a value isn't f64"), "{error}");
     }
 
-    // Serde writes any depth, but doesn't read more than 128 levels. MySQL stops at 100.
-    let deep = |levels: usize| (0..levels).fold(json!(1), |value, _| json!([value]));
+    // Serde writes any depth, but doesn't read more than 128 levels.
+    let deep = |levels: usize| (1..levels).fold(json!(1), |value, _| json!([value]));
     let error = create!(Person {
         profile: secret(json!({ "theme": deep(200) }))
     })
@@ -707,8 +707,15 @@ async fn a_document_that_json_can_not_hold_is_refused() -> laravel::Result<()> {
         "{error}"
     );
     assert_eq!(db::table("people").count().await?, 0);
+    // That's what text columns can hold. The `json` type of MySQL takes 100 levels, and that of MariaDB 31.
+    let document = json!({ "theme": deep(127) });
+    let form = create!(Form {
+        sealed: secret(&document)
+    })
+    .await?;
+    assert_eq!(form.sealed.unwrap().open()?.0, document);
     create!(Person {
-        profile: secret(json!({ "theme": deep(90) }))
+        profile: secret(json!({ "theme": deep(31) }))
     })
     .await?;
     Ok(())

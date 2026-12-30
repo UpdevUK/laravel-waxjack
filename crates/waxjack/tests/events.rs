@@ -16,6 +16,7 @@ use laravel_waxjack::{Ciphered, KeyType, Sealed, Waxjack, before_create, before_
 support::on_each_database! { with crate::app;
     hooks_and_listeners_see_plain_values
     a_listener_sees_only_what_has_changed
+    a_refused_save_can_be_repeated
     a_relation_reads_the_columns_of_its_model
 }
 
@@ -66,7 +67,12 @@ impl Hooks for User {
 
     async fn updating(&mut self, changes: &Changes<Self>) -> laravel::Result<()> {
         see(format!("updating {}", *self.email));
-        before_update(self, changes).await
+        before_update(self, changes).await?;
+        if self.name == "refused" {
+            return Err(laravel::Error::msg("this name isn't allowed"));
+        }
+
+        Ok(())
     }
 }
 
@@ -165,6 +171,41 @@ async fn a_listener_sees_only_what_has_changed() -> laravel::Result<()> {
 
         update!(user { phone: None }).await?;
         assert_eq!(seen(), ["updating ann@example.com", "phone"]);
+        Ok(())
+    })
+    .await
+}
+
+async fn a_refused_save_can_be_repeated() -> laravel::Result<()> {
+    SEEN.scope(Mutex::default(), async {
+        let mut user = create_user().await?;
+
+        let refused = update!(user {
+            name: "refused",
+            email: "lee@example.com"
+        });
+        assert!(refused.await.is_err());
+        assert_eq!(*user.email, "ann@example.com");
+        assert_eq!(*User::find_or_fail(user.id).await?.email, "ann@example.com");
+
+        update!(user {
+            name: "Lee",
+            email: "lee@example.com"
+        })
+        .await?;
+        assert_eq!(*User::find_or_fail(user.id).await?.email, "lee@example.com");
+        assert!(
+            User::email_index
+                .first(User::query(), "lee@example.com")
+                .await?
+                .is_some()
+        );
+        assert!(
+            User::email_index
+                .first(User::query(), "ann@example.com")
+                .await?
+                .is_none()
+        );
         Ok(())
     })
     .await

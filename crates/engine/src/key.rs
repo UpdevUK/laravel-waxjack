@@ -113,7 +113,7 @@ impl RootKey {
 
     /// Eight hex digits that tell keys apart. They reveal nothing about the key.
     pub fn id(&self) -> String {
-        let id = derive(&self.0, None, &[b"laravel-waxjack key id"]);
+        let id = derive(&self.0, None, &[b"waxjack key id"]);
 
         base16ct::lower::encode_string(&id[..4])
     }

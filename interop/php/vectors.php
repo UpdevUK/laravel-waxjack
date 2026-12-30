@@ -68,7 +68,7 @@ function keys(CipherSweet $engine): array
             'text' => $text,
             'key' => bin2hex($root),
             // Our own label for a key, computed here a second time.
-            'id' => bin2hex(hash_hkdf('sha384', $root, 4, 'laravel-waxjack key id')),
+            'id' => bin2hex(hash_hkdf('sha384', $root, 4, 'waxjack key id')),
         ];
     }
 

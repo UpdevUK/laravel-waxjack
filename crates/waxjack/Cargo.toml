@@ -1,5 +1,5 @@
 [package]
-name = "laravel-waxjack"
+name = "waxjack"
 description = "Searchable encrypted columns for Laravel for Rust models, a Rust alternative to CipherSweet"
 version.workspace = true
 edition.workspace = true
@@ -16,8 +16,8 @@ include = ["src", "README.md", "LICENSE.md"]
 dotenvy = "0.15"
 inventory = "0.3"
 laravel = { package = "laravel-rust", version = "0.7", default-features = false, features = ["database"] }
-laravel-waxjack-engine.workspace = true
-laravel-waxjack-macros.workspace = true
+waxjack-engine.workspace = true
+waxjack-macros.workspace = true
 serde = { version = "1", default-features = false, features = ["std"] }
 # Without `float_roundtrip`, a number in a document can be read as its neighbour.
 serde_json = { version = "1", default-features = false, features = ["std", "float_roundtrip"] }

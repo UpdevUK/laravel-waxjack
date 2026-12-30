@@ -181,7 +181,7 @@ Both can write to the same tables. Do steps 1 to 4 [above](#move-an-application)
 **Models**
 
 - Encrypted fields aren't in a serialized model. PHP has them in `toArray()`.
-- There is no `getCipherSweetEncryptedRow`. For work without a model, use `laravel_waxjack::engine`.
+- There is no `getCipherSweetEncryptedRow`. For work without a model, use `waxjack::engine`.
 - Index names are ASCII, and a hash has at most 512 bits.
 - There are no soft deletes and no table prefix, because the framework has none.
 

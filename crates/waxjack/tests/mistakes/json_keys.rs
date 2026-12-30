@@ -2,8 +2,8 @@
 
 use laravel::db::Json;
 use laravel::model::model;
-use laravel_waxjack::{Ciphered, Waxjack};
 use serde_json::Value;
+use waxjack::{Ciphered, Waxjack};
 
 macro_rules! columns {
     ($($model:ident { $($option:tt)+ })*) => {$(

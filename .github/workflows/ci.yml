@@ -38,7 +38,7 @@ jobs:
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       - run: cargo doc --workspace --no-deps --all-features --locked
       # Builds what crates.io would get. The framework doesn't build without a database.
-      - run: cargo package --workspace --features laravel-waxjack/database-sqlite --locked
+      - run: cargo package --workspace --features waxjack/database-sqlite --locked
 
   test:
     name: Tests
@@ -96,11 +96,11 @@ jobs:
       # Every ciphertext is random, so the engine is compared with what PHP writes now, and not only with the file.
       - run: php vectors.php ../../crates/engine/testdata/php.json
         working-directory: interop/php
-      - run: cargo test --package laravel-waxjack-engine --locked
+      - run: cargo test --package waxjack-engine --locked
       # The compiler's messages and the examples of the documentation don't depend on a database. The job above checks them,
       # and here they would only take time and disk space.
       - run: >-
-          cargo test --package laravel-waxjack --all-features --locked --no-fail-fast --tests --
+          cargo test --package waxjack --all-features --locked --no-fail-fast --tests --
           --include-ignored --skip mistakes_do_not_compile
       # A linker that ends with a bus error has filled the disk.
       - run: df -h .
@@ -141,7 +141,7 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
-      - run: cargo check --package laravel-waxjack --features ${{ matrix.driver }} --locked
+      - run: cargo check --package waxjack --features ${{ matrix.driver }} --locked
 
   dependencies:
     name: Advisories, licences and sources

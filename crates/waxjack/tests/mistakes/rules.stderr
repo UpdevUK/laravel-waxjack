@@ -30,8 +30,8 @@ note: required by a bound in `Rule::custom`
    |                              ^^^^^^^^^^^^^^ required by this bound in `Rule::custom`
 help: consider restricting type parameter `K` with trait `IndexKind`
    |
-22 | fn is_free<M: Waxjack, V, K: laravel_waxjack::IndexKind>(index: BlindIndex<M, V, K>) -> Rule {
-   |                            ++++++++++++++++++++++++++++
+22 | fn is_free<M: Waxjack, V, K: waxjack::IndexKind>(index: BlindIndex<M, V, K>) -> Rule {
+   |                            ++++++++++++++++++++
 
 error[E0277]: a validation rule can't read a `V` from the input of a request
   --> tests/mistakes/rules.rs:23:18
@@ -48,5 +48,5 @@ note: required by a bound in `Rule::custom`
    |                              ^^^^^^^^^^^^^^ required by this bound in `Rule::custom`
 help: consider restricting type parameter `V` with trait `FromInput`
    |
-22 | fn is_free<M: Waxjack, V: laravel_waxjack::rules::FromInput, K>(index: BlindIndex<M, V, K>) -> Rule {
-   |                         +++++++++++++++++++++++++++++++++++
+22 | fn is_free<M: Waxjack, V: waxjack::rules::FromInput, K>(index: BlindIndex<M, V, K>) -> Rule {
+   |                         +++++++++++++++++++++++++++

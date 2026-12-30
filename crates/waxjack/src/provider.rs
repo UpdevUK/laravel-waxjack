@@ -11,7 +11,7 @@ use crate::plaintext::Warned;
 ///
 /// ```
 /// use laravel::Application;
-/// use laravel_waxjack::WaxjackServiceProvider;
+/// use waxjack::WaxjackServiceProvider;
 ///
 /// Application::configure().with_providers(|providers| {
 ///     providers.add(WaxjackServiceProvider);

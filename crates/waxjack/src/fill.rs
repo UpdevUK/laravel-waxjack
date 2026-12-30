@@ -16,8 +16,8 @@ use crate::{BoundSpec, Ciphered, ColumnSpec, IndexedEnum, Plaintext, RowValue, S
 ///
 /// ```
 /// # use laravel::model::{create, model};
-/// # use laravel_waxjack::{Ciphered, Waxjack};
-/// use laravel_waxjack::secret;
+/// # use waxjack::{Ciphered, Waxjack};
+/// use waxjack::secret;
 ///
 /// # #[model(hooks)]
 /// # #[derive(Waxjack)]
@@ -38,7 +38,7 @@ use crate::{BoundSpec, Ciphered, ColumnSpec, IndexedEnum, Plaintext, RowValue, S
 ///
 /// ```
 /// # use laravel::model::{Fill, create, model};
-/// # use laravel_waxjack::{Ciphered, Waxjack, secret};
+/// # use waxjack::{Ciphered, Waxjack, secret};
 /// # #[model(hooks)]
 /// # #[derive(Waxjack)]
 /// # pub struct User {
@@ -65,7 +65,7 @@ use crate::{BoundSpec, Ciphered, ColumnSpec, IndexedEnum, Plaintext, RowValue, S
 ///
 /// ```
 /// # use laravel::model::{Fill, model};
-/// # use laravel_waxjack::{Ciphered, Waxjack, secret};
+/// # use waxjack::{Ciphered, Waxjack, secret};
 /// # #[model(hooks)]
 /// # #[derive(Waxjack)]
 /// # pub struct User {
@@ -108,7 +108,7 @@ impl<V> Secret<V> {
     ///
     /// ```
     /// # use laravel::model::{model, row};
-    /// # use laravel_waxjack::{Ciphered, Waxjack, secret};
+    /// # use waxjack::{Ciphered, Waxjack, secret};
     /// #[model(hooks)]
     /// #[derive(Waxjack)]
     /// pub struct Patient {

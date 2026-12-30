@@ -6,8 +6,8 @@ mod support;
 
 use laravel::db;
 use laravel::model::{create, model};
-use laravel_waxjack::engine::{IndexHash, IndexSpec, Place, SlowCost, Transform};
-use laravel_waxjack::{Ciphered, Sealed, Waxjack, key_ring, secret};
+use waxjack::engine::{IndexHash, IndexSpec, Place, SlowCost, Transform};
+use waxjack::{Ciphered, Sealed, Waxjack, key_ring, secret};
 
 pub mod members {
     //! The names of the encrypted columns are as visible as their model.
@@ -22,7 +22,7 @@ pub mod members {
 
     /// A member, whose table and columns had other names once.
     #[model(table = "users", hooks)]
-    #[derive(laravel_waxjack::Waxjack)]
+    #[derive(waxjack::Waxjack)]
     #[waxjack(blind_indexes = "member_indexes")]
     #[waxjack(table = "members")]
     pub struct Member {
@@ -32,11 +32,11 @@ pub mod members {
         #[column("e_mail")]
         #[serde(skip_serializing)]
         #[encrypted(column = "mail")]
-        pub email: laravel_waxjack::Ciphered<std::string::String, MemberEmail>,
+        pub email: waxjack::Ciphered<std::string::String, MemberEmail>,
         /// Only its column has another name.
         #[column("tel")]
         #[serde(default, skip)]
-        pub phone: std::option::Option<laravel_waxjack::Sealed<String, MemberPhone>>,
+        pub phone: std::option::Option<waxjack::Sealed<String, MemberPhone>>,
     }
 }
 

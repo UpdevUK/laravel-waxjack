@@ -15,7 +15,7 @@ use crate::{KeyProvider, TenantKeyProvider};
 ///
 /// ```
 /// use laravel::Application;
-/// use laravel_waxjack::{WaxjackConfig, WaxjackServiceProvider};
+/// use waxjack::{WaxjackConfig, WaxjackServiceProvider};
 ///
 /// Application::configure()
 ///     .with_providers(|providers| {

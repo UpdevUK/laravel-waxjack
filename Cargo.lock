@@ -2408,59 +2408,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "laravel-waxjack"
-version = "0.1.0"
-dependencies = [
- "dotenvy",
- "inventory",
- "laravel-rust",
- "laravel-waxjack-engine",
- "laravel-waxjack-macros",
- "serde",
- "serde_json",
- "thiserror",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "trybuild",
- "zeroize",
-]
-
-[[package]]
-name = "laravel-waxjack-engine"
-version = "0.1.0"
-dependencies = [
- "aes",
- "argon2",
- "base16ct",
- "base64 0.23.1",
- "base64ct",
- "blake2",
- "chacha20",
- "chacha20poly1305",
- "ctr",
- "getrandom 0.4.4",
- "hkdf",
- "hmac",
- "pbkdf2",
- "poly1305",
- "serde",
- "serde_json",
- "sha2 0.11.3",
- "thiserror",
- "zeroize",
-]
-
-[[package]]
-name = "laravel-waxjack-macros"
-version = "0.1.0"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
 name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4306,6 +4253,59 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
+]
+
+[[package]]
+name = "waxjack"
+version = "0.1.0"
+dependencies = [
+ "dotenvy",
+ "inventory",
+ "laravel-rust",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "trybuild",
+ "waxjack-engine",
+ "waxjack-macros",
+ "zeroize",
+]
+
+[[package]]
+name = "waxjack-engine"
+version = "0.1.0"
+dependencies = [
+ "aes",
+ "argon2",
+ "base16ct",
+ "base64 0.23.1",
+ "base64ct",
+ "blake2",
+ "chacha20",
+ "chacha20poly1305",
+ "ctr",
+ "getrandom 0.4.4",
+ "hkdf",
+ "hmac",
+ "pbkdf2",
+ "poly1305",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "thiserror",
+ "zeroize",
+]
+
+[[package]]
+name = "waxjack-macros"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]

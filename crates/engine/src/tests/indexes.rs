@@ -198,8 +198,8 @@ fn a_label_tells_how_an_index_was_made() {
     let slowest = label_of(&own, EMAIL, slow(5, 2 * memlimit, 60_000), &[("email", steps)]);
 
     // They are stored, so a new version must not change them.
-    assert_eq!(label, "0950a828b152b873");
-    assert_eq!(slowest, "0950a8289a099b3f");
+    assert_eq!(label, "563e0dfdb152b873");
+    assert_eq!(slowest, "563e0dfd9a099b3f");
     assert_eq!(label[..8], key().id());
 
     let admins = Place {

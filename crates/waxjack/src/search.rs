@@ -21,7 +21,7 @@ use crate::{IntoPlain, Plaintext, Waxjack, bound, key_ring, slow, upkeep};
 ///
 /// ```
 /// # use laravel::model::model;
-/// # use laravel_waxjack::{Ciphered, Waxjack};
+/// # use waxjack::{Ciphered, Waxjack};
 /// #[model(hooks)]
 /// #[derive(Waxjack)]
 /// #[blind_index(name_and_town(columns(last_name(lowercase), town), fast))]
@@ -103,7 +103,7 @@ pub struct Checked;
 ///
 /// ```
 /// use laravel::db::Builder;
-/// use laravel_waxjack::{BlindIndex, IndexKind, SearchValue, Waxjack};
+/// use waxjack::{BlindIndex, IndexKind, SearchValue, Waxjack};
 ///
 /// async fn is_taken<M: Waxjack, V: 'static, K: IndexKind>(
 ///     query: Builder<M>,

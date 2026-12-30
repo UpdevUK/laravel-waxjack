@@ -14,17 +14,15 @@ use laravel::console::Signal;
 use laravel::db::{self, AssertSqlSafe, Connection, Driver, FromRow, Json, Values, col, values};
 use laravel::model::{create, model, update};
 use laravel::str::{Ulid, Uuid};
-use laravel_waxjack::engine::{
-    Backend, Binding, Boring, FipsAlgorithms, JsonKey, JsonPath, KeyRing, Nacl, Place, RootKey, Suite,
-};
-use laravel_waxjack::{
-    Ciphered, KeyProvider, KeyType, Sealed, Waxjack, WaxjackConfig, blind_indexes, is_ciphertext, secret,
-};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use support::commands::{run, run_until, set_app};
 use support::{IndexRow, KEY, PREVIOUS_KEY, index_rows};
 use tokio::sync::Notify;
+use waxjack::engine::{
+    Backend, Binding, Boring, FipsAlgorithms, JsonKey, JsonPath, KeyRing, Nacl, Place, RootKey, Suite,
+};
+use waxjack::{Ciphered, KeyProvider, KeyType, Sealed, Waxjack, WaxjackConfig, blind_indexes, is_ciphertext, secret};
 
 support::on_each_database! {
     with crate::application;

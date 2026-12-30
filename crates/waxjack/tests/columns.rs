@@ -10,8 +10,8 @@ use std::sync::Arc;
 use laravel::db::{self, FromRow, col};
 use laravel::model::{Faker, Fill, IntoCreate, create, factory, model, row, update};
 use laravel::validation::Sometimes;
-use laravel_waxjack::engine::{Boring, KeyRing, OpenError, Place, RootKey, Suite};
-use laravel_waxjack::{Ciphered, Sealed, Waxjack, key_ring, secret};
+use waxjack::engine::{Boring, KeyRing, OpenError, Place, RootKey, Suite};
+use waxjack::{Ciphered, Sealed, Waxjack, key_ring, secret};
 
 support::on_each_database! {
     every_type_is_stored_encrypted_and_read_back

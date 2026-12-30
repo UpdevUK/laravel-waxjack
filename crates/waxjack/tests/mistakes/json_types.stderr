@@ -24,17 +24,17 @@ error[E0277]: a compound index can't cover a `Ciphered<laravel::db::Json<serde_j
 29 | #[blind_index(town_index(columns(town, profile), fast))]
    |                                        ^^^^^^^ expected text, bytes, an integer, a boolean, a `Date`, a `Uuid` or a `Ulid`
    |
-   = help: the trait `laravel_waxjack::__private::Part` is not implemented for `Ciphered<laravel::db::Json<serde_json::Value>, SearchedTogetherProfile>`
-   = note: for an enum, write `impl laravel_waxjack::IndexedEnum for ..`
+   = help: the trait `waxjack::__private::Part` is not implemented for `Ciphered<laravel::db::Json<serde_json::Value>, SearchedTogetherProfile>`
+   = note: for an enum, write `impl waxjack::IndexedEnum for ..`
    = note: floats, decimals and times have several forms as text, and PHP's depends on the server, so two of them can disagree about the index
-help: the trait `laravel_waxjack::__private::Part` is conditionally implemented for `Ciphered<T, S>`
+help: the trait `waxjack::__private::Part` is conditionally implemented for `Ciphered<T, S>`
   --> src/covered.rs
    |
    | impl<T: Plaintext + Part, S: ColumnSpec<Value = T>> Part for Ciphered<T, S> {
    | ^^^^^^^^^^^^^^^^^^^^----^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |                     |
-   |                     unsatisfied requirement introduced here: `laravel::db::Json<serde_json::Value>: laravel_waxjack::__private::Part`
-note: required by a bound in `laravel_waxjack::__private::part`
+   |                     unsatisfied requirement introduced here: `laravel::db::Json<serde_json::Value>: waxjack::__private::Part`
+note: required by a bound in `waxjack::__private::part`
   --> src/covered.rs
    |
    | pub fn part(column: &impl Part) -> laravel::Result<Covered> {

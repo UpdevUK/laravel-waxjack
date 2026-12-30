@@ -1,7 +1,7 @@
 //! Values for the wrong row, and columns that nothing can be bound to.
 
 use laravel::model::{create, model, update};
-use laravel_waxjack::{Ciphered, Waxjack, secret};
+use waxjack::{Ciphered, Waxjack, secret};
 
 #[model(hooks)]
 #[derive(Waxjack)]

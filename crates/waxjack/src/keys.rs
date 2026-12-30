@@ -20,11 +20,11 @@ use crate::{BackendName, KeyFileFormat, ProviderName, WaxjackConfig, slow, tenan
 /// The columns and commands of this package use them. Call this only to encrypt something that isn't in a column.
 ///
 /// ```no_run
-/// use laravel_waxjack::engine::Place;
+/// use waxjack::engine::Place;
 ///
 /// # fn seal() -> laravel::Result<String> {
 /// let place = Place { table: "exports", column: "token" };
-/// let text = laravel_waxjack::key_ring()?.seal(place, b"", b"a secret")?;
+/// let text = waxjack::key_ring()?.seal(place, b"", b"a secret")?;
 /// # Ok(text)
 /// # }
 /// ```
@@ -161,8 +161,8 @@ impl TenantKeys {
 /// ```
 /// use std::sync::Arc;
 ///
-/// use laravel_waxjack::KeyProvider;
-/// use laravel_waxjack::engine::{KeyRing, Nacl, RootKey, Suite};
+/// use waxjack::KeyProvider;
+/// use waxjack::engine::{KeyRing, Nacl, RootKey, Suite};
 ///
 /// struct Vault;
 ///
@@ -200,8 +200,8 @@ pub trait KeyProvider: Send + Sync + 'static {
 /// use std::sync::Arc;
 ///
 /// use laravel::Application;
-/// use laravel_waxjack::engine::{Boring, KeyRing, RootKey, Suite};
-/// use laravel_waxjack::{WaxjackConfig, TenantKeyProvider};
+/// use waxjack::engine::{Boring, KeyRing, RootKey, Suite};
+/// use waxjack::{WaxjackConfig, TenantKeyProvider};
 ///
 /// struct Vault;
 ///
@@ -268,8 +268,8 @@ pub trait KeyProvider: Send + Sync + 'static {
 /// # use std::sync::Arc;
 /// # use laravel::db;
 /// # use laravel::model::model;
-/// # use laravel_waxjack::engine::{Boring, KeyRing, RootKey, Suite};
-/// # use laravel_waxjack::{Ciphered, TenantKeyProvider, Waxjack, for_tenant};
+/// # use waxjack::engine::{Boring, KeyRing, RootKey, Suite};
+/// # use waxjack::{Ciphered, TenantKeyProvider, Waxjack, for_tenant};
 /// # struct Vault;
 /// # impl Vault {
 /// #     async fn read(&self, tenant: &str) -> laravel::Result<KeyRing> {

@@ -11,9 +11,9 @@ use laravel::Application;
 use laravel::config::database::ConnectionConfig;
 use laravel::db::{self, col};
 use laravel::model::{create, model, row, update};
-use laravel_waxjack::engine::OpenError;
-use laravel_waxjack::{Ciphered, KeyType, Sealed, Waxjack, blind_indexes, secret, sync};
 use tracing_subscriber::util::SubscriberInitExt;
+use waxjack::engine::OpenError;
+use waxjack::{Ciphered, KeyType, Sealed, Waxjack, blind_indexes, secret, sync};
 
 #[model(hooks)]
 #[derive(Waxjack)]

@@ -20,13 +20,13 @@ use laravel::testing::MakesHttpRequests;
 use laravel::time::civil::Date;
 use laravel::validation::{DatabaseRules, Rule, Rules, Valid, ValidationError};
 use laravel::{Application, Enum, lang};
-use laravel_waxjack::engine::{IndexHash, IndexSpec, OpenError, Place};
-use laravel_waxjack::{
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use waxjack::engine::{IndexHash, IndexSpec, OpenError, Place};
+use waxjack::{
     BlindIndex, Ciphered, EncryptedExists, EncryptedUnique, IndexedEnum, KeyType, Sealed, Waxjack, blind_indexes,
     key_ring, secret, sync,
 };
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
 
 support::on_each_database! { with crate::app;
     unique_refuses_a_value_that_a_row_has

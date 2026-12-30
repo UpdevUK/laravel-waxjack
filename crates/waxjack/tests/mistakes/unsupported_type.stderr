@@ -4,8 +4,8 @@ error[E0277]: an encrypted column can't hold a `u64`
 6 |     is_supported::<u64>();
   |                    ^^^ expected `String`, `Vec<u8>`, `f64`, `bool`, `i8` to `i64`, `u8` to `u32` or `laravel::db::Json<..>`
   |
-  = help: the trait `laravel_waxjack::Plaintext` is not implemented for `u64`
-  = help: the following other types implement trait `laravel_waxjack::Plaintext`:
+  = help: the trait `waxjack::Plaintext` is not implemented for `u64`
+  = help: the following other types implement trait `waxjack::Plaintext`:
             f64
             i16
             i32

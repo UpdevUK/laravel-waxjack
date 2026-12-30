@@ -1,6 +1,6 @@
 {
-    "name": "updev/laravel-waxjack-interop",
-    "description": "Runs the PHP packages that laravel-waxjack has to agree with",
+    "name": "updev/waxjack-interop",
+    "description": "Runs the PHP packages that waxjack has to agree with",
     "type": "project",
     "license": "MIT",
     "require": {

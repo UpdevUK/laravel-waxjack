@@ -1,6 +1,6 @@
 # Guide
 
-This shows how to do each thing. The [reference](https://docs.rs/laravel-waxjack) has every option and its limits. The [README](../README.md) has the installation.
+This shows how to do each thing. The [reference](https://docs.rs/waxjack) has every option and its limits. The [README](../README.md) has the installation.
 
 The commands start with `laravel`. Without that program, run them as `cargo run -- waxjack:check`, or on a server with the name of your application in its place.
 
@@ -41,8 +41,8 @@ use laravel::db;
 use laravel::model::{create, model, update};
 use laravel::prelude::*;
 use laravel::str::Ulid;
-use laravel_waxjack::{Ciphered, EncryptedUnique, Sealed, Waxjack, secret};
 use serde::{Deserialize, Serialize};
+use waxjack::{Ciphered, EncryptedUnique, Sealed, Waxjack, secret};
 ```
 
 Mark each column in the model. It needs `#[model(hooks)]`, not a plain `#[model]`:
@@ -133,7 +133,7 @@ pub async fn move_town(old: &str, new: &str) -> laravel::Result<()> {
             .update()
             .town(new)
             .await?;
-        laravel_waxjack::sync(&patients).await
+        waxjack::sync(&patients).await
     })
     .await
 }
@@ -299,7 +299,7 @@ In `src/app.rs`, the provider takes the place of `model::Users`:
 
 `first_or_create` can't look a row up by an encrypted column either. Search first, and create the row if there is none.
 
-The framework's default seeder has `without_events`, so its user can't log in. Call `laravel_waxjack::sync(&user).await?` after its `create!`. If there are users already, see [how to encrypt a table that has rows](#encrypt-a-table-that-has-rows).
+The framework's default seeder has `without_events`, so its user can't log in. Call `waxjack::sync(&user).await?` after its `create!`. If there are users already, see [how to encrypt a table that has rows](#encrypt-a-table-that-has-rows).
 
 ## Tie a value to its row
 
@@ -368,7 +368,7 @@ Before you start, every instance needs the package and the same `WAXJACK_KEY`, a
 
    ```rust
    use laravel::db::Transaction;
-   use laravel_waxjack::is_ciphertext;
+   use waxjack::is_ciphertext;
 
    pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
        tx.schema()
@@ -388,7 +388,7 @@ Before you start, every instance needs the package and the same `WAXJACK_KEY`, a
        GROUP BY value HAVING COUNT(*) > 1;
    ```
 
-   On PostgreSQL and SQLite, a unique index on `blind_indexes` takes the place of the old one. The documentation of [`EncryptedUnique`](https://docs.rs/laravel-waxjack/latest/laravel_waxjack/struct.EncryptedUnique.html) has it, with its conditions.
+   On PostgreSQL and SQLite, a unique index on `blind_indexes` takes the place of the old one. The documentation of [`EncryptedUnique`](https://docs.rs/waxjack/latest/waxjack/struct.EncryptedUnique.html) has it, with its conditions.
 
 **The plaintext is still in old backups, in the logs of the database, and in unused parts of its files.** No query shows the last ones, but somebody with the file can read them. `VACUUM` on SQLite, `VACUUM FULL patients` on PostgreSQL and `OPTIMIZE TABLE patients` on MySQL and MariaDB write the table anew. Nobody can use the table on PostgreSQL while that runs, so plan it.
 
@@ -447,7 +447,7 @@ Two changes have no such option. Add a column, copy the values with code of your
 
 `WAXJACK_PROVIDER=file` reads the key from the file in `WAXJACK_FILE_PATH`. Set `WAXJACK_FILE_FORMAT=text` if it has a key from `generate-key --show`. Earlier files go into `WAXJACK_PREVIOUS_FILE_PATHS`.
 
-For a vault or a key management service, write a provider. The application asks it once, while it starts. `KeyRing`, `Suite`, `RootKey` and the ciphers are in `laravel_waxjack::engine`:
+For a vault or a key management service, write a provider. The application asks it once, while it starts. `KeyRing`, `Suite`, `RootKey` and the ciphers are in `waxjack::engine`:
 
 ```rust
 impl KeyProvider for Vault {

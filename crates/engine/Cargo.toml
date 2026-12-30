@@ -1,5 +1,5 @@
 [package]
-name = "laravel-waxjack-engine"
+name = "waxjack-engine"
 description = "The encryption and blind indexes of Waxjack, without the framework. Compatible with the formats of CipherSweet"
 version.workspace = true
 edition.workspace = true

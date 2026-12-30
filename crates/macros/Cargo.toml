@@ -1,6 +1,6 @@
 [package]
-name = "laravel-waxjack-macros"
-description = "The derive macro of laravel-waxjack"
+name = "waxjack-macros"
+description = "The derive macro of Waxjack, searchable encrypted columns for Laravel for Rust"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

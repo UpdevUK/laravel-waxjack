@@ -4,10 +4,10 @@ error[E0277]: this blind index can find rows with other values, so it has no `ma
 33 |     User::email_short.matches("rob@example.com").await?;
    |                       ^^^^^^^ use `get(query, value)` or `first(query, value)`, which decrypt what they find and compare it
    |
-   = help: the trait `laravel_waxjack::search::OnlyFindsMatches` is not implemented for `Checked`
+   = help: the trait `waxjack::search::OnlyFindsMatches` is not implemented for `Checked`
    = note: it has less than 64 bits, covers a column that isn't encrypted, or is in a table shared with PHP
    = note: `might_match(value)` is the condition without the comparison
-help: the trait `laravel_waxjack::search::OnlyFindsMatches` is implemented for `laravel_waxjack::Exact`
+help: the trait `waxjack::search::OnlyFindsMatches` is implemented for `waxjack::Exact`
   --> src/search.rs
    |
    | impl OnlyFindsMatches for Exact {}
@@ -27,10 +27,10 @@ error[E0277]: this blind index can find rows with other values, so it has no `ma
 33 |     User::email_short.matches("rob@example.com").await?;
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ use `get(query, value)` or `first(query, value)`, which decrypt what they find and compare it
    |
-   = help: the trait `laravel_waxjack::search::OnlyFindsMatches` is not implemented for `Checked`
+   = help: the trait `waxjack::search::OnlyFindsMatches` is not implemented for `Checked`
    = note: it has less than 64 bits, covers a column that isn't encrypted, or is in a table shared with PHP
    = note: `might_match(value)` is the condition without the comparison
-help: the trait `laravel_waxjack::search::OnlyFindsMatches` is implemented for `laravel_waxjack::Exact`
+help: the trait `waxjack::search::OnlyFindsMatches` is implemented for `waxjack::Exact`
   --> src/search.rs
    |
    | impl OnlyFindsMatches for Exact {}
@@ -50,10 +50,10 @@ error[E0277]: this blind index can find rows with other values, so it has no `ma
 33 |     User::email_short.matches("rob@example.com").await?;
    |                                                  ^^^^^ use `get(query, value)` or `first(query, value)`, which decrypt what they find and compare it
    |
-   = help: the trait `laravel_waxjack::search::OnlyFindsMatches` is not implemented for `Checked`
+   = help: the trait `waxjack::search::OnlyFindsMatches` is not implemented for `Checked`
    = note: it has less than 64 bits, covers a column that isn't encrypted, or is in a table shared with PHP
    = note: `might_match(value)` is the condition without the comparison
-help: the trait `laravel_waxjack::search::OnlyFindsMatches` is implemented for `laravel_waxjack::Exact`
+help: the trait `waxjack::search::OnlyFindsMatches` is implemented for `waxjack::Exact`
   --> src/search.rs
    |
    | impl OnlyFindsMatches for Exact {}
@@ -73,10 +73,10 @@ error[E0277]: this blind index can find rows with other values, so it has no `ma
 34 |     User::email_and_town.matches(("rob@example.com", "York")).await?;
    |                          ^^^^^^^ use `get(query, value)` or `first(query, value)`, which decrypt what they find and compare it
    |
-   = help: the trait `laravel_waxjack::search::OnlyFindsMatches` is not implemented for `Checked`
+   = help: the trait `waxjack::search::OnlyFindsMatches` is not implemented for `Checked`
    = note: it has less than 64 bits, covers a column that isn't encrypted, or is in a table shared with PHP
    = note: `might_match(value)` is the condition without the comparison
-help: the trait `laravel_waxjack::search::OnlyFindsMatches` is implemented for `laravel_waxjack::Exact`
+help: the trait `waxjack::search::OnlyFindsMatches` is implemented for `waxjack::Exact`
   --> src/search.rs
    |
    | impl OnlyFindsMatches for Exact {}
@@ -96,10 +96,10 @@ error[E0277]: this blind index can find rows with other values, so it has no `ma
 34 |     User::email_and_town.matches(("rob@example.com", "York")).await?;
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ use `get(query, value)` or `first(query, value)`, which decrypt what they find and compare it
    |
-   = help: the trait `laravel_waxjack::search::OnlyFindsMatches` is not implemented for `Checked`
+   = help: the trait `waxjack::search::OnlyFindsMatches` is not implemented for `Checked`
    = note: it has less than 64 bits, covers a column that isn't encrypted, or is in a table shared with PHP
    = note: `might_match(value)` is the condition without the comparison
-help: the trait `laravel_waxjack::search::OnlyFindsMatches` is implemented for `laravel_waxjack::Exact`
+help: the trait `waxjack::search::OnlyFindsMatches` is implemented for `waxjack::Exact`
   --> src/search.rs
    |
    | impl OnlyFindsMatches for Exact {}
@@ -119,10 +119,10 @@ error[E0277]: this blind index can find rows with other values, so it has no `ma
 34 |     User::email_and_town.matches(("rob@example.com", "York")).await?;
    |                                                               ^^^^^ use `get(query, value)` or `first(query, value)`, which decrypt what they find and compare it
    |
-   = help: the trait `laravel_waxjack::search::OnlyFindsMatches` is not implemented for `Checked`
+   = help: the trait `waxjack::search::OnlyFindsMatches` is not implemented for `Checked`
    = note: it has less than 64 bits, covers a column that isn't encrypted, or is in a table shared with PHP
    = note: `might_match(value)` is the condition without the comparison
-help: the trait `laravel_waxjack::search::OnlyFindsMatches` is implemented for `laravel_waxjack::Exact`
+help: the trait `waxjack::search::OnlyFindsMatches` is implemented for `waxjack::Exact`
   --> src/search.rs
    |
    | impl OnlyFindsMatches for Exact {}
@@ -142,10 +142,10 @@ error[E0277]: this blind index can find rows with other values, so it has no `ma
 35 |     User::email_and_phone_short.matches(("rob@example.com", "01632 960001")).await?;
    |                                 ^^^^^^^ use `get(query, value)` or `first(query, value)`, which decrypt what they find and compare it
    |
-   = help: the trait `laravel_waxjack::search::OnlyFindsMatches` is not implemented for `Checked`
+   = help: the trait `waxjack::search::OnlyFindsMatches` is not implemented for `Checked`
    = note: it has less than 64 bits, covers a column that isn't encrypted, or is in a table shared with PHP
    = note: `might_match(value)` is the condition without the comparison
-help: the trait `laravel_waxjack::search::OnlyFindsMatches` is implemented for `laravel_waxjack::Exact`
+help: the trait `waxjack::search::OnlyFindsMatches` is implemented for `waxjack::Exact`
   --> src/search.rs
    |
    | impl OnlyFindsMatches for Exact {}
@@ -165,10 +165,10 @@ error[E0277]: this blind index can find rows with other values, so it has no `ma
 35 |     User::email_and_phone_short.matches(("rob@example.com", "01632 960001")).await?;
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ use `get(query, value)` or `first(query, value)`, which decrypt what they find and compare it
    |
-   = help: the trait `laravel_waxjack::search::OnlyFindsMatches` is not implemented for `Checked`
+   = help: the trait `waxjack::search::OnlyFindsMatches` is not implemented for `Checked`
    = note: it has less than 64 bits, covers a column that isn't encrypted, or is in a table shared with PHP
    = note: `might_match(value)` is the condition without the comparison
-help: the trait `laravel_waxjack::search::OnlyFindsMatches` is implemented for `laravel_waxjack::Exact`
+help: the trait `waxjack::search::OnlyFindsMatches` is implemented for `waxjack::Exact`
   --> src/search.rs
    |
    | impl OnlyFindsMatches for Exact {}
@@ -188,10 +188,10 @@ error[E0277]: this blind index can find rows with other values, so it has no `ma
 35 |     User::email_and_phone_short.matches(("rob@example.com", "01632 960001")).await?;
    |                                                                              ^^^^^ use `get(query, value)` or `first(query, value)`, which decrypt what they find and compare it
    |
-   = help: the trait `laravel_waxjack::search::OnlyFindsMatches` is not implemented for `Checked`
+   = help: the trait `waxjack::search::OnlyFindsMatches` is not implemented for `Checked`
    = note: it has less than 64 bits, covers a column that isn't encrypted, or is in a table shared with PHP
    = note: `might_match(value)` is the condition without the comparison
-help: the trait `laravel_waxjack::search::OnlyFindsMatches` is implemented for `laravel_waxjack::Exact`
+help: the trait `waxjack::search::OnlyFindsMatches` is implemented for `waxjack::Exact`
   --> src/search.rs
    |
    | impl OnlyFindsMatches for Exact {}
@@ -211,10 +211,10 @@ error[E0277]: this blind index can find rows with other values, so it has no `ma
 36 |     Customer::email_index.matches("rob@example.com").await?;
    |                           ^^^^^^^ use `get(query, value)` or `first(query, value)`, which decrypt what they find and compare it
    |
-   = help: the trait `laravel_waxjack::search::OnlyFindsMatches` is not implemented for `Checked`
+   = help: the trait `waxjack::search::OnlyFindsMatches` is not implemented for `Checked`
    = note: it has less than 64 bits, covers a column that isn't encrypted, or is in a table shared with PHP
    = note: `might_match(value)` is the condition without the comparison
-help: the trait `laravel_waxjack::search::OnlyFindsMatches` is implemented for `laravel_waxjack::Exact`
+help: the trait `waxjack::search::OnlyFindsMatches` is implemented for `waxjack::Exact`
   --> src/search.rs
    |
    | impl OnlyFindsMatches for Exact {}
@@ -234,10 +234,10 @@ error[E0277]: this blind index can find rows with other values, so it has no `ma
 36 |     Customer::email_index.matches("rob@example.com").await?;
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ use `get(query, value)` or `first(query, value)`, which decrypt what they find and compare it
    |
-   = help: the trait `laravel_waxjack::search::OnlyFindsMatches` is not implemented for `Checked`
+   = help: the trait `waxjack::search::OnlyFindsMatches` is not implemented for `Checked`
    = note: it has less than 64 bits, covers a column that isn't encrypted, or is in a table shared with PHP
    = note: `might_match(value)` is the condition without the comparison
-help: the trait `laravel_waxjack::search::OnlyFindsMatches` is implemented for `laravel_waxjack::Exact`
+help: the trait `waxjack::search::OnlyFindsMatches` is implemented for `waxjack::Exact`
   --> src/search.rs
    |
    | impl OnlyFindsMatches for Exact {}
@@ -257,10 +257,10 @@ error[E0277]: this blind index can find rows with other values, so it has no `ma
 36 |     Customer::email_index.matches("rob@example.com").await?;
    |                                                      ^^^^^ use `get(query, value)` or `first(query, value)`, which decrypt what they find and compare it
    |
-   = help: the trait `laravel_waxjack::search::OnlyFindsMatches` is not implemented for `Checked`
+   = help: the trait `waxjack::search::OnlyFindsMatches` is not implemented for `Checked`
    = note: it has less than 64 bits, covers a column that isn't encrypted, or is in a table shared with PHP
    = note: `might_match(value)` is the condition without the comparison
-help: the trait `laravel_waxjack::search::OnlyFindsMatches` is implemented for `laravel_waxjack::Exact`
+help: the trait `waxjack::search::OnlyFindsMatches` is implemented for `waxjack::Exact`
   --> src/search.rs
    |
    | impl OnlyFindsMatches for Exact {}

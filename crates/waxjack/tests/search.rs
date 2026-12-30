@@ -12,13 +12,11 @@ use laravel::model::{HasMany, create, model, update};
 use laravel::str::{Ulid, Uuid};
 use laravel::time::civil::Date;
 use laravel::{Application, Enum};
-use laravel_waxjack::engine::{
+use serde::{Deserialize, Serialize};
+use waxjack::engine::{
     Boring, COMPOUND_INDEXES, IndexHash, IndexSpec, KeyRing, Piece, Place, RootKey, Suite, compound_input,
 };
-use laravel_waxjack::{
-    BlindCondition, Ciphered, IndexedEnum, KeyType, Sealed, Waxjack, blind_indexes, key_ring, secret, sync,
-};
-use serde::{Deserialize, Serialize};
+use waxjack::{BlindCondition, Ciphered, IndexedEnum, KeyType, Sealed, Waxjack, blind_indexes, key_ring, secret, sync};
 use zeroize::Zeroizing;
 
 support::on_each_database! { with crate::app;
@@ -749,7 +747,7 @@ async fn rows_from_php_and_from_a_previous_key_are_found() -> laravel::Result<()
     let slow = IndexSpec {
         name: "email_index",
         bits: 256,
-        hash: IndexHash::Slow(laravel_waxjack::engine::SlowCost::DEFAULT),
+        hash: IndexHash::Slow(waxjack::engine::SlowCost::DEFAULT),
     };
     let current = key_ring()?;
     let previous = KeyRing::new(Suite::new(Arc::new(Boring), RootKey::parse(support::PREVIOUS_KEY)?), []);

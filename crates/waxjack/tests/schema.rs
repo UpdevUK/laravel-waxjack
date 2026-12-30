@@ -5,7 +5,7 @@ mod support;
 
 use laravel::db::{self, IntoExpr, col, values};
 use laravel::str::{ulid, uuid7};
-use laravel_waxjack::{KeyType, add_source, blind_indexes, is_ciphertext, is_ciphertext_of};
+use waxjack::{KeyType, add_source, blind_indexes, is_ciphertext, is_ciphertext_of};
 
 support::on_each_database! {
     the_index_table_takes_every_type_of_key

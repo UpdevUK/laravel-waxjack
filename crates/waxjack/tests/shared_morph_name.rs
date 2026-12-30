@@ -7,7 +7,7 @@ mod support;
 
 mod shop {
     use laravel::model::model;
-    use laravel_waxjack::{Ciphered, Waxjack};
+    use waxjack::{Ciphered, Waxjack};
 
     #[model(table = "customers", hooks)]
     #[derive(Waxjack)]
@@ -21,7 +21,7 @@ mod shop {
 
 mod staff {
     use laravel::model::model;
-    use laravel_waxjack::{Ciphered, Waxjack};
+    use waxjack::{Ciphered, Waxjack};
 
     #[model(table = "employees", hooks)]
     #[derive(Waxjack)]
@@ -57,7 +57,7 @@ mod staff {
 /// Without a blind index there are no rows to tell apart.
 mod plain {
     use laravel::model::model;
-    use laravel_waxjack::{Ciphered, Waxjack};
+    use waxjack::{Ciphered, Waxjack};
 
     #[model(table = "archive", hooks)]
     #[derive(Waxjack)]

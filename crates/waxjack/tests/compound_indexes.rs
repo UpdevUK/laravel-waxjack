@@ -9,11 +9,11 @@ use laravel::db::{self, Driver, col, values};
 use laravel::model::{create, model, update};
 use laravel::str::{Ulid, Uuid};
 use laravel::time::civil::Date;
-use laravel_waxjack::engine::{COMPOUND_INDEXES, IndexHash, IndexSpec, Piece, Place, compound_input};
-use laravel_waxjack::{Ciphered, IndexedEnum, KeyType, Sealed, Waxjack, blind_indexes, key_ring, secret, sync};
 use serde::{Deserialize, Serialize};
 use support::index_rows;
 use tokio::sync::Notify;
+use waxjack::engine::{COMPOUND_INDEXES, IndexHash, IndexSpec, Piece, Place, compound_input};
+use waxjack::{Ciphered, IndexedEnum, KeyType, Sealed, Waxjack, blind_indexes, key_ring, secret, sync};
 
 support::on_each_database! {
     a_compound_index_joins_its_columns
@@ -179,7 +179,7 @@ fn value(name: &str, bits: u16, is_fast: bool, input: &str) -> laravel::Result<S
     let hash = if is_fast {
         IndexHash::Fast
     } else {
-        IndexHash::Slow(laravel_waxjack::engine::SlowCost::DEFAULT)
+        IndexHash::Slow(waxjack::engine::SlowCost::DEFAULT)
     };
 
     Ok(key_ring()?.index(place, IndexSpec { name, bits, hash }, input.as_bytes())?)

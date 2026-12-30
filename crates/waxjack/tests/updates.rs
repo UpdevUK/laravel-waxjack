@@ -10,9 +10,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use laravel::db::{self, col, values};
 use laravel::event;
 use laravel::model::{Updated, create, model, update};
-use laravel_waxjack::engine::{Boring, KeyRing, OpenError, Place, RootKey, Suite};
-use laravel_waxjack::{Ciphered, KeyType, Sealed, Waxjack, blind_indexes, secret};
 use support::index_rows;
+use waxjack::engine::{Boring, KeyRing, OpenError, Place, RootKey, Suite};
+use waxjack::{Ciphered, KeyType, Sealed, Waxjack, blind_indexes, secret};
 
 support::on_each_database! {
     an_equal_value_is_no_change

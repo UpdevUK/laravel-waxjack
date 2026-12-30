@@ -16,7 +16,7 @@ use crate::{Waxjack, bound, tenant};
 ///
 /// ```
 /// use laravel::model::{Changes, Draft, Hooks, model};
-/// use laravel_waxjack::{Ciphered, Waxjack, before_create, before_delete, before_update};
+/// use waxjack::{Ciphered, Waxjack, before_create, before_delete, before_update};
 ///
 /// #[model(hooks)]
 /// #[derive(Waxjack)]

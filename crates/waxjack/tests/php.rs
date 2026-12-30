@@ -4,7 +4,7 @@
 //! that directory:
 //!
 //! ```sh
-//! cargo test --package laravel-waxjack --features database-sqlite --test php -- --ignored sqlite
+//! cargo test --package waxjack --features database-sqlite --test php -- --ignored sqlite
 //! ```
 #![allow(clippy::unwrap_used, reason = "a failed unwrap fails the test")]
 #![allow(missing_docs, reason = "the models are examples")]
@@ -23,10 +23,10 @@ use laravel::db::{self, Json, col, values};
 use laravel::model::{create, model, update};
 use laravel::str::Ulid;
 use laravel::validation::{Rule, Rules, ValidationError};
-use laravel_waxjack::{Ciphered, EncryptedExists, EncryptedUnique, Waxjack, add_source, secret};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use waxjack::{Ciphered, EncryptedExists, EncryptedUnique, Waxjack, add_source, secret};
 
 use crate::support::KEY;
 use crate::support::commands::{run, set_app};

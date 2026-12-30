@@ -28,7 +28,7 @@ pub enum Tie {
 }
 
 /// It seals the values that wait for their row, which are never stored.
-const WAITING: &[u8] = b"laravel-waxjack: this value waits for its row";
+const WAITING: &[u8] = b"waxjack: this value waits for its row";
 
 impl Tie {
     /// For a value that isn't in a row yet.
@@ -182,7 +182,7 @@ tuples! {
 #[diagnostic::on_unimplemented(
     message = "a `{Self}` can't say which row or tenant an encrypted value belongs to",
     label = "expected a `String`, an integer, a `bool`, a `Date`, a `Uuid` or a `Ulid`",
-    note = "for an enum, write `impl laravel_waxjack::IndexedEnum for ..`"
+    note = "for an enum, write `impl waxjack::IndexedEnum for ..`"
 )]
 pub trait Binds {
     /// The value as PHP writes it.

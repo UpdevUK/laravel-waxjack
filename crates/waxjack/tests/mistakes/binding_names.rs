@@ -1,7 +1,7 @@
 //! Names inside a binding that PHP would read in another way. The names of the columns count, and not those of the fields.
 
 use laravel::model::model;
-use laravel_waxjack::{Ciphered, Waxjack};
+use waxjack::{Ciphered, Waxjack};
 
 #[model(hooks)]
 #[derive(Waxjack)]

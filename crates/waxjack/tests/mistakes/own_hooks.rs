@@ -1,5 +1,5 @@
 use laravel::model::{Hooks, model};
-use laravel_waxjack::{Ciphered, Waxjack};
+use waxjack::{Ciphered, Waxjack};
 
 /// It has hooks, and doesn't say so.
 #[model(hooks)]

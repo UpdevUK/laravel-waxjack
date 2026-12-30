@@ -13,10 +13,10 @@ use laravel::config::database::{ConnectionConfig, Endpoint};
 use laravel::db::{self, Connection, Driver, col, values};
 use laravel::event;
 use laravel::model::{create, model, row, update, without_events};
-use laravel_waxjack::engine::OpenError;
-use laravel_waxjack::{Ciphered, KeyType, Sealed, Waxjack, blind_indexes, secret, sync};
 use support::{index_rows, index_rows_on};
 use tokio::sync::{Barrier, Notify};
+use waxjack::engine::OpenError;
+use waxjack::{Ciphered, KeyType, Sealed, Waxjack, blind_indexes, secret, sync};
 
 support::on_each_database! {
     a_query_syncs_the_rows_that_it_finds

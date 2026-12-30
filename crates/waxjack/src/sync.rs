@@ -16,7 +16,7 @@ use crate::upkeep::{self, Leftovers, connection, connection_of};
 ///
 /// ```
 /// # use laravel::model::{create, model, row, update};
-/// # use laravel_waxjack::{Ciphered, Waxjack};
+/// # use waxjack::{Ciphered, Waxjack};
 /// # #[model(hooks)]
 /// # #[derive(Waxjack)]
 /// # pub struct User {
@@ -26,9 +26,9 @@ use crate::upkeep::{self, Leftovers, connection, connection_of};
 /// # }
 /// # async fn import(user: User, users: Vec<User>) -> laravel::Result<()> {
 /// // A model, a list or a query.
-/// laravel_waxjack::sync(&user).await?;
-/// laravel_waxjack::sync(&users).await?;
-/// laravel_waxjack::sync(User::query().filter(User::town.eq("York"))).await?;
+/// waxjack::sync(&user).await?;
+/// waxjack::sync(&users).await?;
+/// waxjack::sync(User::query().filter(User::town.eq("York"))).await?;
 /// # Ok(())
 /// # }
 /// ```
@@ -47,7 +47,7 @@ use crate::upkeep::{self, Leftovers, connection, connection_of};
 /// ```
 /// # use laravel::db;
 /// # use laravel::model::model;
-/// # use laravel_waxjack::{Ciphered, Waxjack, sync};
+/// # use waxjack::{Ciphered, Waxjack, sync};
 /// # #[model(hooks)]
 /// # #[derive(Waxjack)]
 /// # pub struct User {

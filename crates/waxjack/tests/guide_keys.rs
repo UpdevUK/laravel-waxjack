@@ -9,10 +9,8 @@ use std::sync::Arc;
 use laravel::Application;
 use laravel::db;
 use laravel::model::{create, model};
-use laravel_waxjack::engine::{Boring, KeyRing, Nacl, RootKey, Suite};
-use laravel_waxjack::{
-    Ciphered, KeyProvider, TenantKeyProvider, Waxjack, WaxjackConfig, WaxjackServiceProvider, for_tenant,
-};
+use waxjack::engine::{Boring, KeyRing, Nacl, RootKey, Suite};
+use waxjack::{Ciphered, KeyProvider, TenantKeyProvider, Waxjack, WaxjackConfig, WaxjackServiceProvider, for_tenant};
 
 pub struct Vault;
 

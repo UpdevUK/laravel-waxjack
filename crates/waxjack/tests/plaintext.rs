@@ -33,7 +33,7 @@ pub struct User {
 
 #[model(hooks)]
 #[derive(Waxjack)]
-#[blind_index(all(columns(email, note, town), fast))]
+#[blind_index(all_columns(columns(email, note, town), fast))]
 pub struct Member {
     pub id: i64,
     pub town: String,
@@ -267,6 +267,9 @@ async fn an_index_row_does_not_say_what_plaintext_it_was_made_from() -> laravel:
         let rows = support::index_rows().await?;
         assert_eq!(rows.len(), 3);
         assert!(rows.iter().all(|row| row.source.is_none()), "{rows:?}");
+        // So a search can't tell yet when the row has changed.
+        let found = Member::query().filter(Member::email_index.matches("a@example.com").await?);
+        assert_eq!(found.count().await?, 1);
 
         // A compound index is made again when another of its columns changes.
         let mut member = Member::query().first().await?.unwrap();

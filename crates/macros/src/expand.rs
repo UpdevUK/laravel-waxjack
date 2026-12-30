@@ -1,7 +1,7 @@
 //! The code that the derive adds to a model.
 
 use proc_macro2::TokenStream;
-use quote::{format_ident, quote, quote_spanned};
+use quote::{ToTokens, format_ident, quote, quote_spanned};
 use syn::spanned::Spanned;
 use syn::{DeriveInput, Error, Field, Ident};
 
@@ -46,6 +46,8 @@ pub(crate) fn model(model: &Model<'_>) -> TokenStream {
         );
     let checks = model.others.iter().map(|field| not_encrypted(field));
     let text_checks = on_text(model);
+    let searches = searches(model);
+    let is_shared = model.options.shared_with_php;
     let index_table = model
         .options
         .blind_indexes
@@ -77,6 +79,8 @@ pub(crate) fn model(model: &Model<'_>) -> TokenStream {
 
             const INDEXES: &'static [::laravel_waxjack::__private::Index<Self>] = &[#(#indexes),*];
 
+            const SHARED_WITH_PHP: bool = #is_shared;
+
             fn __seal_again(draft: &mut ::laravel::model::Draft<Self>) -> ::laravel::Result<()> {
                 #(::laravel_waxjack::__private::seal_again(draft, Self::#fields)?;)*
                 ::std::result::Result::Ok(())
@@ -87,6 +91,8 @@ pub(crate) fn model(model: &Model<'_>) -> TokenStream {
                 ::std::result::Result::Ok(())
             }
         }
+
+        #searches
 
         #hooks
 
@@ -185,6 +191,58 @@ fn index(model: &Model<'_>, column: Option<&Column<'_>>, index: &Index) -> Token
     }
 }
 
+/// The constants to search with, such as `User::email_index`, in the order of the model's `INDEXES`.
+fn searches(model: &Model<'_>) -> Option<TokenStream> {
+    let Model { ident, vis, .. } = model;
+    let alone = model.columns.iter().flat_map(|column| {
+        let value = column.value;
+        column
+            .indexes
+            .iter()
+            .map(move |index| (index, quote!(#value), index.is_long()))
+    });
+    let compound = model.compound_indexes.iter().map(|index| {
+        let values = index.parts().iter().map(|part| match model.column(&part.column) {
+            Some(Column { value, is_nullable, .. }) if *is_nullable => quote!(::std::option::Option<#value>),
+            Some(Column { value, .. }) => quote!(#value),
+            None => model.type_of(&part.column).to_token_stream(),
+        });
+        let is_encrypted = index.parts().iter().all(|part| model.column(&part.column).is_some());
+
+        (index, quote!((#(#values,)*)), index.is_long() && is_encrypted)
+    });
+    let searches: Vec<_> = alone
+        .chain(compound)
+        .enumerate()
+        .map(|(position, (index, values, is_exact))| {
+            let name = &index.name;
+            let kind = if is_exact && !model.options.shared_with_php {
+                quote!(Exact)
+            } else {
+                quote!(Checked)
+            };
+            let doc = format!("The blind index `{}` of `{ident}`.", index.stored_name());
+
+            // With the place of the name, so that an error about a name that the framework uses points there.
+            quote_spanned! {name.span()=>
+                #[doc = #doc]
+                #vis const #name: ::laravel_waxjack::BlindIndex<Self, #values, ::laravel_waxjack::#kind> =
+                    ::laravel_waxjack::BlindIndex::new(#position);
+            }
+        })
+        .collect();
+
+    (!searches.is_empty()).then(|| {
+        quote! {
+            #[automatically_derived]
+            #[allow(non_upper_case_globals, clippy::type_complexity)]
+            impl #ident {
+                #(#searches)*
+            }
+        }
+    })
+}
+
 /// The names that the keys of an encrypted column depend on.
 fn place(column: &Column<'_>) -> TokenStream {
     let marker = &column.marker;
@@ -223,6 +281,7 @@ fn index_column(model: &Model<'_>, field: &Ident, steps: &[Step], take: &Ident) 
             quote!(#place.column)
         },
     );
+    let is_encrypted = model.column(field).is_some();
     let steps = steps.iter().map(|step| match step {
         Step::Text(variant) => quote!(::laravel_waxjack::engine::Transform::#variant),
         Step::With(function) => quote!(::laravel_waxjack::engine::Transform::Custom(#function)),
@@ -242,6 +301,7 @@ fn index_column(model: &Model<'_>, field: &Ident, steps: &[Step], take: &Ident) 
             is_changed: |model, changes| {
                 ::laravel_waxjack::__private::is_changed::<#ty>(&model.#field, changes.old(#ident::#field))
             },
+            is_encrypted: #is_encrypted,
             steps: &[#(#steps),*],
         }
     }

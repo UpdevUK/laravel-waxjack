@@ -62,6 +62,10 @@ name = "schema"
 required-features = ["database-sqlite"]
 
 [[test]]
+name = "search"
+required-features = ["database-sqlite"]
+
+[[test]]
 name = "shared_morph_name"
 required-features = ["database-sqlite"]
 

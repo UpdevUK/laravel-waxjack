@@ -27,12 +27,15 @@ pub(crate) struct ModelOptions {
     pub(crate) table: Option<LitStr>,
     pub(crate) blind_indexes: Option<LitStr>,
     pub(crate) own_hooks: bool,
+    /// Whether PHP writes to the index table too.
+    pub(crate) shared_with_php: bool,
 }
 
 /// An encrypted column: `Ciphered<T, Marker>` or `Sealed<T, Marker>`, alone or in an `Option`.
 pub(crate) struct Column<'a> {
     pub(crate) ident: &'a Ident,
     pub(crate) ty: &'a Type,
+    pub(crate) is_nullable: bool,
     /// The type of the value.
     pub(crate) value: &'a Type,
     pub(crate) marker: Ident,
@@ -107,6 +110,18 @@ impl Model<'_> {
         let indexes = self.columns.iter().flat_map(|column| &column.indexes);
         for index in indexes.chain(&self.compound_indexes) {
             let name = index.stored_name();
+            let fields = self.columns.iter().map(|column| column.ident);
+            if fields
+                .chain(self.others.iter().filter_map(|field| field.ident.as_ref()))
+                .any(|field| *field == index.name)
+            {
+                let message = format!(
+                    "`{0}::{1}` is a column already, so call the index `{1}_index`, or `{1}_index(name = \"{name}\")` \
+                     if the index table has to hold this name",
+                    self.ident, index.name
+                );
+                errors.push(Error::new(index.name.span(), message));
+            }
             // MySQL also takes `resume` and `résumé` for the same name.
             if name.len() > 255 || !name.bytes().all(|byte| byte == b' ' || byte.is_ascii_graphic()) {
                 let message = "the name of an index has at most 255 characters, and all of them are ASCII";
@@ -179,8 +194,11 @@ impl ModelOptions {
             } else if meta.path.is_ident("own_hooks") {
                 options.own_hooks = true;
                 Ok(())
+            } else if meta.path.is_ident("shared_with_php") {
+                options.shared_with_php = true;
+                Ok(())
             } else {
-                Err(meta.error("expected `table = \"..\"`, `blind_indexes = \"..\"` or `own_hooks`"))
+                Err(meta.error("expected `table = \"..\"`, `blind_indexes = \"..\"`, `own_hooks` or `shared_with_php`"))
             }
         })?;
 
@@ -229,6 +247,7 @@ impl<'a> Column<'a> {
         Ok(Some(Self {
             ident,
             ty: &field.ty,
+            is_nullable: inner.is_some(),
             value,
             marker: marker.clone(),
             options: ColumnOptions::parse(&field.attrs)?,

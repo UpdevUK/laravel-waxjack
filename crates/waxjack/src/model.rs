@@ -15,6 +15,10 @@ pub trait Waxjack: Model {
     #[doc(hidden)]
     const INDEXES: &'static [Index<Self>];
 
+    /// Whether PHP writes to the index table too, which has no `source` column then.
+    #[doc(hidden)]
+    const SHARED_WITH_PHP: bool;
+
     #[doc(hidden)]
     fn __seal_again(draft: &mut Draft<Self>) -> laravel::Result<()>;
 

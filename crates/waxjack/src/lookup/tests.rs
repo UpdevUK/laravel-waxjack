@@ -1,4 +1,4 @@
-use laravel::db::{self, AssertSqlSafe, col, values};
+use laravel::db::{self, col, values};
 
 use super::{EncryptedColumn, Lookup};
 use crate::covered::Origin;
@@ -231,27 +231,4 @@ async fn text_keys_need_the_collation_of_the_models_table() -> laravel::Result<(
     let condition = lookup("email_index", &["aa"], vec![covered("email", false)]).condition(connection.driver());
     assert_eq!(db::table("users").filter(condition).count().await?, 1);
     Ok(())
-}
-
-#[tokio::test]
-async fn a_search_starts_from_the_index_values() -> laravel::Result<()> {
-    crate::support::app(crate::support::sqlite())
-        .scope(async || {
-            create_tables().await?;
-            let lookup = lookup("email_index", &["aa"], vec![covered("email", false)]);
-            let query = db::table("users").filter(lookup.condition(db::Driver::Sqlite));
-
-            // The plan doesn't depend on the values.
-            let sql = query.to_sql()?.text().replace('?', "'x'");
-            let explain = AssertSqlSafe(format!("explain query plan {sql}"));
-            let steps = db::default_connection()?
-                .query(explain)
-                .select_as::<(i64, i64, i64, String)>()
-                .await?;
-            let plan = steps.into_iter().map(|step| step.3).collect::<Vec<_>>().join("\n");
-            assert!(plan.contains("blind_indexes_name_value_index"), "{plan}");
-            assert!(!plan.contains("SCAN users"), "{plan}");
-            Ok(())
-        })
-        .await
 }

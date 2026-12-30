@@ -84,8 +84,9 @@ impl Lookup<'_> {
 
         if matches!(driver, Driver::MySql | Driver::MariaDb) {
             // As bytes, because text would be compared without case, and two columns can have collations that MySQL
-            // refuses to compare.
-            db::raw!("cast({source} as binary) = cast({stored} as binary)").into()
+            // refuses to compare. `hex` means the same on SQLite and nothing on PostgreSQL, so if the query goes to
+            // another kind of database after all, the result isn't wrong. A cast to `binary` makes numbers on SQLite.
+            db::raw!("hex({source}) = hex({stored})").into()
         } else {
             db::raw!("{source} = {stored}").into()
         }

@@ -1,10 +1,13 @@
 use std::borrow::Cow;
 use std::fmt;
 
+use laravel::db::Value;
 use laravel::model::FillValue;
+use laravel::str::{Ulid, Uuid};
+use laravel::time::civil::Date;
 
 use crate::plaintext::Closed;
-use crate::{Ciphered, ColumnSpec, Plaintext, Sealed};
+use crate::{Ciphered, ColumnSpec, IndexedEnum, Plaintext, Sealed};
 
 /// A plain value on its way into an encrypted column.
 ///
@@ -70,12 +73,13 @@ impl<V> fmt::Debug for Secret<V> {
     }
 }
 
-/// A value that [`secret`] accepts for a column that holds a `T`: a `T`, a reference to one, a `&str` or `Cow<str>` for a
-/// `String`, or a `&[u8]` for a `Vec<u8>`. For a nullable column, `T` is an `Option` and the value can be one too.
+/// A value that [`secret`] and a search accept for a column that holds a `T`: a `T`, a reference to one unless it's an
+/// enum, a `&str` or `Cow<str>` for a `String`, or a `&[u8]` for a `Vec<u8>`. For a nullable column, `T` is an `Option`
+/// and the value can be one too.
 ///
 /// Only this crate implements it.
 #[diagnostic::on_unimplemented(
-    message = "`secret` can't make a `{T}` of a `{Self}`",
+    message = "a `{Self}` can't be used as a `{T}`",
     label = "expected a value of the column's type, a reference to one, or an `Option` of these if it's nullable"
 )]
 pub trait IntoPlain<T>: Closed {
@@ -167,8 +171,63 @@ macro_rules! plain_values {
 }
 
 plain_values!(String Vec<u8> f64 bool i8 i16 i32 i64 u8 u16 u32);
+// A compound index can cover these in columns that aren't encrypted, so a search needs values for them.
+macro_rules! plain_keys {
+    ($($type:ty)+) => {$(
+        impl Closed for $type {}
+
+        impl Closed for &$type {}
+
+        impl IntoPlain<$type> for $type {
+            fn into_plain(self) -> $type {
+                self
+            }
+        }
+
+        impl IntoPlain<$type> for &$type {
+            fn into_plain(self) -> $type {
+                *self
+            }
+        }
+
+        impl IntoPlain<Option<$type>> for $type {
+            fn into_plain(self) -> Option<$type> {
+                Some(self)
+            }
+        }
+
+        impl IntoPlain<Option<$type>> for &$type {
+            fn into_plain(self) -> Option<$type> {
+                Some(*self)
+            }
+        }
+    )+};
+}
+
+plain_keys!(Date Ulid Uuid);
+
 plain_values! {
     &str => String, |value| value.to_owned();
     Cow<'_, str> => String, |value| value.into_owned();
     &[u8] => Vec<u8>, |value| value.to_owned();
+}
+
+impl<E: IndexedEnum> Closed for E where for<'a> &'a E: Into<Value<'a>> {}
+
+impl<E: IndexedEnum> IntoPlain<E> for E
+where
+    for<'a> &'a E: Into<Value<'a>>,
+{
+    fn into_plain(self) -> E {
+        self
+    }
+}
+
+impl<E: IndexedEnum> IntoPlain<Option<E>> for E
+where
+    for<'a> &'a E: Into<Value<'a>>,
+{
+    fn into_plain(self) -> Option<E> {
+        Some(self)
+    }
 }

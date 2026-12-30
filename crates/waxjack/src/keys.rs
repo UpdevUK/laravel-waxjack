@@ -1,7 +1,10 @@
+use std::any::{Any, TypeId};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
+use laravel::ErrorContext;
 use laravel::config::app::App;
 use zeroize::Zeroizing;
 
@@ -9,9 +12,10 @@ use crate::commands::is_making_a_key;
 use crate::engine::{
     Backend, BackendFault, Boring, FipsAlgorithms, KeyError, KeyRing, Nacl, RootKey, Suite, check_backend, is_prefix,
 };
-use crate::{BackendName, KeyFileFormat, ProviderName, WaxjackConfig};
+use crate::{BackendName, KeyFileFormat, ProviderName, WaxjackConfig, slow, tenant};
 
-/// The keys of the running application, with the cipher of each.
+/// The keys of the running application, with the cipher of each. If they depend on the tenant, these are the keys of the
+/// one that [`for_tenant`](crate::for_tenant) names.
 ///
 /// The columns and commands of this package use them. Call this only to encrypt something that isn't in a column.
 ///
@@ -28,8 +32,8 @@ use crate::{BackendName, KeyFileFormat, ProviderName, WaxjackConfig};
 /// # Errors
 ///
 /// If `WAXJACK_KEY` is missing or malformed, if the application doesn't have
-/// [`WaxjackServiceProvider`](crate::WaxjackServiceProvider), or if a service provider that comes before it
-/// asks for the keys.
+/// [`WaxjackServiceProvider`](crate::WaxjackServiceProvider), if a service provider that comes before it asks for
+/// the keys, or if they depend on the tenant and none is active.
 ///
 /// # Panics
 ///
@@ -39,31 +43,107 @@ pub fn key_ring() -> laravel::Result<Arc<KeyRing>> {
     let config = laravel::config();
     let keys = config.get::<Keys>().ok_or(SetupError::NoServiceProvider)?;
 
-    keys.0
-        .get()
-        .cloned()
-        .unwrap_or_else(|| Err(SetupError::NotLoaded.into()))
+    match keys.loaded()? {
+        Loaded::ForAll(ring) => ring.clone(),
+        Loaded::ForEachTenant(_) => Ok(tenant::ring().ok_or(SetupError::NoTenant)?),
+    }
+}
+
+/// Asks the application's provider for the keys of a tenant.
+pub(crate) async fn load_for_tenant(tenant: &str) -> laravel::Result<Arc<KeyRing>> {
+    let config = laravel::config();
+    let keys = config.get::<Keys>().ok_or(SetupError::NoServiceProvider)?;
+    let Loaded::ForEachTenant(keys) = keys.loaded()? else {
+        return Err(SetupError::SameForAllTenants.into());
+    };
+    if tenant.is_empty() {
+        return Err(SetupError::NamelessTenant.into());
+    }
+
+    let ring = keys.load(tenant, config.section()).await;
+    ring.with_context(|| format!("can't use the keys of tenant `{tenant}`"))
 }
 
 /// The keys, once the application has started. They are in the configuration because reading a column isn't async, so
 /// it can't ask the service container.
 #[derive(Default)]
-pub(crate) struct Keys(OnceLock<laravel::Result<Arc<KeyRing>>>);
+pub(crate) struct Keys(OnceLock<Loaded>);
+
+enum Loaded {
+    ForAll(laravel::Result<Arc<KeyRing>>),
+    ForEachTenant(TenantKeys),
+}
 
 impl Keys {
     pub(crate) async fn load(&self, config: &WaxjackConfig, app: &App) -> laravel::Result<()> {
-        let ring = match config.load_key_ring(app).await {
-            Ok(ring) => Ok(Arc::new(ring)),
-            Err(error) if error.downcast_ref().is_some_and(SetupError::can_wait) => {
-                if !is_making_a_key() {
-                    laravel::report(error.clone());
+        // Mistakes that stop the application come first, so that a missing key doesn't hide them.
+        config.check()?;
+        let loaded = if let Some(provider) = config.tenant_provider() {
+            Loaded::ForEachTenant(TenantKeys::new(provider))
+        } else {
+            Loaded::ForAll(match config.load_key_ring(app).await {
+                Ok(ring) => Ok(Arc::new(ring)),
+                Err(error) if error.downcast_ref().is_some_and(SetupError::can_wait) => {
+                    if !is_making_a_key() {
+                        laravel::report(error.clone());
+                    }
+                    Err(error)
                 }
-                Err(error)
-            }
-            Err(error) => return Err(error),
+                Err(error) => return Err(error),
+            })
         };
         // An application starts once.
-        let _ = self.0.set(ring);
+        let _ = self.0.set(loaded);
+
+        Ok(())
+    }
+
+    fn loaded(&self) -> Result<&Loaded, SetupError> {
+        self.0.get().ok_or(SetupError::NotLoaded)
+    }
+}
+
+/// Where the keys of the tenants come from.
+struct TenantKeys {
+    provider: Arc<dyn DynTenantKeyProvider>,
+    /// The custom backends that have passed their check, which takes a while. A provider can make a new one for each
+    /// tenant, so this has their types and prefixes.
+    checked: Mutex<HashSet<(TypeId, &'static str)>>,
+}
+
+impl TenantKeys {
+    fn new(provider: Arc<dyn DynTenantKeyProvider>) -> Self {
+        Self {
+            provider,
+            checked: Mutex::default(),
+        }
+    }
+
+    async fn load(&self, tenant: &str, config: &WaxjackConfig) -> laravel::Result<Arc<KeyRing>> {
+        let ring = self.provider.load(tenant).await?;
+        if !ring.commits_to_keys() {
+            return Err(SetupError::OpensWithOtherKeys.into());
+        }
+        for backend in ring.custom_backends() {
+            self.check(backend).await?;
+        }
+
+        config.finish(ring).map(Arc::new)
+    }
+
+    async fn check(&self, backend: &Arc<dyn Backend>) -> laravel::Result<()> {
+        let any: &dyn Any = &**backend;
+        let kind = (any.type_id(), backend.prefix());
+        let checked = || self.checked.lock().unwrap_or_else(PoisonError::into_inner);
+        if checked().contains(&kind) {
+            return Ok(());
+        }
+
+        let backend = Arc::clone(backend);
+        slow::run(move || check_backend(&*backend))
+            .await?
+            .map_err(SetupError::CustomBackend)?;
+        checked().insert(kind);
 
         Ok(())
     }
@@ -106,10 +186,122 @@ pub trait KeyProvider: Send + Sync + 'static {
     fn load(&self) -> impl Future<Output = laravel::Result<KeyRing>> + Send;
 }
 
+/// Gives the application keys for each tenant, so that the key of one tells nothing about the data of the others.
+///
+/// Pass one to [`WaxjackConfig::use_tenant_provider`]. From then on, everything that encrypts, decrypts or searches
+/// has to run inside [`for_tenant`](crate::for_tenant), which asks the provider for the keys.
+///
+/// It's asked each time a scope opens, and nothing keeps the keys afterwards. So a new key needs no restart, and a tenant
+/// whose keys are gone can't be read any more. If the keys come over the network, let the provider keep them for a while.
+///
+/// ```
+/// use std::sync::Arc;
+///
+/// use laravel::Application;
+/// use laravel_waxjack::engine::{Boring, KeyRing, RootKey, Suite};
+/// use laravel_waxjack::{WaxjackConfig, TenantKeyProvider};
+///
+/// struct Vault;
+///
+/// impl Vault {
+///     async fn read(&self, name: &str) -> laravel::Result<String> {
+///         // ...
+/// #       Ok("4e1c44f87b4cdf21808762970b356891db180a9dd9850e7baf2a79ff3ab8a2fc".to_owned())
+///     }
+/// }
+///
+/// impl TenantKeyProvider for Vault {
+///     async fn load(&self, tenant: &str) -> laravel::Result<KeyRing> {
+///         let key = RootKey::parse(&self.read(&format!("tenants/{tenant}")).await?)?;
+///
+///         Ok(KeyRing::new(Suite::new(Arc::new(Boring), key), []))
+///     }
+/// }
+///
+/// Application::configure().with_config(|config, _| {
+///     config.section_mut::<WaxjackConfig>().use_tenant_provider(Vault);
+/// });
+/// ```
+///
+/// # The backend
+///
+/// The keys have to be for [`Boring`] or [`FipsAlgorithms`]. With [`Nacl`], somebody who chooses the keys of two tenants
+/// can make a ciphertext that both of them can open, with a different value for each. So a ring with such a key is
+/// refused, also with a previous one.
+///
+/// # From one key to many
+///
+/// An application that had one key for all tenants can move to this one step at a time:
+///
+/// 1. If its backend is `nacl`, run `laravel waxjack:generate-key --rotate`, set `WAXJACK_BACKEND=boring`, and run
+///    `laravel waxjack:encrypt`.
+/// 2. Add the provider. It gives each tenant a new key, and the old one as a previous key.
+/// 3. Run `laravel waxjack:encrypt --tenant=..` for each tenant. Then take the old key out of the provider.
+///
+/// # Searching all tenants at once
+///
+/// The blind indexes depend on the keys too, so a search finds the rows of the active tenant only. If all tenants log in
+/// on the same page, that is no use, because the email address has to tell which tenant it is. Then let all of them have
+/// the index keys of one ring, with [`KeyRing::with_index_keys_of`]. In PHP this is the static tenant of a
+/// `StaticBlindIndexKeyProviderInterface`:
+///
+/// ```
+/// # use std::sync::Arc;
+/// # use laravel::db::{self, FromRow};
+/// # use laravel::model::model;
+/// # use laravel_waxjack::engine::{Boring, KeyRing, RootKey, Suite};
+/// # use laravel_waxjack::{Ciphered, TenantKeyProvider, Waxjack, for_tenant};
+/// # struct Vault;
+/// # impl Vault {
+/// #     async fn read(&self, tenant: &str) -> laravel::Result<KeyRing> {
+/// #         Ok(KeyRing::new(Suite::new(Arc::new(Boring), RootKey::generate()?), []))
+/// #     }
+/// # }
+/// # #[model(hooks)]
+/// # #[derive(Waxjack)]
+/// # pub struct User {
+/// #     pub id: i64,
+/// #     pub clinic: String,
+/// #     #[serde(skip)] #[blind_index(email_index)] pub email: Ciphered<String, UserEmail>,
+/// # }
+/// impl TenantKeyProvider for Vault {
+///     async fn load(&self, tenant: &str) -> laravel::Result<KeyRing> {
+///         let ring = self.read(tenant).await?;
+///
+///         Ok(ring.with_index_keys_of(&self.read("indexes").await?))
+///     }
+/// }
+///
+/// #[derive(FromRow)]
+/// struct Found {
+///     clinic: String,
+/// }
+///
+/// # async fn log_in(email: &str) -> laravel::Result<()> {
+/// // This has no `email`, so it can be read whatever tenant the row belongs to.
+/// let found: Option<Found> = for_tenant("indexes", async {
+///     let is_it = User::email_index.matches(email).await?;
+///     db::table("users").select(["clinic"]).filter(is_it).first().await
+/// })
+/// .await?;
+/// # Ok(())
+/// # }
+/// ```
+///
+/// Then equal values of two tenants have equal hashes, and whoever can read the database can see that they are equal. And
+/// `first`, `get` and the validation rules find rows of other tenants too, which they can't decrypt. So give their query a
+/// filter for the tenant.
+pub trait TenantKeyProvider: Send + Sync + 'static {
+    /// Returns the current key of a tenant and the previous ones. It fails if there is no such tenant.
+    ///
+    /// Give requests a timeout, because the work of the scope waits for them.
+    fn load(&self, tenant: &str) -> impl Future<Output = laravel::Result<KeyRing>> + Send;
+}
+
 type Loading<'a> = Pin<Box<dyn Future<Output = laravel::Result<KeyRing>> + Send + 'a>>;
 
 /// [`KeyProvider`] as a trait object. A trait with an `async` method can't be one itself.
-trait DynKeyProvider: Send + Sync {
+pub(crate) trait DynKeyProvider: Send + Sync {
     fn load(&self) -> Loading<'_>;
 }
 
@@ -119,12 +311,30 @@ impl<P: KeyProvider> DynKeyProvider for P {
     }
 }
 
+/// [`TenantKeyProvider`] as a trait object.
+pub(crate) trait DynTenantKeyProvider: Send + Sync {
+    fn load<'a>(&'a self, tenant: &'a str) -> Loading<'a>;
+}
+
+impl<P: TenantKeyProvider> DynTenantKeyProvider for P {
+    fn load<'a>(&'a self, tenant: &'a str) -> Loading<'a> {
+        Box::pin(TenantKeyProvider::load(self, tenant))
+    }
+}
+
 #[derive(Clone)]
-pub(crate) struct CustomProvider(Arc<dyn DynKeyProvider>);
+pub(crate) enum CustomProvider {
+    ForAll(Arc<dyn DynKeyProvider>),
+    ForEachTenant(Arc<dyn DynTenantKeyProvider>),
+}
 
 impl CustomProvider {
-    pub(crate) fn new(provider: impl KeyProvider) -> Self {
-        Self(Arc::new(provider))
+    pub(crate) fn for_all(provider: impl KeyProvider) -> Self {
+        Self::ForAll(Arc::new(provider))
+    }
+
+    pub(crate) fn for_each_tenant(provider: impl TenantKeyProvider) -> Self {
+        Self::ForEachTenant(Arc::new(provider))
     }
 }
 
@@ -135,6 +345,25 @@ enum SetupError {
     NoServiceProvider,
     #[error("the keys aren't loaded yet: a service provider that uses them must come after `WaxjackServiceProvider`")]
     NotLoaded,
+
+    #[error(
+        "the keys depend on the tenant, and none is active here. Run this inside `laravel_waxjack::for_tenant`. A job, \
+         a task that this one has started, and a stream that is read after the response has been returned need a scope of \
+         their own"
+    )]
+    NoTenant,
+    #[error(
+        "`for_tenant` needs keys that depend on the tenant: pass a provider for them to \
+         `WaxjackConfig::use_tenant_provider`"
+    )]
+    SameForAllTenants,
+    #[error("the name of the tenant for `for_tenant` is empty")]
+    NamelessTenant,
+    #[error(
+        "one of them belongs to the `nacl` backend, or to another one whose ciphertexts can open under several keys. Keys \
+         that depend on the tenant need the backend `boring` or `fips`, also the previous ones"
+    )]
+    OpensWithOtherKeys,
 
     #[error(
         "`WAXJACK_KEY` isn't set: run `laravel waxjack:generate-key`, or name a key file with \
@@ -204,7 +433,10 @@ enum SetupError {
     RandomInProduction,
     #[error("a random key can't be made: {0}")]
     Random(#[source] KeyError),
-    #[error("`WAXJACK_PROVIDER=custom` needs a provider: pass one to `WaxjackConfig::use_provider`")]
+    #[error(
+        "`WAXJACK_PROVIDER=custom` needs a provider: pass one to `WaxjackConfig::use_provider`, or to \
+         `use_tenant_provider`"
+    )]
     NoCustomProvider,
     #[error("the `custom` backend is missing: pass one to `WaxjackConfig::use_backend`")]
     NoCustomBackend,
@@ -232,14 +464,7 @@ const PREVIOUS_FILE_PATHS: &str = "WAXJACK_PREVIOUS_FILE_PATHS";
 
 impl WaxjackConfig {
     async fn load_key_ring(&self, app: &App) -> laravel::Result<KeyRing> {
-        // Mistakes that stop the application come first, so that a missing key doesn't hide them.
-        self.check_lists()?;
-        if let Some(backend) = &self.custom_backend {
-            check_backend(&**backend).map_err(SetupError::CustomBackend)?;
-        }
-
-        let ring = if self.provider == ProviderName::Custom {
-            let CustomProvider(provider) = self.custom_provider.as_ref().ok_or(SetupError::NoCustomProvider)?;
+        let ring = if let Some(CustomProvider::ForAll(provider)) = self.own_provider()? {
             let ring = provider.load().await?;
             ring.check_backends().map_err(SetupError::CustomBackend)?;
 
@@ -251,7 +476,39 @@ impl WaxjackConfig {
             KeyRing::new(Suite::new(backend, self.current_key(app)?), previous)
         };
 
+        self.finish(ring)
+    }
+
+    /// The application's provider, if the settings name one.
+    fn own_provider(&self) -> Result<Option<&CustomProvider>, SetupError> {
+        if self.provider != ProviderName::Custom {
+            return Ok(None);
+        }
+
+        self.custom_provider
+            .as_ref()
+            .ok_or(SetupError::NoCustomProvider)
+            .map(Some)
+    }
+
+    fn tenant_provider(&self) -> Option<Arc<dyn DynTenantKeyProvider>> {
+        match self.own_provider() {
+            Ok(Some(CustomProvider::ForEachTenant(provider))) => Some(Arc::clone(provider)),
+            _ => None,
+        }
+    }
+
+    /// Adds to a ring what holds whatever provider it comes from.
+    fn finish(&self, ring: KeyRing) -> laravel::Result<KeyRing> {
         Ok(ring.with_retired_prefixes(self.retired_prefixes.iter().cloned())?)
+    }
+
+    fn check(&self) -> Result<(), SetupError> {
+        self.check_lists()?;
+        match &self.custom_backend {
+            Some(backend) => check_backend(&**backend).map_err(SetupError::CustomBackend),
+            None => Ok(()),
+        }
     }
 
     fn check_lists(&self) -> Result<(), SetupError> {

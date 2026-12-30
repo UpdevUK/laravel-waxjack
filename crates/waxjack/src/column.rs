@@ -11,7 +11,7 @@ use crate::engine::{Binding, OpenError, Place};
 use crate::index::Bytes;
 use crate::json::{ClosedKey, JsonMap, Unencrypted};
 use crate::reader::{Context, Form, Reader};
-use crate::{Plaintext, key_ring, plaintext};
+use crate::{Plaintext, key_ring, plaintext, tenant};
 
 /// One encrypted column of a model. `#[derive(Waxjack)]` declares a type for each, such as `UserEmail`.
 pub trait ColumnSpec: Send + Sync + 'static {
@@ -87,22 +87,25 @@ pub type SourceValue = Option<String>;
 /// It's private, because the framework's own error around it hides its type when a model is read. Its source can be found
 /// in the error's chain either way.
 #[derive(Debug, Error)]
-#[error("can't read {name}")]
+#[error("can't read {name}{whose_keys}")]
 struct Unreadable<E: std::error::Error + 'static> {
     name: ColumnName,
+    /// See [`tenant::whose_keys`].
+    whose_keys: String,
     source: E,
 }
 
 /// A value that is bound to other columns doesn't open with the values that these have.
 #[derive(Debug, Error)]
 #[error(
-    "can't read {name}. It opens only with the {} that it was saved with, so look for an update with a query that has \
+    "can't read {name}{whose_keys}. It opens only with the {} that it was saved with, so look for an update with a query that has \
      changed that, and for another column of the same name in this query. If the value is older than its binding or the \
      name of the table, it doesn't open either. `waxjack:encrypt --help` says how to repair such values",
     names(.others)
 )]
 struct Elsewhere {
     name: ColumnName,
+    whose_keys: String,
     others: &'static [Source],
     source: OpenError,
 }
@@ -110,7 +113,7 @@ struct Elsewhere {
 /// The same for a key of a JSON document. That one is tied to its place in the document too.
 #[derive(Debug, Error)]
 #[error(
-    "can't read {name}, because its key `{key}` opens only at its own place in the document and with the {} that it was \
+    "can't read {name}{whose_keys}, because its key `{key}` opens only at its own place in the document and with the {} that it was \
      saved with. So look for an update with a query that has moved the value or changed the other column, and for \
      another column of the same name in this query. If the value is older than its binding or the name of the table, it \
      doesn't open either. `waxjack:encrypt --help` says how to repair such values",
@@ -118,6 +121,7 @@ struct Elsewhere {
 )]
 struct KeyElsewhere {
     name: ColumnName,
+    whose_keys: String,
     key: String,
     others: &'static [Source],
     source: OpenError,
@@ -473,22 +477,31 @@ impl Field {
     /// The error for a value that isn't where it was saved.
     fn elsewhere(&self, key: Option<&ClosedKey>) -> laravel::Error {
         let (name, others, source) = (self.name(), self.sources, OpenError::NotAuthentic);
+        let whose_keys = tenant::whose_keys();
 
         match key {
             Some(ClosedKey { key, .. }) => KeyElsewhere {
                 name,
+                whose_keys,
                 key: key.clone(),
                 others,
                 source,
             }
             .into(),
-            None => Elsewhere { name, others, source }.into(),
+            None => Elsewhere {
+                name,
+                whose_keys,
+                others,
+                source,
+            }
+            .into(),
         }
     }
 
     fn unreadable(&self, source: impl std::error::Error + Send + Sync + 'static) -> laravel::Error {
         Unreadable {
             name: self.name(),
+            whose_keys: tenant::whose_keys(),
             source,
         }
         .into()

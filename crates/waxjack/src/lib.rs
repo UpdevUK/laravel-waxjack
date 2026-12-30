@@ -391,6 +391,10 @@ pub use laravel_waxjack_engine as engine;
 /// # Ok::<_, serde_json::Error>(())
 /// ```
 ///
+/// If PHP declares the column with `addNullableJsonField` and without the strict mode, it stores a NULL as `[]`. If your
+/// struct can't read that, set those rows to NULL: `update patients set profile = null where profile = '[]'`, with
+/// `profile::text = '[]'` on PostgreSQL.
+///
 /// PHP can't read a document with `null` where the map of the column has keys below. So leave an `Option` out if it holds
 /// listed keys, with `#[serde(skip_serializing_if = "Option::is_none")]`. For no document at all, make the column
 /// nullable and set it to `None`.
@@ -439,9 +443,18 @@ pub use laravel_waxjack_engine as engine;
 /// - `#[waxjack(blind_indexes = "patient_indexes")]`: the table with the blind indexes, if it isn't
 ///   `blind_indexes`. Models with another type of key need another table.
 /// - `#[waxjack(shared_with_php)]`: PHP writes to the same tables. The index table then has no `source` column, so
-///   the database can't tell when an index row is out of date, and `matches` isn't available.
+///   the database can't tell when an index row is out of date, and `matches` isn't available. See below.
 /// - `#[waxjack(own_hooks)]`: the model implements `Hooks` itself, and calls [`before_create`] and
 ///   [`before_update`] there.
+///
+/// ## Sharing tables with a PHP application
+///
+/// - PHP encrypts the NULL of a boolean that it declares with `addBooleanField`. No Rust model can read that, and PHP
+///   can't read the NULL that Rust stores. Declare the column with `addOptionalBooleanField` in PHP, which reads both.
+///   Then run `waxjack:encrypt`, which replaces the encrypted ones.
+/// - PHP has one key and can't read what another one has encrypted. So to replace the key, stop the PHP application first.
+///   Then [replace the key here](WaxjackConfig), run `waxjack:encrypt` and `waxjack:check` until both succeed,
+///   give PHP the new key, and start it again.
 ///
 /// # Options of an encrypted column
 ///

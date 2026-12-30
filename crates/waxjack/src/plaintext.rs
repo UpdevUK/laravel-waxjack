@@ -60,6 +60,10 @@ pub trait Plaintext: Clone + PartialEq + Send + Sync + 'static + Closed {
         false
     }
 
+    /// The bytes that PHP makes a blind index of for a NULL. It can't have an index over a number that is NULL.
+    #[doc(hidden)]
+    const NULL_IN_INDEX_OF_PHP: Option<&'static [u8]> = None;
+
     /// Overwrites the value in memory, as far as the type allows.
     #[doc(hidden)]
     fn wipe(&mut self);
@@ -110,6 +114,8 @@ impl Closed for String {}
 impl Plaintext for String {
     of_engine!();
 
+    const NULL_IN_INDEX_OF_PHP: Option<&'static [u8]> = Some(b"");
+
     fn from_text(text: &str) -> Option<Self> {
         Some(text.to_owned())
     }
@@ -119,6 +125,8 @@ impl Closed for Vec<u8> {}
 
 impl Plaintext for Vec<u8> {
     of_engine!();
+
+    const NULL_IN_INDEX_OF_PHP: Option<&'static [u8]> = Some(b"");
 
     /// PostgreSQL turns a `bytea` column into text like `\x00ff`, which could also be these six characters.
     const HAS_TEXT: bool = false;
@@ -132,6 +140,8 @@ impl Closed for bool {}
 
 impl Plaintext for bool {
     of_engine!();
+
+    const NULL_IN_INDEX_OF_PHP: Option<&'static [u8]> = Some(&[0]);
 
     fn from_text(text: &str) -> Option<Self> {
         match text.trim() {

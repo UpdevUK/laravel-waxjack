@@ -266,6 +266,13 @@ async fn run(models: &[Model], options: Options, console: &mut Console) -> larav
         for problem in &report.problems {
             console.warn(format!("`{}` {problem}", model.model));
         }
+        if report.nulls > 0 && model.is_shared_with_php {
+            console.warn(format!(
+                "`{}`: PHP can read a NULL that isn't encrypted only if it declares the boolean column with \
+                 `addOptionalBooleanField`",
+                model.model
+            ));
+        }
         let hidden = report.unreadable - report.problems.len() as u64;
         if hidden > 0 {
             console.warn(format!("`{}`: {}", model.model, count(hidden, "more row")));
@@ -295,11 +302,13 @@ struct Summary<'a>(&'a Report, Options);
 impl fmt::Display for Summary<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let Self(report, options) = self;
-        let [plaintext, previous, indexes, problems, nothing] = if options.writes {
+        let [plaintext, previous, nulls, indexes, leftovers, problems, nothing] = if options.writes {
             [
                 "encrypted",
                 "moved to the current key",
+                "replaced",
                 "written",
+                "deleted",
                 "left unchanged",
                 "nothing to do",
             ]
@@ -307,7 +316,9 @@ impl fmt::Display for Summary<'_> {
             [
                 "not encrypted",
                 "not under the current key",
+                "to replace",
                 "missing or out of date",
+                "to delete",
                 "unreadable",
                 "nothing wrong",
             ]
@@ -318,7 +329,9 @@ impl fmt::Display for Summary<'_> {
         for (number, noun, what) in [
             (report.plaintext, "value", plaintext),
             (report.previous, "value", previous),
+            (report.nulls, "encrypted NULL", nulls),
             (report.indexes, "index row", indexes),
+            (report.leftovers, "index row", leftovers),
             (report.unreadable, "row", problems),
         ] {
             if number > 0 {

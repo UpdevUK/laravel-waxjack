@@ -283,7 +283,8 @@ struct Entries {
     unused: Vec<&'static str>,
 }
 
-async fn hash<M: Waxjack>(inputs: Vec<Input<M>>) -> laravel::Result<Vec<Entry>> {
+/// Makes the hashes for the index rows.
+pub(crate) async fn hash<M: Waxjack>(inputs: Vec<Input<M>>) -> laravel::Result<Vec<Entry>> {
     let mut entries = Vec::with_capacity(inputs.len());
     for input in inputs {
         entries.push(input.hash().await?);

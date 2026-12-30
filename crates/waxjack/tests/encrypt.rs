@@ -56,6 +56,8 @@ support::on_each_database! {
     a_document_keeps_what_its_type_leaves_out
     a_document_says_something_about_the_key_only_if_it_opens
     a_null_that_php_encrypted_becomes_null
+    a_null_that_php_encrypted_needs_a_nullable_column
+    the_index_rows_that_php_has_for_null_are_kept
 }
 
 #[model(hooks)]
@@ -148,6 +150,12 @@ pub struct Customer {
     #[serde(skip)]
     #[blind_index(email_index(fast))]
     pub email: Ciphered<String, CustomerEmail>,
+    #[serde(skip)]
+    #[blind_index(phone_index(last_four_digits, fast))]
+    pub phone: Option<Ciphered<String, CustomerPhone>>,
+    #[serde(skip)]
+    #[blind_index(member_index(fast))]
+    pub is_member: Option<Ciphered<bool, CustomerIsMember>>,
 }
 
 #[model(hooks)]
@@ -1123,23 +1131,32 @@ async fn unused_index_rows_are_pruned() -> laravel::Result<()> {
     Ok(())
 }
 
-async fn a_table_that_php_writes_to_is_pruned_by_name() -> laravel::Result<()> {
+/// Creates the tables that PHP writes to as well.
+async fn create_customers() -> laravel::Result<()> {
     let connection = db::default_connection()?;
-    let schema = || connection.schema();
-    schema()
+    connection
+        .schema()
         .create("customers", |table| {
             table.id();
             table.text("email");
+            table.text("phone").nullable();
+            table.text("is_member").nullable();
         })
         .await?;
-    schema()
+    connection
+        .schema()
         .create("php_indexes", |table| blind_indexes(table, KeyType::Integer))
         .await?;
-    schema()
+    connection
+        .schema()
         .alter("php_indexes", |table| {
             table.drop_column("source");
         })
-        .await?;
+        .await
+}
+
+async fn a_table_that_php_writes_to_is_pruned_by_name() -> laravel::Result<()> {
+    create_customers().await?;
     db::table("customers")
         .insert(values! { email: "rob@example.com" })
         .await?;
@@ -1496,18 +1513,24 @@ async fn a_document_says_something_about_the_key_only_if_it_opens() -> laravel::
     Ok(())
 }
 
-/// PHP does that for a boolean column that isn't declared as optional.
-async fn a_null_that_php_encrypted_becomes_null() -> laravel::Result<()> {
-    let connection = db::default_connection()?;
-    connection
+async fn create_answers(is_smoker_nullable: bool) -> laravel::Result<()> {
+    db::default_connection()?
         .schema()
         .create("answers", |table| {
             table.id();
-            table.text("is_smoker").nullable();
+            let is_smoker = table.text("is_smoker");
+            if is_smoker_nullable {
+                is_smoker.nullable();
+            }
             table.text("is_member");
             table.text("token").nullable();
         })
-        .await?;
+        .await
+}
+
+/// PHP does that for a boolean column that isn't declared as optional.
+async fn a_null_that_php_encrypted_becomes_null() -> laravel::Result<()> {
+    create_answers(true).await?;
     let seal = |column, value: u8| seal_with(&ring(Arc::new(Nacl), KEY), "answers", column, &[value]);
     for (smoker, member, token) in [
         (seal("is_smoker", 0), seal("is_member", 2), None),
@@ -1519,13 +1542,17 @@ async fn a_null_that_php_encrypted_becomes_null() -> laravel::Result<()> {
         db::table("answers").insert(row).await?;
     }
 
-    let text = run("encrypt Answer", 1).await;
+    let text = run("check Answer", 1).await;
     assert!(
-        text.contains(
-            "`Answer`: 4 rows, 2 values encrypted, 1 value moved to the current key, 2 rows left unchanged\n"
-        ),
+        text.contains("`Answer`: 4 rows, 2 values not encrypted, 1 encrypted NULL to replace, 2 rows unreadable\n"),
         "{text}"
     );
+    let text = run("encrypt Answer", 1).await;
+    assert!(
+        text.contains("`Answer`: 4 rows, 2 values encrypted, 1 encrypted NULL replaced, 2 rows left unchanged\n"),
+        "{text}"
+    );
+    assert!(!text.contains("addOptionalBooleanField"), "{text}");
     assert!(text.contains("`Answer` 3: `Answer.is_member` is NULL"), "{text}");
     assert!(
         text.contains("`Answer` 4: can't read `Answer.token`: it holds plaintext, and a text doesn't say"),
@@ -1541,6 +1568,86 @@ async fn a_null_that_php_encrypted_becomes_null() -> laravel::Result<()> {
         .map(|answer| (answer.is_smoker.as_deref().copied(), *answer.is_member))
         .collect();
     assert_eq!(values, [(None, true), (Some(true), false)]);
+    Ok(())
+}
+
+async fn a_null_that_php_encrypted_needs_a_nullable_column() -> laravel::Result<()> {
+    create_answers(false).await?;
+    let seal = |column, value: u8| seal_with(&ring(Arc::new(Nacl), KEY), "answers", column, &[value]);
+    for (smoker, member) in [(seal("is_smoker", 0), seal("is_member", 2)), ("1".into(), "1".into())] {
+        let row = values! { is_smoker: smoker, is_member: member };
+        db::table("answers").insert(row).await?;
+    }
+
+    let text = run("encrypt Answer", 1).await;
+    assert!(
+        text.contains("`Answer`: 2 rows, 2 values encrypted, 1 row left unchanged\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("`Answer` 1: PHP has encrypted a NULL in `Answer.is_smoker`"),
+        "{text}"
+    );
+    assert!(text.contains("make it `nullable` in a migration first"), "{text}");
+    Ok(())
+}
+
+/// PHP has an index row for a NULL, and writes it with every save.
+async fn the_index_rows_that_php_has_for_null_are_kept() -> laravel::Result<()> {
+    // `EncryptedRow::getBlindIndex` of `paragonie/ciphersweet` 4.10.
+    const PHONE: &str = "127d490229457c76960fcf46d7e787328f7f75136dec2ec259480f803d10b429";
+    const IS_MEMBER: &str = "f447303339c1389c8051e6c17d0101af50475db4b6585ac2408158fa23ccff14";
+    create_customers().await?;
+    let null = seal_with(&ring(Arc::new(Nacl), KEY), "customers", "is_member", &[0]);
+    for (email, is_member) in [("rob@example.com", None), ("sam@example.com", Some(null))] {
+        db::table("customers")
+            .insert(values! { email: email, is_member: is_member })
+            .await?;
+    }
+    let rows = async || {
+        let rows: Vec<(i64, String, String)> = db::table("php_indexes")
+            .select(["indexable_id", "name", "value"])
+            .filter(col("name").ne("email_index"))
+            .order_by(col("indexable_id"))
+            .order_by(col("name"))
+            .get()
+            .await?;
+        Ok::<_, laravel::Error>(rows)
+    };
+    let write = async |name: &str, value: &str| {
+        let row = index_row("customer", 1, name).set("value", value.to_owned());
+        db::table("php_indexes")
+            .upsert([row], ["indexable_type", "indexable_id", "name"], ["value"])
+            .await?;
+        Ok::<_, laravel::Error>(())
+    };
+
+    let text = run("encrypt Customer", 0).await;
+    assert!(
+        text.contains("`Customer`: 2 rows, 2 values encrypted, 1 encrypted NULL replaced, 2 index rows written\n"),
+        "{text}"
+    );
+    // PHP has to know that such a NULL isn't encrypted any more.
+    assert!(text.contains("`addOptionalBooleanField`"), "{text}");
+    assert_eq!(rows().await?, []);
+
+    write("member_index", IS_MEMBER).await?;
+    write("phone_index", PHONE).await?;
+    let of_php = rows().await?;
+    let text = run("check Customer", 0).await;
+    assert!(text.contains("`Customer`: 2 rows, nothing wrong\n"), "{text}");
+    for command in ["encrypt Customer", "encrypt Customer --rebuild-indexes"] {
+        run(command, 0).await;
+        assert_eq!(rows().await?, of_php, "{command}");
+    }
+
+    // This one belongs to a value that the column had before.
+    write("phone_index", "something else").await?;
+    let text = run("check Customer", 1).await;
+    assert!(text.contains("`Customer`: 2 rows, 1 index row to delete\n"), "{text}");
+    let text = run("encrypt Customer", 0).await;
+    assert!(text.contains("`Customer`: 2 rows, 1 index row deleted\n"), "{text}");
+    assert_eq!(rows().await?, of_php[..1]);
     Ok(())
 }
 
@@ -1716,7 +1823,7 @@ async fn all_models_are_encrypted_by_default() -> laravel::Result<()> {
         for (name, columns) in [
             ("patients", &["clinic", "record"][..]),
             ("profiles", &["document"]),
-            ("customers", &["email"]),
+            ("customers", &["email", "phone", "is_member"]),
             ("answers", &["is_smoker", "is_member", "token"]),
             ("visitors", &["note"]),
             ("surveys", &["town", "whole", "leaves"]),

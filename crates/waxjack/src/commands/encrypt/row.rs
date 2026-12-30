@@ -49,6 +49,13 @@ pub(super) struct Found {
     pub(super) new: Option<Value<'static>>,
 }
 
+impl Found {
+    /// Whether PHP has encrypted a NULL.
+    pub(super) const fn is_null_of_php(&self) -> bool {
+        matches!(self.new, Some(Value::Text(None)))
+    }
+}
+
 fn find<C: Stored + Send + Sync + 'static>(row: &Row) -> laravel::Result<Found> {
     let field = C::FIELD;
     let stored: Zeroizing<Option<String>> = Zeroizing::new(row.try_get(field.column)?);
@@ -69,8 +76,7 @@ fn find<C: Stored + Send + Sync + 'static>(row: &Row) -> laravel::Result<Found> 
         return Ok(Found {
             stored,
             aad,
-            // It's encrypted, but not as it should be.
-            form: Some(Form::Previous),
+            form: Some(form),
             value: Box::new(null()?),
             new: Some(Value::Text(None)),
         });

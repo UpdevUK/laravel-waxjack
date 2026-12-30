@@ -15,6 +15,8 @@ use crate::{Ciphered, ColumnSpec, Plaintext, Sealed};
 pub struct Covered {
     pub(crate) value: Piece,
     pub(crate) origin: Origin,
+    /// See [`Plaintext::NULL_IN_INDEX_OF_PHP`].
+    pub(crate) null_of_php: Option<&'static [u8]>,
 }
 
 /// How the database holds the value.
@@ -40,10 +42,11 @@ impl Origin {
 
 /// The column of an index that covers no other. PHP hashes the same bytes that it encrypts.
 #[doc(hidden)]
-pub fn alone(column: &impl Stored) -> laravel::Result<Covered> {
+pub fn alone<C: Stored>(column: &C) -> laravel::Result<Covered> {
     Ok(Covered {
         value: column.plaintext()?.map_or(Piece::Null, Piece::Text),
         origin: Origin::of(column),
+        null_of_php: <C::Spec as ColumnSpec>::Value::NULL_IN_INDEX_OF_PHP,
     })
 }
 
@@ -88,6 +91,7 @@ macro_rules! parts {
                 Ok(Covered {
                     value: $piece,
                     origin: Origin::Clear,
+                    null_of_php: None,
                 })
             }
         }
@@ -154,6 +158,7 @@ where
             Value::Text(Some(text)) => Ok(Covered {
                 value: Piece::Text(Zeroizing::new(text.into_owned().into_bytes())),
                 origin: Origin::Clear,
+                null_of_php: None,
             }),
             _ => Err(laravel::Error::msg(
                 "an enum under a blind index has to be stored as text",
@@ -168,6 +173,7 @@ impl<T: Plaintext + Part, S: ColumnSpec<Value = T>> Part for Ciphered<T, S> {
     fn covered(&self) -> laravel::Result<Covered> {
         Ok(Covered {
             origin: Origin::of(self),
+            null_of_php: None,
             ..T::covered(self)?
         })
     }
@@ -194,6 +200,7 @@ impl<C: Part> Part for Option<C> {
                     } else {
                         Origin::Clear
                     },
+                    null_of_php: None,
                 })
             },
             C::covered,

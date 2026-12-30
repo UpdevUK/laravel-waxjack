@@ -9,7 +9,7 @@ use thiserror::Error;
 
 use super::row::{Line, Plan};
 use crate::Waxjack;
-use crate::column::Form;
+use crate::column::{ColumnName, Form};
 use crate::index::{Entry, Input};
 use crate::upkeep::{self, Leftovers};
 
@@ -45,8 +45,12 @@ pub(crate) struct Report {
     pub(super) plaintext: u64,
     /// Values under a previous key.
     pub(super) previous: u64,
+    /// NULLs that PHP has encrypted.
+    pub(super) nulls: u64,
     /// Index rows that were missing or out of date.
     pub(super) indexes: u64,
+    /// Index rows of a value that is NULL.
+    pub(super) leftovers: u64,
     /// The first rows that are left as they were, with their keys.
     pub(super) problems: Vec<String>,
     pub(super) unreadable: u64,
@@ -73,11 +77,17 @@ impl Report {
     fn add<M: Waxjack>(&mut self, key: &M::Key, work: Result<Option<Work<M>>, Vec<laravel::Error>>) {
         match work {
             Ok(None) => return,
-            Ok(Some(Work { plan, outdated, .. })) => {
-                let count = |form| plan.found.iter().filter(|found| found.form == Some(form)).count() as u64;
-                self.plaintext += count(Form::Plaintext);
-                self.previous += count(Form::Previous);
-                self.indexes += outdated;
+            Ok(Some(work)) => {
+                for found in &work.plan.found {
+                    match found.form {
+                        _ if found.is_null_of_php() => self.nulls += 1,
+                        Some(Form::Plaintext) => self.plaintext += 1,
+                        Some(Form::Previous) => self.previous += 1,
+                        Some(Form::Current) | None => {}
+                    }
+                }
+                self.indexes += work.outdated;
+                self.leftovers += work.leftovers;
             }
             Err(problems) => self.add_problems(key, &problems),
         }
@@ -86,7 +96,7 @@ impl Report {
 
     /// Whether there was nothing to do.
     pub(super) const fn is_current(&self) -> bool {
-        self.plaintext == 0 && self.previous == 0 && self.indexes == 0
+        self.plaintext == 0 && self.previous == 0 && self.nulls == 0 && self.indexes == 0 && self.leftovers == 0
     }
 
     fn add_problems(&mut self, key: &impl ToString, problems: &[laravel::Error]) {
@@ -128,11 +138,13 @@ struct Work<M: 'static> {
     /// What the index rows should be that are missing or out of date. A check only counts them.
     entries: Vec<Entry>,
     outdated: u64,
+    /// How many index rows there are for a NULL.
+    leftovers: u64,
 }
 
 impl<M: Waxjack> Work<M> {
     fn is_done(&self) -> bool {
-        self.plan.is_current() && self.outdated == 0
+        self.plan.is_current() && self.outdated == 0 && self.leftovers == 0
     }
 }
 
@@ -316,6 +328,7 @@ async fn index_rows<M: Waxjack>(connection: &Connection, keys: Vec<M::Key>) -> l
 }
 
 /// What is known about an index row.
+#[derive(Clone, Copy)]
 enum Known<'a> {
     Row(Option<&'a IndexRow>),
     Nothing,
@@ -326,9 +339,13 @@ async fn judge<'a, M: Waxjack>(
     options: Options,
     row: impl Fn(&str) -> Known<'a>,
 ) -> laravel::Result<Work<M>> {
-    let (mut entries, mut outdated) = (Vec::new(), 0);
+    let (mut entries, mut outdated, mut leftovers) = (Vec::new(), 0, 0);
     for input in &plan.inputs {
-        let entry = match row(input.index.spec.name) {
+        let known = row(input.index.spec.name);
+        if is_left_by_php(input, known).await? {
+            continue;
+        }
+        let entry = match known {
             Known::Row(row) => match is_current(input, row) {
                 Some(true) if row.is_none() || !options.rebuild_indexes => continue,
                 Some(false) if !options.writes => None,
@@ -345,14 +362,30 @@ async fn judge<'a, M: Waxjack>(
             Known::Nothing => Some(input.hash().await?),
         };
         entries.extend(entry);
-        outdated += 1;
+        match (&input.value, known) {
+            (Some(_), _) => outdated += 1,
+            (None, Known::Row(Some(_))) => leftovers += 1,
+            // It's deleted if there is one.
+            (None, _) => {}
+        }
     }
 
     Ok(Work {
         plan,
         entries,
         outdated,
+        leftovers,
     })
+}
+
+/// Whether an index row is the one that PHP stores for a NULL. PHP finds the row by it, and would write it again.
+async fn is_left_by_php<M: Waxjack>(input: &Input<M>, known: Known<'_>) -> laravel::Result<bool> {
+    match known {
+        Known::Row(Some(row)) if M::SHARED_WITH_PHP && input.value.is_none() => {
+            Ok(input.hash_of_null_in_php().await?.as_ref() == Some(&row.value))
+        }
+        _ => Ok(false),
+    }
 }
 
 /// Whether an index row belongs to what the model's row holds now. It's `None` if only the hash can tell.
@@ -421,7 +454,11 @@ async fn write_locked<M: Waxjack>(
             .table(M::META.table)
             .filter(col(M::META.key.name()).eq(key.clone()))
             .update(values)
-            .await?;
+            .await
+            .map_err(|error| match null_of_php(&work.plan) {
+                Some(column) => error.context(NullOfPhp(column)),
+                None => error,
+            })?;
         // A column can be too short, and MySQL cuts the text without an error if it isn't strict. Nobody could read the
         // value any more, and the plain one would be gone.
         let stored: Option<Line<M>> = row().first().await?;
@@ -433,6 +470,22 @@ async fn write_locked<M: Waxjack>(
 
     Ok(Written::Done)
 }
+
+/// The first column that gets a NULL in place of one that PHP has encrypted.
+fn null_of_php<M: Waxjack>(plan: &Plan<M>) -> Option<ColumnName> {
+    let mut columns = M::COLUMNS.iter().zip(&plan.found);
+
+    columns
+        .find(|(_, found)| found.is_null_of_php())
+        .map(|(column, _)| (column.field)().name())
+}
+
+#[derive(Debug, Error)]
+#[error(
+    "PHP has encrypted a NULL in {0}, and it has to become a NULL of the database. If the column doesn't allow that, make \
+     it `nullable` in a migration first"
+)]
+struct NullOfPhp(ColumnName);
 
 #[derive(Debug, Error)]
 #[error("somebody else kept changing the row. Run the command again")]

@@ -43,7 +43,8 @@ use crate::keys::CustomProvider;
 ///
 /// If several instances of the application run at the same time, one that doesn't have the new key yet can't read what
 /// another one writes. So add the new key to `WAXJACK_PREVIOUS_KEYS` on all of them first. When they have restarted,
-/// swap the two keys.
+/// swap the two keys. A PHP application that shares the tables can't do that, because it has only one key. See
+/// [`derive@crate::Waxjack`] for what to do then.
 ///
 /// `--show` only prints a new key. Use it when the key belongs somewhere else, for example in the settings of a server.
 /// Before you replace a key there, put the old one at the front of `WAXJACK_PREVIOUS_KEYS`. For a key file that is its

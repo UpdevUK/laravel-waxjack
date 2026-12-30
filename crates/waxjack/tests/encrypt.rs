@@ -4,7 +4,6 @@
 
 mod support;
 
-use std::cell::RefCell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -15,13 +14,13 @@ use laravel::console::Signal;
 use laravel::db::{self, AssertSqlSafe, Connection, Driver, FromRow, Json, Values, col, values};
 use laravel::model::{create, model, update};
 use laravel::str::{Ulid, Uuid};
-use laravel::testing::MakesConsoleRequests;
 use laravel_waxjack::engine::{
     Backend, Binding, Boring, FipsAlgorithms, JsonKey, JsonPath, KeyRing, Nacl, Place, RootKey, Suite,
 };
 use laravel_waxjack::{Ciphered, KeyType, Sealed, Waxjack, blind_indexes, is_ciphertext, secret};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use support::commands::{run, run_until, set_app};
 use support::{IndexRow, KEY, PREVIOUS_KEY, index_rows};
 use tokio::sync::Notify;
 
@@ -205,11 +204,6 @@ pub struct Answer {
     pub token: Option<Sealed<Vec<u8>, AnswerToken>>,
 }
 
-thread_local! {
-    /// The application of the test that runs on this thread.
-    static APP: RefCell<Option<Application>> = const { RefCell::new(None) };
-}
-
 fn application(connection: ConnectionConfig) -> Application {
     let app = support::configure(connection)
         .with_env(
@@ -217,28 +211,9 @@ fn application(connection: ConnectionConfig) -> Application {
             "users.email,users.age,users.note,surveys.whole,surveys.leaves",
         )
         .create();
-    APP.set(Some(app.clone()));
+    set_app(&app);
 
     app
-}
-
-/// Runs a command and returns what it says.
-async fn run(command: &str, exit_code: u8) -> String {
-    run_until(command, exit_code, None).await
-}
-
-async fn run_until(command: &str, exit_code: u8, signal: Option<Signal>) -> String {
-    let app = APP.with_borrow(Clone::clone).unwrap();
-    let mut command = app.command(&format!("waxjack:{command}"));
-    if let Some(signal) = signal {
-        command = command.sends_signal(signal);
-    }
-    let result = command.await;
-    let text = format!("{}{}", result.output(), result.error_output());
-    println!("{text}");
-    result.assert_exit_code(exit_code);
-
-    text
 }
 
 async fn create_users(connection: &Connection) -> laravel::Result<()> {
@@ -2130,7 +2105,7 @@ async fn a_random_key_encrypts_no_table() -> laravel::Result<()> {
             .with_env("WAXJACK_PROVIDER", "random")
             .with_env("APP_ENV", environment)
             .create();
-        APP.set(Some(app.clone()));
+        set_app(&app);
 
         app.scope(async || {
             create_users(&db::default_connection()?).await?;
@@ -2154,7 +2129,7 @@ async fn a_key_file_can_be_the_previous_key() -> laravel::Result<()> {
         .with_env("WAXJACK_PREVIOUS_KEYS", "")
         .with_env("WAXJACK_PREVIOUS_FILE_PATHS", path.display().to_string())
         .create();
-    APP.set(Some(app.clone()));
+    set_app(&app);
 
     app.scope(async || {
         create_users(&db::default_connection()?).await?;

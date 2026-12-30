@@ -23,6 +23,7 @@ support::on_each_database! {
     values_are_bound_to_the_rows_that_they_are_in
     values_are_bound_to_what_a_query_has_set
     every_value_that_a_column_had_can_be_named
+    a_repair_can_be_for_the_rows_in_the_middle
     a_plaintext_prefix_is_no_mark_of_a_ciphertext
     index_rows_of_an_old_morph_name_are_pruned
 }
@@ -183,13 +184,16 @@ async fn values_move_to_the_new_name_of_the_table() -> laravel::Result<()> {
     let before = stored("members", ["email", "profile"]).await?;
 
     // Nothing opens, so the key could be the wrong one.
-    for command in [
-        "check Member",
-        "encrypt Member",
-        "encrypt Member --from-table=customers",
+    for (command, message) in [
+        ("check Member", "If the table had another name, if"),
+        ("encrypt Member", "or if a query has changed a column"),
+        (
+            "encrypt Member --from-table=customers",
+            "not in the way that the options say",
+        ),
     ] {
         let text = run(command, 1).await;
-        assert!(text.contains("If the table had another name"), "{text}");
+        assert!(text.contains(message), "{text}");
         assert_eq!(stored("members", ["email", "profile"]).await?, before);
     }
 
@@ -421,6 +425,39 @@ async fn every_value_that_a_column_had_can_be_named() -> laravel::Result<()> {
     );
     db::table("patients").filter(col("id").gt(4)).delete().await?;
     run("check Patient", 0).await;
+    Ok(())
+}
+
+/// A run looks at both ends of a table first, to find out whether the key is right.
+async fn a_repair_can_be_for_the_rows_in_the_middle() -> laravel::Result<()> {
+    create_members(&db::default_connection()?).await?;
+    for id in 1..=190 {
+        let table = if (150..=160).contains(&id) {
+            "users"
+        } else {
+            "customers"
+        };
+        let email = seal(&current(), table, "email", b"", "rob@example.com");
+        db::table("members").insert(values! { email: email }).await?;
+    }
+
+    let text = run("encrypt Member --from-table=guests", 1).await;
+    assert!(text.contains("not in the way that the options say"), "{text}");
+    let email = seal(&current(), "members", "email", b"", "rob@example.com");
+    db::table("members")
+        .filter(col("id").eq(155))
+        .update(values! { email: email })
+        .await?;
+    // Without a repair, a wrong key is so likely that it's not worth the time to read a large table.
+    let text = run("encrypt Member", 1).await;
+    assert!(text.contains("the key is probably wrong"), "{text}");
+    let text = run("encrypt Member --from-table=users", 1).await;
+    assert!(
+        text.contains("`Member`: 190 rows, 10 values repaired, 22 index rows written, 179 rows left unchanged\n"),
+        "{text}"
+    );
+    run("encrypt Member --from-table=customers", 0).await;
+    run("check Member", 0).await;
     Ok(())
 }
 

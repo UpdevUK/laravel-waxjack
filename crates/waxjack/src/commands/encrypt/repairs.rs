@@ -73,6 +73,11 @@ impl Repairs {
         })
     }
 
+    /// Whether there are other ways to decrypt a value.
+    pub(super) const fn has_contexts(&self) -> bool {
+        self.table.is_some() || self.is_unbound || !self.sources.is_empty()
+    }
+
     /// Whether these are about one model.
     pub(super) const fn needs_one_model(&self) -> bool {
         self.table.is_some() || !self.sources.is_empty()

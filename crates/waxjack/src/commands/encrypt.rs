@@ -335,10 +335,16 @@ async fn is_ready(models: &[Model], repairs: &Repairs, console: &mut Console) ->
         // Without the columns there is nothing to try the key on.
         if obstacles.is_empty() && model.operations.has_wrong_key(repairs).await? {
             obstacles.push(
-                "no configured key opens any of the encrypted values that were tried, so the key is probably wrong. If \
-                 it was replaced, add the old one to `WAXJACK_PREVIOUS_KEYS`. If the table had another name, or if \
-                 its values weren't bound to their rows, see `waxjack:encrypt --help`"
-                    .to_owned(),
+                if repairs.has_contexts() {
+                    "no configured key opens any of the encrypted values, also not in the way that the options say. Look \
+                     for a mistake in them, and in the keys"
+                } else {
+                    "no configured key opens any of the encrypted values that were tried, so the key is probably wrong. \
+                     If it was replaced, add the old one to `WAXJACK_PREVIOUS_KEYS`. If the table had another name, \
+                     if its values weren't bound to their rows, or if a query has changed a column that they are bound \
+                     to, see `waxjack:encrypt --help`"
+                }
+                .to_owned(),
             );
         }
         for obstacle in obstacles {

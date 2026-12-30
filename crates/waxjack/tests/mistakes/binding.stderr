@@ -1,0 +1,77 @@
+error: the model has no such column
+  --> tests/mistakes/binding.rs:12:24
+   |
+12 |     #[encrypted(bind = "ID")]
+   |                        ^^^^
+
+error: a value can't be bound to an encrypted column, because its row holds no plain value to check
+  --> tests/mistakes/binding.rs:15:26
+   |
+15 |     #[encrypted(bind(id, email))]
+   |                          ^^^^^
+
+error: `raw` is the value of one column or one literal, because nothing would separate two
+  --> tests/mistakes/binding.rs:34:48
+   |
+34 |     TwoRaw { #[encrypted(bind(id, town), aad = "raw")] }
+   |                                                ^^^^^
+
+error: `raw` is the value of one column or one literal, because nothing would separate two
+  --> tests/mistakes/binding.rs:35:68
+   |
+35 |     RawAndLiteral { #[encrypted(bind = "id", literal = "v2", aad = "raw")] }
+   |                                                                    ^^^^^
+
+error: a `raw` binding holds the value alone, so this name would have no effect
+  --> tests/mistakes/binding.rs:36:37
+   |
+36 |     RawName { #[encrypted(bind(id = "old_id"), aad = "raw")] }
+   |                                     ^^^^^^^^
+
+error: `raw` is the value of one column or one literal, because nothing would separate two
+  --> tests/mistakes/binding.rs:37:36
+   |
+37 |     NothingRaw { #[encrypted(aad = "raw")] }
+   |                                    ^^^^^
+
+error: name what the value is bound to, with `bind = ".."` or `literal = ".."`
+  --> tests/mistakes/binding.rs:38:34
+   |
+38 |     NoFields { #[encrypted(aad = "fields")] }
+   |                                  ^^^^^^^^
+
+error: expected `context`, `fields` or `raw`
+  --> tests/mistakes/binding.rs:39:48
+   |
+39 |     OtherForm { #[encrypted(bind = "id", aad = "canonical")] }
+   |                                                ^^^^^^^^^^^
+
+error: this option is given twice; name all columns in one, as in `bind(clinic, id)`
+  --> tests/mistakes/binding.rs:40:38
+   |
+40 |     Twice { #[encrypted(bind = "id", bind = "town")] }
+   |                                      ^^^^
+
+error: name the columns, as in `bind(clinic, id)`
+  --> tests/mistakes/binding.rs:41:25
+   |
+41 |     Empty { #[encrypted(bind())] }
+   |                         ^^^^
+
+error: this can't be empty
+  --> tests/mistakes/binding.rs:42:39
+   |
+42 |     EmptyName { #[encrypted(bind(id = ""))] }
+   |                                       ^^
+
+error: expected the name of a field; for several, write `bind(clinic, id)`
+  --> tests/mistakes/binding.rs:43:34
+   |
+43 |     Several { #[encrypted(bind = "id, town")] }
+   |                                  ^^^^^^^^^^
+
+error: a value can be bound to 16 columns at most
+  --> tests/mistakes/binding.rs:44:80
+   |
+44 |     TooMany { #[encrypted(bind(a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, q))] }
+   |                                                                                ^

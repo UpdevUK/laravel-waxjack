@@ -461,7 +461,11 @@ async fn nothing_that_can_be_printed_shows_a_value() -> laravel::Result<()> {
             })
             .await?;
 
-            let printed = format!("{user:?} {:?}", secret("hidden"));
+            let printed = format!(
+                "{user:?} {:?} {:?}",
+                secret("hidden"),
+                secret("hidden").for_row("hidden")
+            );
             assert!(
                 printed.contains("Ciphered(..)") && printed.contains("Sealed(..)"),
                 "{printed}"

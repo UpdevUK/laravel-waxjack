@@ -76,6 +76,9 @@ pub struct WaxjackConfig {
     ///
     /// Without it, a request that ends in the middle of a save can leave a row that no search finds.
     ///
+    /// An update that has to read its row first, because a value is bound to other columns, needs a transaction whatever
+    /// this says. Without one, another update in between could make the value unreadable.
+    ///
     /// While `APP_ENV` is `testing`, only the requests that a test sends need a transaction. What a test saves itself
     /// doesn't, so factories work as usual. Jobs, commands and scheduled tasks aren't checked in tests either, not even
     /// a job that a request dispatches. In production they need a transaction.

@@ -3,12 +3,16 @@ use laravel::model::{Column, Draft, Model};
 use thiserror::Error;
 use zeroize::Zeroizing;
 
+use crate::bound::Tie;
+use crate::column::{Field, NoSource, SourceValue};
 use crate::engine;
 use crate::{Ciphered, ColumnSpec, Plaintext, Sealed};
 
 /// An encrypted column as a model holds it: [`Ciphered`], [`Sealed`], or an `Option` of one.
 #[doc(hidden)]
 pub trait Stored: Sized {
+    const FIELD: Field;
+
     /// What the database gets.
     fn ciphertext(&self) -> Option<&str>;
 
@@ -18,14 +22,22 @@ pub trait Stored: Sized {
     /// Whether the database still holds the plaintext.
     fn is_plaintext(&self) -> bool;
 
-    /// The same value in another ciphertext.
-    fn seal_again(&self) -> laravel::Result<Self>;
+    /// What ties the ciphertext to its row. NULL belongs to any row.
+    fn tie(&self) -> Option<&Tie>;
 
-    /// See [`settle`].
-    fn settle(&mut self, old: &Self) -> laravel::Result<()>;
+    /// Fails if the value can't be decrypted. [`Ciphered`] was, or there would be no model.
+    fn check(&self) -> laravel::Result<()>;
+
+    /// The same value in another ciphertext.
+    fn seal_again(&self, tie: Tie) -> laravel::Result<Self>;
+
+    /// See [`settle`]. `aad` belongs to the row after the update.
+    fn settle(&mut self, old: &Self, aad: Vec<u8>) -> laravel::Result<()>;
 }
 
 impl<T: Plaintext, S: ColumnSpec<Value = T>> Stored for Ciphered<T, S> {
+    const FIELD: Field = S::FIELD;
+
     fn ciphertext(&self) -> Option<&str> {
         Some(self.as_ciphertext())
     }
@@ -38,16 +50,27 @@ impl<T: Plaintext, S: ColumnSpec<Value = T>> Stored for Ciphered<T, S> {
         self.is_plaintext()
     }
 
-    fn seal_again(&self) -> laravel::Result<Self> {
-        Self::new((**self).clone())
+    fn tie(&self) -> Option<&Tie> {
+        Some(self.tie())
     }
 
-    fn settle(&mut self, old: &Self) -> laravel::Result<()> {
-        // As bytes, because a float that isn't a number doesn't equal itself.
-        *self = if !old.uses_previous_key() && self.plaintext()? == old.plaintext()? {
+    fn check(&self) -> laravel::Result<()> {
+        Ok(())
+    }
+
+    fn seal_again(&self, tie: Tie) -> laravel::Result<Self> {
+        Self::seal_with((**self).clone(), tie)
+    }
+
+    fn settle(&mut self, old: &Self, aad: Vec<u8>) -> laravel::Result<()> {
+        let is_kept = !old.uses_previous_key()
+            && old.tie().aad() == aad
+            // As bytes, because a float that isn't a number doesn't equal itself.
+            && self.plaintext()? == old.plaintext()?;
+        *self = if is_kept {
             old.clone()
         } else {
-            self.seal_again()?
+            self.seal_again(Tie::in_model(&S::FIELD, aad))?
         };
 
         Ok(())
@@ -56,6 +79,8 @@ impl<T: Plaintext, S: ColumnSpec<Value = T>> Stored for Ciphered<T, S> {
 
 /// Goes through [`Ciphered`], which wipes the value.
 impl<T: Plaintext, S: ColumnSpec<Value = T>> Stored for Sealed<T, S> {
+    const FIELD: Field = S::FIELD;
+
     fn ciphertext(&self) -> Option<&str> {
         Some(self.as_ciphertext())
     }
@@ -68,16 +93,24 @@ impl<T: Plaintext, S: ColumnSpec<Value = T>> Stored for Sealed<T, S> {
         self.is_plaintext()
     }
 
-    fn seal_again(&self) -> laravel::Result<Self> {
-        Ok(self.to_ciphered()?.seal_again()?.into())
+    fn tie(&self) -> Option<&Tie> {
+        Some(self.tie())
     }
 
-    fn settle(&mut self, old: &Self) -> laravel::Result<()> {
+    fn check(&self) -> laravel::Result<()> {
+        self.to_ciphered().map(drop)
+    }
+
+    fn seal_again(&self, tie: Tie) -> laravel::Result<Self> {
+        Ok(self.to_ciphered()?.seal_again(tie)?.into())
+    }
+
+    fn settle(&mut self, old: &Self, aad: Vec<u8>) -> laravel::Result<()> {
         let mut new = self.to_ciphered()?;
         // Setting the column is the way out if its old value can't be opened.
         match old.to_ciphered() {
-            Ok(old) => new.settle(&old)?,
-            Err(_) => new = new.seal_again()?,
+            Ok(old) => new.settle(&old, aad)?,
+            Err(_) => new = new.seal_again(Tie::in_model(&S::FIELD, aad))?,
         }
         *self = new.into();
 
@@ -86,6 +119,8 @@ impl<T: Plaintext, S: ColumnSpec<Value = T>> Stored for Sealed<T, S> {
 }
 
 impl<C: Stored> Stored for Option<C> {
+    const FIELD: Field = C::FIELD;
+
     fn ciphertext(&self) -> Option<&str> {
         self.as_ref().and_then(C::ciphertext)
     }
@@ -98,14 +133,22 @@ impl<C: Stored> Stored for Option<C> {
         self.as_ref().is_some_and(C::is_plaintext)
     }
 
-    fn seal_again(&self) -> laravel::Result<Self> {
-        self.as_ref().map(C::seal_again).transpose()
+    fn tie(&self) -> Option<&Tie> {
+        self.as_ref().and_then(C::tie)
     }
 
-    fn settle(&mut self, old: &Self) -> laravel::Result<()> {
+    fn check(&self) -> laravel::Result<()> {
+        self.as_ref().map_or(Ok(()), C::check)
+    }
+
+    fn seal_again(&self, tie: Tie) -> laravel::Result<Self> {
+        self.as_ref().map(|value| value.seal_again(tie)).transpose()
+    }
+
+    fn settle(&mut self, old: &Self, aad: Vec<u8>) -> laravel::Result<()> {
         match (&mut *self, old) {
-            (Some(new), Some(old)) => new.settle(old)?,
-            (Some(_), None) => *self = self.seal_again()?,
+            (Some(new), Some(old)) => new.settle(old, aad)?,
+            (Some(_), None) => *self = self.seal_again(Tie::in_model(&C::FIELD, aad))?,
             (None, _) => {}
         }
 
@@ -114,31 +157,64 @@ impl<C: Stored> Stored for Option<C> {
 }
 
 /// Decides what an update writes: nothing if the column has this value already, else a ciphertext of its own, because the
-/// value can be a copy of another row's.
+/// value can be a copy of another row's. `sources` reads the columns that it's bound to.
+///
+/// `is_touched` is whether the update sets the column or one of those. A field that was assigned before it isn't written,
+/// so the model can hold a value here that doesn't fit the row, and that must stay in the model.
 ///
 /// A value that the current key and backend didn't encrypt is written again, so that saving it moves it to them.
 #[doc(hidden)]
-pub fn settle<C: Stored>(new: &mut C, old: &C) -> laravel::Result<()> {
-    if new.ciphertext() == old.ciphertext() {
+pub fn settle<C: Stored>(
+    new: &mut C,
+    old: &C,
+    is_touched: bool,
+    sources: impl FnOnce() -> laravel::Result<Vec<SourceValue>>,
+) -> laravel::Result<()> {
+    let Some(tie) = new.tie().filter(|_| is_touched) else {
+        return Ok(());
+    };
+    let aad = C::FIELD.aad(&sources()?)?;
+    tie.check(&C::FIELD, &aad)?;
+    if new.ciphertext() == old.ciphertext() && tie.aad() == aad {
         return Ok(());
     }
 
-    new.settle(old)
+    new.settle(old, aad)
 }
 
-/// Gives the new row a ciphertext of its own, because the value can be a copy of another row's.
+/// Gives the new row a ciphertext of its own, because the value can be a copy of another row's. `sources` reads the
+/// columns that it's bound to.
 #[doc(hidden)]
-pub fn seal_again<M: Model, C>(draft: &mut Draft<M>, column: Column<M, C>) -> laravel::Result<()>
+pub fn seal_again<M: Model, C>(
+    draft: &mut Draft<M>,
+    column: Column<M, C>,
+    sources: impl FnOnce(&Draft<M>) -> laravel::Result<Vec<SourceValue>>,
+) -> laravel::Result<()>
 where
     C: Stored + IntoExpr + Clone + Send + Sync + 'static,
 {
     match draft.get(column) {
         Some(value) => {
-            let value = value.seal_again()?;
+            let Some(tie) = value.tie() else {
+                return Ok(());
+            };
+            let aad = C::FIELD
+                .aad(&sources(draft)?)
+                .map_err(|error| match error.downcast_ref::<NoSource>() {
+                    Some(source) if sets_untyped(draft, source.other()) => UntypedSource {
+                        model: M::META.name,
+                        column: column.name(),
+                        other: source.other(),
+                    }
+                    .into(),
+                    Some(source) => source.in_new_row().into(),
+                    None => error,
+                })?;
+            tie.check(&C::FIELD, &aad)?;
+            let value = value.seal_again(Tie::Ready(aad))?;
             draft.set(column, value);
         }
-        // `get` leaves out a value without a type, but the draft prints the names of all columns that it sets.
-        None if format!("{draft:?}").contains(&format!("{:?}", column.name())) => {
+        None if sets_untyped(draft, column.name()) => {
             return Err(Untyped {
                 model: M::META.name,
                 column: column.name(),
@@ -149,6 +225,25 @@ where
     }
 
     Ok(())
+}
+
+/// Whether a new row has a value for a column that `Draft::get` leaves out, because it has no type. The draft prints the
+/// names of all columns that it sets. Only ask this about a column that `get` finds nothing for.
+pub(crate) fn sets_untyped<M: Model>(draft: &Draft<M>, column: &str) -> bool {
+    format!("{draft:?}").contains(&format!("{column:?}"))
+}
+
+/// A value is bound to a column that a new row gets from such a condition.
+#[derive(Debug, Error)]
+#[error(
+    "`{model}.{column}` is bound to `{other}`, and the value for that comes from an untyped condition such as \
+     `col(\"{other}\").eq(..)`, so it can't be read here. Nothing was saved. Write the condition with the column of the \
+     model, as in `{model}::{other}.eq(..)`"
+)]
+struct UntypedSource {
+    model: &'static str,
+    column: &'static str,
+    other: &'static str,
 }
 
 /// The framework puts what the condition of a `first_or_create` compares into the new row.

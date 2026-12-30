@@ -1,7 +1,9 @@
+use std::fmt;
+
 use laravel::db::{Decode, Row};
 use thiserror::Error;
 
-use crate::engine::{OpenError, Place};
+use crate::engine::{Binding, OpenError, Place};
 use crate::{Plaintext, key_ring, plaintext};
 
 /// One encrypted column of a model. `#[derive(Waxjack)]` declares a type for each, such as `UserEmail`.
@@ -15,7 +17,7 @@ pub trait ColumnSpec: Send + Sync + 'static {
 
 /// What the derive knows about an encrypted column.
 #[doc(hidden)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy)]
 pub struct Field {
     /// The model's name, for messages.
     pub model: &'static str,
@@ -25,18 +27,96 @@ pub struct Field {
     pub column: &'static str,
     /// The names that the keys depend on. They stay the same when the table or column gets another name.
     pub place: Place<'static>,
+    /// What ties its values to their row.
+    pub binding: Binding,
+    /// The columns of the binding, in the same order.
+    pub sources: &'static [Source],
 }
+
+/// The name of a column in messages.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy)]
+pub struct ColumnName {
+    model: &'static str,
+    column: &'static str,
+}
+
+impl fmt::Display for ColumnName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "`{}.{}`", self.model, self.column)
+    }
+}
+
+/// A column that another one is bound to.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy)]
+pub struct Source {
+    pub column: &'static str,
+    /// Reads the column of a row, under the name that it has there.
+    pub read: fn(&Row, &str) -> laravel::Result<SourceValue>,
+}
+
+/// The value of such a column as text. It's `None` if the column is NULL, or if nothing sets it.
+#[doc(hidden)]
+pub type SourceValue = Option<String>;
 
 /// A read error with the column's name.
 ///
-/// It's private, because the framework's own error around it hides its type when a model is read. The [`OpenError`] can
-/// be found in the error's chain either way.
+/// It's private, because the framework's own error around it hides its type when a model is read. Its source can be found
+/// in the error's chain either way.
 #[derive(Debug, Error)]
-#[error("can't read `{model}.{column}`")]
-struct Unreadable {
-    model: &'static str,
-    column: &'static str,
+#[error("can't read {name}")]
+struct Unreadable<E: std::error::Error + 'static> {
+    name: ColumnName,
+    source: E,
+}
+
+/// A value that is bound to other columns doesn't open with the values that these have.
+#[derive(Debug, Error)]
+#[error(
+    "can't read {name}. It opens only with the {} that it was saved with. Look for an update with a query that has changed \
+     that, or for another column of the same name in this query",
+    names(.others)
+)]
+struct Elsewhere {
+    name: ColumnName,
+    others: &'static [Source],
     source: OpenError,
+}
+
+fn names(columns: &[Source]) -> String {
+    let names: Vec<_> = columns.iter().map(|column| format!("`{}`", column.column)).collect();
+
+    names.join(" and ")
+}
+
+/// A column that a value is bound to is empty. Then the value would belong to every such row, so PHP refuses it too.
+#[derive(Debug, Clone, Copy, Error)]
+#[error(
+    "{name} is bound to `{other}`, which is {}",
+    if *.is_new_row { NOT_SET } else { "empty" }
+)]
+pub(crate) struct NoSource {
+    name: ColumnName,
+    other: &'static str,
+    is_new_row: bool,
+}
+
+const NOT_SET: &str = "empty or isn't set. The value is sealed before the row exists, so it can't be bound to a key or \
+                       another value that the database makes: set it, or use a `Uuid` or `Ulid` key";
+
+impl NoSource {
+    pub(crate) const fn other(&self) -> &'static str {
+        self.other
+    }
+
+    /// The same for a row that is about to be created.
+    pub(crate) fn in_new_row(self) -> Self {
+        Self {
+            is_new_row: true,
+            ..self
+        }
+    }
 }
 
 /// A decrypted value.
@@ -47,16 +127,79 @@ pub(crate) struct Opened<T> {
 }
 
 impl Field {
-    pub(crate) fn seal<T: Plaintext>(&self, value: &T) -> laravel::Result<String> {
-        Ok(key_ring()?.seal(self.place, b"", &value.to_bytes()?)?)
+    pub(crate) const fn name(&self) -> ColumnName {
+        ColumnName {
+            model: self.model,
+            column: self.column,
+        }
+    }
+
+    /// Whether a value of the column belongs to one row.
+    pub(crate) const fn is_row_bound(&self) -> bool {
+        !self.sources.is_empty()
+    }
+
+    /// The bytes that tie a value to a row with these values.
+    pub(crate) fn aad(&self, values: &[SourceValue]) -> laravel::Result<Vec<u8>> {
+        let values: Vec<_> = self
+            .sources
+            .iter()
+            .zip(values)
+            .map(|(source, value)| {
+                value.as_deref().filter(|value| !value.is_empty()).ok_or(NoSource {
+                    name: self.name(),
+                    other: source.column,
+                    is_new_row: false,
+                })
+            })
+            .collect::<Result<_, _>>()?;
+
+        Ok(self.binding.encode(self.place, &values)?)
+    }
+
+    /// The same for a row that a query has read. `index` is the position of the encrypted column.
+    pub(crate) fn aad_of(&self, row: &Row, index: usize) -> laravel::Result<Vec<u8>> {
+        if !self.is_row_bound() {
+            return self.aad(&[]);
+        }
+
+        // A query that joins tables can put the same text before the names of all columns of one.
+        let names = row.column_names();
+        let prefix = names[index].strip_suffix(self.column).unwrap_or_default();
+        let values: Vec<_> = self
+            .sources
+            .iter()
+            .map(|source| {
+                let prefixed = format!("{prefix}{}", source.column);
+                let name = [prefixed.as_str(), source.column]
+                    .into_iter()
+                    .find(|name| names.contains(name))
+                    .ok_or(NotSelected {
+                        name: self.name(),
+                        other: source.column,
+                    })?;
+
+                (source.read)(row, name)
+            })
+            .collect::<laravel::Result<_>>()?;
+
+        self.aad(&values)
+            .map_err(|error| match error.downcast_ref::<NoSource>() {
+                Some(source) => self.unreadable(*source),
+                None => error,
+            })
+    }
+
+    pub(crate) fn seal<T: Plaintext>(&self, value: &T, aad: &[u8]) -> laravel::Result<String> {
+        Ok(key_ring()?.seal(self.place, aad, &value.to_bytes()?)?)
     }
 
     /// Reads what a row holds for this column.
     pub(crate) fn text(&self, row: &Row, index: usize) -> laravel::Result<String> {
         String::decode(row, index).map_err(|error| {
             error.context(format!(
-                "can't read `{}.{}`: an encrypted column must be a text column",
-                self.model, self.column
+                "can't read {}: an encrypted column must be a text column",
+                self.name()
             ))
         })
     }
@@ -68,8 +211,8 @@ impl Field {
         Ok(is_plaintext.then(|| T::from_text(text)).flatten())
     }
 
-    pub(crate) fn open<T: Plaintext>(&self, text: &str) -> laravel::Result<Opened<T>> {
-        let opened = match key_ring()?.open(self.place, b"", text) {
+    pub(crate) fn open<T: Plaintext>(&self, text: &str, aad: &[u8]) -> laravel::Result<Opened<T>> {
+        let opened = match key_ring()?.open(self.place, aad, text) {
             Ok(opened) => T::from_bytes(&opened.bytes).map(|value| Opened {
                 value,
                 is_current: opened.current,
@@ -81,12 +224,32 @@ impl Field {
         };
 
         opened.map_err(|source| {
-            Unreadable {
-                model: self.model,
-                column: self.column,
-                source,
+            if self.is_row_bound() && source == OpenError::NotAuthentic {
+                Elsewhere {
+                    name: self.name(),
+                    others: self.sources,
+                    source,
+                }
+                .into()
+            } else {
+                self.unreadable(source)
             }
-            .into()
         })
     }
+
+    fn unreadable(&self, source: impl std::error::Error + Send + Sync + 'static) -> laravel::Error {
+        Unreadable {
+            name: self.name(),
+            source,
+        }
+        .into()
+    }
+}
+
+/// A query reads a bound value without the columns that it's bound to.
+#[derive(Debug, Error)]
+#[error("{name} is bound to `{other}`, so it can only be read together with it: select `{other}` in the same query")]
+struct NotSelected {
+    name: ColumnName,
+    other: &'static str,
 }

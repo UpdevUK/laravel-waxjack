@@ -1,5 +1,6 @@
 //! Searchable encrypted columns for Laravel for Rust models, a Rust alternative to CipherSweet.
 
+mod bound;
 mod column;
 mod config;
 mod covered;
@@ -182,6 +183,87 @@ pub use laravel_waxjack_engine as engine;
 /// Floats, decimals and times can't be covered. PHP takes them as whatever text the server makes of them. PHP fails when
 /// a step gets a NULL, and here NULL skips the steps.
 ///
+/// # Binding values to their row
+///
+/// Encryption alone doesn't stop somebody who can write to the database from copying a ciphertext from one row to
+/// another, where it opens as if it belonged there. A value that is bound to other columns, such as the key, opens only
+/// together with the values that these columns had when it was encrypted:
+///
+/// ```
+/// # use laravel::model::model;
+/// # use laravel_waxjack::{Ciphered, Waxjack};
+/// use laravel::str::Ulid;
+///
+/// #[model(hooks)]
+/// #[derive(Waxjack)]
+/// pub struct Patient {
+///     pub id: Ulid,
+///     pub clinic: String,
+///     #[serde(skip)]
+///     #[encrypted(bind = "id")]
+///     pub name: Ciphered<String, PatientName>,
+///     #[serde(skip)]
+///     #[encrypted(bind(clinic, id))]
+///     pub note: Option<Ciphered<String, PatientNote>>,
+/// }
+/// ```
+///
+/// `create!` and `update!` do the rest. If an update changes the clinic, it also encrypts the note again.
+///
+/// The model in memory can be out of date. So an update that changes the clinic or sets the note reads the row first and
+/// locks it, which takes a transaction. A new name doesn't, because it depends on nothing but the key:
+///
+/// ```
+/// # use laravel::db;
+/// # use laravel::model::{model, update};
+/// # use laravel_waxjack::{Ciphered, Waxjack, secret};
+/// # #[model(hooks)]
+/// # #[derive(Waxjack)]
+/// # pub struct Patient {
+/// #     pub id: i64,
+/// #     pub clinic: String,
+/// #     #[serde(skip)] #[encrypted(bind(clinic, id))] pub note: Option<Ciphered<String, PatientNote>>,
+/// # }
+/// # async fn change(mut patient: Patient) -> laravel::Result<()> {
+/// db::transaction(async |_| update!(patient { note: secret("calm") }).await).await?;
+/// # Ok(())
+/// # }
+/// ```
+///
+/// - The other columns can hold text, integers, booleans, dates, UUIDs, ULIDs and [enums](IndexedEnum), and they can't be
+///   encrypted. A value can't be bound to a column that is NULL or empty.
+/// - The database has to give back exactly what such a column was set to. A `char` column doesn't, because it adds or
+///   removes spaces. UUIDs and ULIDs are bound in lower case, as Laravel makes them. If PHP has stored some in upper case,
+///   use a `String` for the column.
+/// - `create!` encrypts before the row exists. A key that the database counts up isn't known then, so use a `Ulid` or
+///   `Uuid`, or give the row its key.
+/// - A query for a few columns has to select the ones that a value is bound to as well.
+/// - `insert`, `upsert` and updates with a query don't know the row, so they need [`Secret::for_row`].
+/// - **An update with a query that changes one of the other columns leaves the encrypted value behind, and then it can't
+///   be read any more.** The same goes for `increment` on such a column if the model is out of date. Load the models, and
+///   set the column with `update!`.
+/// - If you add, change or remove a binding, the values from before can't be read any more.
+///
+/// The binding is one of CipherSweet's, so PHP can read the values if its row is configured in the same way:
+///
+/// | Here, on the column `email` | In PHP |
+/// | --- | --- |
+/// | `bind = "id"` | `setAadSourceField('email', new AAD(['id'], ['table=patients;field=email']))` |
+/// | `bind(clinic, id)` | the same with `['clinic', 'id']` |
+/// | `aad = "context"` | the same with `[]`: the names of the table and the column, but not the row |
+/// | `bind = "id", aad = "fields"` | `setAadSourceField('email', new AAD(['id']))` |
+/// | `bind = "id", aad = "raw"` | `setAadSourceField('email', 'id')` |
+/// | `literal = "v2", aad = "raw"` | `setAadSourceField('email', AAD::literal('v2'))` |
+///
+/// PHP also has settings for a whole row, and then **every** encrypted column needs the attribute here. With
+/// `setAutoBindContext(true)` that is `aad = "context"`, with `setPrimaryKeyColumnName('id')` it's
+/// `bind = "id", aad = "fields"`, and with both it's `bind = "id"`.
+///
+/// `bind` takes the names of fields, and `literal = "v2"` adds a fixed text to any form but `raw`. The names of the
+/// columns are a part of the binding, except with `raw`. When you rename one, set the old name with
+/// `bind(id = "old_id")`. For a boolean, the binding has 1 or 0, as PHP reads it from MySQL and SQLite. PHP can't bind
+/// anything to a `false` that it has just set.
+///
 /// # Options of the model
 ///
 /// - `#[waxjack(table = "members")]`: the table's name when its values were encrypted. Keys depend on it, so set
@@ -197,12 +279,14 @@ pub use laravel_waxjack_engine as engine;
 ///
 /// - `#[encrypted(column = "mail")]`: the column's name when its values were encrypted. Set it when you rename the
 ///   column.
+/// - `bind`, `aad` and `literal`: what its values are bound to. See above.
 pub use laravel_waxjack_macros::Waxjack;
 
+pub use bound::{BoundSpec, RowValue};
 pub use column::ColumnSpec;
 pub use config::{BackendName, KeyFileFormat, ProviderName, UnknownName, WaxjackConfig};
 pub use covered::IndexedEnum;
-pub use fill::{IntoPlain, Secret, secret};
+pub use fill::{IntoPlain, Secret, SecretForRow, secret};
 pub use keys::{KeyProvider, key_ring};
 pub use model::Waxjack;
 pub use plaintext::Plaintext;
@@ -218,7 +302,8 @@ pub use value::{Ciphered, Sealed};
 pub mod __private {
     pub use inventory;
 
-    pub use crate::column::Field;
+    pub use crate::bound::{BoundColumn, Patch, canonical, check, is_null, is_tied, source, source_of, take};
+    pub use crate::column::{Field, Source};
     pub use crate::covered::{Covered, Part, alone, is_changed, part};
     pub use crate::index::{Index, IndexColumn, on_text};
     pub use crate::model::{NotEncrypted, Probe, Registration};

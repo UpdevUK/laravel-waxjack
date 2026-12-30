@@ -1,0 +1,29 @@
+error[E0080]: evaluation panicked: a binding has the same name twice
+  --> tests/mistakes/binding_names.rs:12:22
+   |
+12 |     #[encrypted(bind(id, id))]
+   |                      ^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: a binding has the same name twice
+  --> tests/mistakes/binding_names.rs:15:22
+   |
+15 |     #[encrypted(bind(id, town = "id"))]
+   |                      ^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: a name inside a binding of several columns can't be a number, because PHP sorts numbers in another way
+  --> tests/mistakes/binding_names.rs:18:22
+   |
+18 |     #[encrypted(bind(id = "1", town = "1.5e3"))]
+   |                      ^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: a name inside a binding of several columns can't be a number, because PHP sorts numbers in another way
+  --> tests/mistakes/binding_names.rs:33:22
+   |
+33 |     #[encrypted(bind(nine, ten))]
+   |                      ^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: a binding has the same name twice
+  --> tests/mistakes/binding_names.rs:36:22
+   |
+36 |     #[encrypted(bind(other, id = "nine"))]
+   |                      ^^^^^ evaluation of `_` failed here

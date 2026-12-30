@@ -1,4 +1,4 @@
-//! The rule that an indexed value is saved inside a transaction.
+//! The rule that an indexed value is saved inside a transaction, and some bound values too.
 //!
 //! A row and its index rows are written one after the other. When a browser disconnects, the framework drops the
 //! request where it is, and outside a transaction that can leave a row that no search finds.
@@ -12,11 +12,16 @@ use thiserror::Error;
 
 use crate::WaxjackConfig;
 
-/// A write to an indexed column outside a transaction.
+/// A write to an indexed or a bound column outside a transaction.
 #[derive(Debug, Error)]
 #[error(
-    "a blind index depends on `{model}.{column}`, so both must be saved in one transaction. {}. Wrap the write:\n\n    \
-     {transaction}(async |_| {write}.await).await?\n{}",
+    "{}. {}. Wrap the write:\n\n    {transaction}(async |_| {write}.await).await?\n{}",
+    if *.is_bound {
+        format!("`{model}.{column}` is bound to other columns, so its row must stay as it is until the value is saved, \
+                 which takes a transaction")
+    } else {
+        format!("a blind index depends on `{model}.{column}`, so both must be saved in one transaction")
+    },
     if *.is_saved { "The row was saved without one" } else { "Nothing was saved" },
     if *.is_elsewhere { ELSEWHERE } else { "" }
 )]
@@ -26,6 +31,8 @@ pub(crate) struct NoTransaction {
     transaction: String,
     write: String,
     is_saved: bool,
+    /// Whether it's about the columns that the value is bound to, and not about an index.
+    is_bound: bool,
     /// Whether the write could go to another connection than the one in `transaction`.
     is_elsewhere: bool,
 }
@@ -43,6 +50,7 @@ impl NoTransaction {
             transaction: transaction_on(connection),
             write: format!("create!({model} {{ .. }})"),
             is_saved: false,
+            is_bound: false,
             is_elsewhere: db::manager().connection_names().len() > 1,
         }
     }
@@ -71,6 +79,14 @@ impl NoTransaction {
         }
     }
 
+    /// For an update that has to read the columns that the value is bound to.
+    pub(crate) fn on_bound_update<M: Model>(column: &'static str, connection: &Connection) -> Self {
+        Self {
+            is_bound: true,
+            ..Self::on_update::<M>(column, connection)
+        }
+    }
+
     /// For an update that has happened already, because the hooks of the model don't call `before_update`.
     pub(crate) fn after_update<M: Model>(column: &'static str, connection: &Connection) -> Self {
         Self {
@@ -88,10 +104,12 @@ fn transaction_on(connection: &Connection) -> String {
     }
 }
 
-/// Whether the rule applies to the code that runs now.
+/// Whether the code that runs now needs a transaction to save an indexed value.
 pub(crate) fn is_required() -> bool {
-    let config = laravel::config();
-    let is_request = Context::current().is_some_and(|context| context.is_request());
+    laravel::config().section::<WaxjackConfig>().require_transaction && is_checked()
+}
 
-    config.section::<WaxjackConfig>().require_transaction && (config.app.env != Environment::Testing || is_request)
+/// Whether the code that runs now is checked at all. What a test saves itself isn't.
+pub(crate) fn is_checked() -> bool {
+    laravel::config().app.env != Environment::Testing || Context::current().is_some_and(|context| context.is_request())
 }

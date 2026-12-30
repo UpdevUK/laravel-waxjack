@@ -504,8 +504,21 @@ async fn a_new_row_needs_the_columns_that_its_values_are_bound_to() -> laravel::
         .await
         .unwrap_err()
         .to_string();
-        assert!(error.contains("`Patient.clinic_note` is bound to `clinic`"), "{error}");
+        assert!(
+            error.contains("`Patient.clinic_note` is bound to `clinic`, which is empty or isn't set"),
+            "{error}"
+        );
     }
+    let of_no_clinic = Patient::first_or_create(
+        Patient::clinic.is_null(),
+        create!(Patient {
+            id: 1,
+            name: "Rob",
+            clinic_note: secret("a note")
+        }),
+    );
+    let error = of_no_clinic.await.unwrap_err().to_string();
+    assert!(error.contains("comes from a condition without a type"), "{error}");
     assert_eq!(Patient::query().count().await?, 0);
 
     // NULL isn't sealed, so it isn't bound to anything.

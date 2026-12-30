@@ -153,10 +153,6 @@ const NOT_SET: &str = "empty or isn't set. The value is sealed before the row ex
                        another value that the database makes: set it, or use a `Uuid` or `Ulid` key";
 
 impl NoSource {
-    pub(crate) const fn other(&self) -> &'static str {
-        self.other
-    }
-
     /// The same for a row that is about to be created.
     pub(crate) fn in_new_row(self) -> Self {
         Self {

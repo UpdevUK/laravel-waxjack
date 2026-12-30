@@ -20,6 +20,7 @@ support::on_each_database! {
     every_way_to_write_encrypts
     a_value_that_looks_like_a_ciphertext_is_encrypted
     an_untyped_condition_can_not_store_plaintext
+    a_condition_can_store_null
     an_unreadable_column_is_named
     a_column_that_is_not_text_is_named
     a_value_of_a_previous_key_is_replaced_when_it_is_set
@@ -354,7 +355,7 @@ async fn an_untyped_condition_can_not_store_plaintext() -> laravel::Result<()> {
     for (column, result) in [("email", email), ("note", note)] {
         let message = result.unwrap_err().to_string();
         assert!(
-            message.contains(&format!("`User.{column}` would be stored without encryption")),
+            message.contains(&format!("`User.{column}` can't be encrypted")),
             "{message}"
         );
         assert!(!message.contains("plain"), "{message}");
@@ -372,6 +373,30 @@ async fn an_untyped_condition_can_not_store_plaintext() -> laravel::Result<()> {
     )
     .await?;
     assert_eq!(opened(user.id, "email").await?, b"rob@example.com");
+    Ok(())
+}
+
+async fn a_condition_can_store_null() -> laravel::Result<()> {
+    create_users().await?;
+    let values = || {
+        create!(User {
+            email: "rob@example.com",
+            token: vec![]
+        })
+    };
+
+    let error = User::first_or_create(User::name.eq("Rob") & User::note.is_null(), values())
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("For NULL, write `User::note.eq(None)`"), "{error}");
+    assert_eq!(User::query().count().await?, 0);
+
+    for _ in 0..2 {
+        let user = User::first_or_create(User::name.eq("Rob") & User::note.eq(None), values()).await?;
+        assert!(user.note.is_none());
+        assert_eq!(User::query().count().await?, 1);
+    }
     Ok(())
 }
 

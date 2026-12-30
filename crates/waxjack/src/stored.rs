@@ -5,7 +5,7 @@ use zeroize::Zeroizing;
 
 use crate::bound::Tie;
 use crate::column::{Field, NoSource, SourceValue};
-use crate::{Ciphered, ColumnSpec, Plaintext, Sealed};
+use crate::{Ciphered, ColumnSpec, Plaintext, Sealed, bound};
 
 /// An encrypted column as a model holds it: [`Ciphered`], [`Sealed`], or an `Option` of one.
 #[doc(hidden)]
@@ -223,15 +223,18 @@ where
             let Some(tie) = value.tie() else {
                 return Ok(());
             };
+            let sources = sources(draft).map_err(|error| match error.downcast_ref::<bound::Untyped>() {
+                Some(bound::Untyped(other)) => UntypedSource {
+                    model: M::META.name,
+                    column: column.name(),
+                    other,
+                }
+                .into(),
+                None => error,
+            })?;
             let aad = C::FIELD
-                .aad(&sources(draft)?)
+                .aad(&sources)
                 .map_err(|error| match error.downcast_ref::<NoSource>() {
-                    Some(source) if sets_untyped(draft, source.other()) => UntypedSource {
-                        model: M::META.name,
-                        column: column.name(),
-                        other: source.other(),
-                    }
-                    .into(),
                     Some(source) => source.in_new_row().into(),
                     None => error,
                 })?;
@@ -261,9 +264,9 @@ pub(crate) fn sets_untyped<M: Model>(draft: &Draft<M>, column: &str) -> bool {
 /// A value is bound to a column that a new row gets from such a condition.
 #[derive(Debug, Error)]
 #[error(
-    "`{model}.{column}` is bound to `{other}`, and the value for that comes from an untyped condition such as \
-     `col(\"{other}\").eq(..)`, so it can't be read here. Nothing was saved. Write the condition with the column of the \
-     model, as in `{model}::{other}.eq(..)`"
+    "`{model}.{column}` is bound to `{other}`, and the value for that comes from a condition without a type, such as \
+     `is_null()` or `col(\"{other}\").eq(..)`, so it can't be read here. Nothing was saved. Write the condition as \
+     `{model}::{other}.eq(..)`"
 )]
 struct UntypedSource {
     model: &'static str,
@@ -274,9 +277,9 @@ struct UntypedSource {
 /// The framework puts what the condition of a `first_or_create` compares into the new row.
 #[derive(Debug, Error)]
 #[error(
-    "`{model}.{column}` would be stored without encryption, because it comes from an untyped condition such as \
-     `col(\"{column}\").eq(..)`. Nothing was saved. Search by a blind index of the column, and set its value in \
-     `create!`"
+    "`{model}.{column}` can't be encrypted, because its value comes from a condition without a type, such as \
+     `is_null()` or `col(\"{column}\").eq(..)`. Nothing was saved. For NULL, write `{model}::{column}.eq(None)`. For \
+     another value, search by a blind index of the column, and set the value in `create!`"
 )]
 struct Untyped {
     model: &'static str,

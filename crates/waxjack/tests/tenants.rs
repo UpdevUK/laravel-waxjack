@@ -271,7 +271,7 @@ async fn a_row_is_created_for_its_own_tenant_only() -> laravel::Result<()> {
     let untyped = Patient::first_or_create(col("account_id").eq(2), create!(Patient { name: secret("Eve") }));
     assert_error(
         for_tenant(2, untyped).await,
-        &["untyped condition", "Nothing was saved"],
+        &["condition without a type", "Nothing was saved"],
     );
     assert_eq!((stored().await?, index_rows().await?), before);
 

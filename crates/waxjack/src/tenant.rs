@@ -488,8 +488,8 @@ enum Problem {
     #[error("so a new row needs a value for it")]
     Missing,
     #[error(
-        "but its value comes from an untyped condition such as `col(\"..\").eq(..)`, so it can't be read here. Write the \
-         condition with the column of the model"
+        "but its value comes from a condition without a type, such as `col(\"..\").eq(..)`, so it can't be read here. Write \
+         the condition with the column of the model"
     )]
     Untyped,
 }

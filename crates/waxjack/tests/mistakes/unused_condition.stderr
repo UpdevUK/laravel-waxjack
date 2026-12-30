@@ -1,0 +1,16 @@
+error: unused `BlindCondition` that must be used
+  --> tests/mistakes/unused_condition.rs:17:5
+   |
+17 |     User::email_index.matches("rob@example.com").await?;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: a condition does nothing until a query filters by it
+note: the lint level is defined here
+  --> tests/mistakes/unused_condition.rs:1:9
+   |
+ 1 | #![deny(unused_must_use)]
+   |         ^^^^^^^^^^^^^^^
+help: use `let _ = ...` to ignore the resulting value
+   |
+17 |     let _ = User::email_index.matches("rob@example.com").await?;
+   |     +++++++

@@ -208,11 +208,33 @@ pub use laravel_waxjack_engine as engine;
 /// }
 /// ```
 ///
-/// `create!` and `update!` do the rest. If an update changes the clinic, it also encrypts the note again. For that it
-/// reads the row first and locks it, so it needs a transaction, as an update of an indexed value does.
+/// `create!` and `update!` do the rest. If an update changes the clinic, it also encrypts the note again.
+///
+/// The model in memory can be out of date. So an update that changes the clinic or sets the note reads the row first and
+/// locks it, which takes a transaction. A new name doesn't, because it depends on nothing but the key:
+///
+/// ```
+/// # use laravel::db;
+/// # use laravel::model::{model, update};
+/// # use laravel_waxjack::{Ciphered, Waxjack, secret};
+/// # #[model(hooks)]
+/// # #[derive(Waxjack)]
+/// # pub struct Patient {
+/// #     pub id: i64,
+/// #     pub clinic: String,
+/// #     #[serde(skip)] #[encrypted(bind(clinic, id))] pub note: Option<Ciphered<String, PatientNote>>,
+/// # }
+/// # async fn change(mut patient: Patient) -> laravel::Result<()> {
+/// db::transaction(async |_| update!(patient { note: secret("calm") }).await).await?;
+/// # Ok(())
+/// # }
+/// ```
 ///
 /// - The other columns can hold text, integers, booleans, dates, UUIDs, ULIDs and [enums](IndexedEnum), and they can't be
 ///   encrypted. A value can't be bound to a column that is NULL or empty.
+/// - The database has to give back exactly what such a column was set to. A `char` column doesn't, because it adds or
+///   removes spaces. UUIDs and ULIDs are bound in lower case, as Laravel makes them. If PHP has stored some in upper case,
+///   use a `String` for the column.
 /// - `create!` encrypts before the row exists. A key that the database counts up isn't known then, so use a `Ulid` or
 ///   `Uuid`, or give the row its key.
 /// - A query for a few columns has to select the ones that a value is bound to as well.
@@ -224,13 +246,18 @@ pub use laravel_waxjack_engine as engine;
 ///
 /// The binding is one of CipherSweet's, so PHP can read the values if its row is configured in the same way:
 ///
-/// | Here | In PHP |
+/// | Here, on the column `email` | In PHP |
 /// | --- | --- |
-/// | `bind = "id"` | `setAutoBindContext(true)` and `setPrimaryKeyColumnName('id')` |
-/// | `aad = "context"` | `setAutoBindContext(true)`: the names of the table and the column, but not the row |
-/// | `bind = "id", aad = "fields"` | `setPrimaryKeyColumnName('id')`, or `new AAD(['id'])` |
+/// | `bind = "id"` | `setAadSourceField('email', new AAD(['id'], ['table=patients;field=email']))` |
+/// | `bind(clinic, id)` | the same with `['clinic', 'id']` |
+/// | `aad = "context"` | the same with `[]`: the names of the table and the column, but not the row |
+/// | `bind = "id", aad = "fields"` | `setAadSourceField('email', new AAD(['id']))` |
 /// | `bind = "id", aad = "raw"` | `setAadSourceField('email', 'id')` |
 /// | `literal = "v2", aad = "raw"` | `setAadSourceField('email', AAD::literal('v2'))` |
+///
+/// PHP also has settings for a whole row, and then **every** encrypted column needs the attribute here. With
+/// `setAutoBindContext(true)` that is `aad = "context"`, with `setPrimaryKeyColumnName('id')` it's
+/// `bind = "id", aad = "fields"`, and with both it's `bind = "id"`.
 ///
 /// `bind` takes the names of fields, and `literal = "v2"` adds a fixed text to any form but `raw`. The names of the
 /// columns are a part of the binding, except with `raw`. When you rename one, set the old name with

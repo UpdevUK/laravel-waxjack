@@ -16,7 +16,7 @@ error: name the keys in parentheses, as in `leaves(ssn, contact.phone)`
 24 |     NoList { leaves = "ssn" }
    |              ^^^^^^
 
-error: name the keys, as in `leaves(ssn, contact.phone)`
+error: name the keys in parentheses, as in `leaves(ssn, contact.phone)`
   --> tests/mistakes/json_keys.rs:25:14
    |
 25 |     NoKeys { leaves() }
@@ -28,86 +28,128 @@ error: this option is given twice
 26 |     TwoLists { leaves(ssn), leaves(age) }
    |                             ^^^^^^
 
-error: this key is listed already
-  --> tests/mistakes/json_keys.rs:27:49
+error: name the keys in parentheses, as in `clear(theme, contact.city)`
+  --> tests/mistakes/json_keys.rs:27:32
    |
-27 |     ListedTwice { leaves(ssn, age = int), clear(ssn) }
+27 |     NoClearKeys { leaves(ssn), clear() }
+   |                                ^^^^^^^
+
+error: this option is given twice
+  --> tests/mistakes/json_keys.rs:28:48
+   |
+28 |     TwoClearLists { leaves(ssn), clear(theme), clear(age) }
+   |                                                ^^^^^
+
+error: this key is listed already
+  --> tests/mistakes/json_keys.rs:29:49
+   |
+29 |     ListedTwice { leaves(ssn, age = int), clear(ssn) }
    |                                                 ^^^
 
 error: this key is listed already
-  --> tests/mistakes/json_keys.rs:28:37
+  --> tests/mistakes/json_keys.rs:30:37
    |
-28 |     SamePosition { leaves(codes[5], codes["5"]) }
+30 |     SamePosition { leaves(codes[5], codes["5"]) }
    |                                     ^^^^^
 
-error: one of the listed keys is inside another, so it isn't clear what happens to it; list the keys next to it one by one
-  --> tests/mistakes/json_keys.rs:29:43
+error: this key is listed already
+  --> tests/mistakes/json_keys.rs:31:33
    |
-29 |     Inside { leaves(contact.phone), clear(contact) }
+31 |     EachTwice { leaves(tags[*], tags[*] = int) }
+   |                                 ^^^^
+
+error: one of the listed keys is inside another, so it isn't clear what happens to it; list the keys next to it one by one
+  --> tests/mistakes/json_keys.rs:32:43
+   |
+32 |     Inside { leaves(contact.phone), clear(contact) }
    |                                           ^^^^^^^
 
 error: write a path without quotes, as in `contact.phone`; for one key with this name, write it in brackets, as in `["home.phone"]`
-  --> tests/mistakes/json_keys.rs:30:25
+  --> tests/mistakes/json_keys.rs:33:25
    |
-30 |     PathAsText { leaves("contact.phone") }
+33 |     PathAsText { leaves("contact.phone") }
    |                         ^^^^^^^^^^^^^^^
 
 error: write a path without quotes, as in `contact.phone`; for one key with this name, write it in brackets, as in `["home.phone"]`
-  --> tests/mistakes/json_keys.rs:31:24
+  --> tests/mistakes/json_keys.rs:34:24
    |
-31 |     ArrowPath { leaves("contact->phone") }
+34 |     ArrowPath { leaves("contact->phone") }
    |                        ^^^^^^^^^^^^^^^^
 
-error: expected `text`, `int`, `float` or `bool`
-  --> tests/mistakes/json_keys.rs:32:32
+error: write a path without quotes, as in `contact.phone`; for one key with this name, write it in brackets, as in `["home.phone"]`
+  --> tests/mistakes/json_keys.rs:35:29
    |
-32 |     UnknownType { leaves(age = integer) }
+35 |     PositionAsText { leaves("tags[0]") }
+   |                             ^^^^^^^^^
+
+error: expected `.`, `[`, `=` or `,`; a key that isn't a Rust name goes into quotes, as in `"first-name"`, and a type is written as in `age = int`
+  --> tests/mistakes/json_keys.rs:36:30
+   |
+36 |     NoRustName { leaves(first-name) }
+   |                              ^
+
+error: expected `.`, `[`, `=` or `,`; a key that isn't a Rust name goes into quotes, as in `"first-name"`, and a type is written as in `age = int`
+  --> tests/mistakes/json_keys.rs:37:30
+   |
+37 |     TypeAsInRust { leaves(age: int) }
+   |                              ^
+
+error: expected `.`, `[`, `=` or `,`; a key that isn't a Rust name goes into quotes, as in `"first-name"`, and a type is written as in `age = int`
+  --> tests/mistakes/json_keys.rs:38:26
+   |
+38 |     NoComma { leaves(ssn age) }
+   |                          ^^^
+
+error: expected `text`, `int`, `float` or `bool`
+  --> tests/mistakes/json_keys.rs:39:32
+   |
+39 |     UnknownType { leaves(age = integer) }
    |                                ^^^^^^^
 
 error: expected `text`, `int`, `float` or `bool`
-  --> tests/mistakes/json_keys.rs:33:27
+  --> tests/mistakes/json_keys.rs:40:27
    |
-33 |     NoType { leaves(age = "int") }
+40 |     NoType { leaves(age = "int") }
    |                           ^^^^^
 
 error: a key that isn't encrypted has no type
-  --> tests/mistakes/json_keys.rs:34:33
+  --> tests/mistakes/json_keys.rs:41:33
    |
-34 |     TypeOfClear { clear(theme = text), leaves(ssn) }
+41 |     TypeOfClear { clear(theme = text), leaves(ssn) }
    |                                 ^^^^
 
 error: expected a position such as `[0]`, `[*]` for all of them, or a key such as `["home.phone"]`
-  --> tests/mistakes/json_keys.rs:35:30
+  --> tests/mistakes/json_keys.rs:42:30
    |
-35 |     NoPosition { leaves(tags[first]) }
+42 |     NoPosition { leaves(tags[first]) }
    |                              ^^^^^
 
 error: a position is a number from 0, as in `tags[0]`
-  --> tests/mistakes/json_keys.rs:36:36
+  --> tests/mistakes/json_keys.rs:43:36
    |
-36 |     NegativePosition { leaves(tags[-1]) }
+43 |     NegativePosition { leaves(tags[-1]) }
    |                                    ^
 
 error: expected `]`
-  --> tests/mistakes/json_keys.rs:37:33
+  --> tests/mistakes/json_keys.rs:44:33
    |
-37 |     TwoPositions { leaves(tags[0, 1]) }
+44 |     TwoPositions { leaves(tags[0, 1]) }
    |                                 ^
 
 error: expected a key, as in `contact.phone` or `tags[0].name`
-  --> tests/mistakes/json_keys.rs:38:26
+  --> tests/mistakes/json_keys.rs:45:26
    |
-38 |     NoStep { leaves(tags.0) }
+45 |     NoStep { leaves(tags.0) }
    |                          ^
 
 error: expected a key, as in `contact.phone` or `tags[0].name`
-  --> tests/mistakes/json_keys.rs:39:20
+  --> tests/mistakes/json_keys.rs:46:20
    |
-39 |     NoKey { leaves(= int) }
+46 |     NoKey { leaves(= int) }
    |                    ^
 
 error: expected `column = ".."`, `bind = ".."`, `bind(..)`, `aad = ".."`, `literal = ".."`, `leaves(..)`, `clear(..)` or `strict`
-  --> tests/mistakes/json_keys.rs:40:32
+  --> tests/mistakes/json_keys.rs:47:32
    |
-40 |     OtherOption { leaves(ssn), hidden(theme) }
+47 |     OtherOption { leaves(ssn), hidden(theme) }
    |                                ^^^^^^

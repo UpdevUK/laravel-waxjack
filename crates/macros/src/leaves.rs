@@ -91,13 +91,18 @@ fn read_keys(option: &mut Option<Vec<Key>>, meta: &ParseNestedMeta<'_>, are_leav
     if option.is_some() {
         return Err(meta.error("this option is given twice"));
     }
+    let example = if are_leaves {
+        "name the keys in parentheses, as in `leaves(ssn, contact.phone)`"
+    } else {
+        "name the keys in parentheses, as in `clear(theme, contact.city)`"
+    };
     if !meta.input.peek(token::Paren) {
-        return Err(meta.error("name the keys in parentheses, as in `leaves(ssn, contact.phone)`"));
+        return Err(meta.error(example));
     }
     let content;
     parenthesized!(content in meta.input);
     if content.is_empty() {
-        return Err(meta.error("name the keys, as in `leaves(ssn, contact.phone)`"));
+        return Err(meta.error(example));
     }
     let keys = Punctuated::<Key, Token![,]>::parse_terminated(&content)?;
     let keys = keys.into_iter().map(|key| match &key.kind {
@@ -124,6 +129,12 @@ impl Parse for Key {
                 continue;
             }
             if !steps.is_empty() {
+                if !input.peek(Token![.]) {
+                    return Err(input.error(
+                        "expected `.`, `[`, `=` or `,`; a key that isn't a Rust name goes into quotes, as in \
+                         `\"first-name\"`, and a type is written as in `age = int`",
+                    ));
+                }
                 input.parse::<Token![.]>()?;
             }
             if input.peek(LitStr) {

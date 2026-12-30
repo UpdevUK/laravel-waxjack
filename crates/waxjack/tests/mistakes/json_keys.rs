@@ -24,11 +24,18 @@ columns! {
     NoList { leaves = "ssn" }
     NoKeys { leaves() }
     TwoLists { leaves(ssn), leaves(age) }
+    NoClearKeys { leaves(ssn), clear() }
+    TwoClearLists { leaves(ssn), clear(theme), clear(age) }
     ListedTwice { leaves(ssn, age = int), clear(ssn) }
     SamePosition { leaves(codes[5], codes["5"]) }
+    EachTwice { leaves(tags[*], tags[*] = int) }
     Inside { leaves(contact.phone), clear(contact) }
     PathAsText { leaves("contact.phone") }
     ArrowPath { leaves("contact->phone") }
+    PositionAsText { leaves("tags[0]") }
+    NoRustName { leaves(first-name) }
+    TypeAsInRust { leaves(age: int) }
+    NoComma { leaves(ssn age) }
     UnknownType { leaves(age = integer) }
     NoType { leaves(age = "int") }
     TypeOfClear { clear(theme = text), leaves(ssn) }

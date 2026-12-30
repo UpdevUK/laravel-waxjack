@@ -156,6 +156,15 @@ pub struct Device {
     pub serial: Ciphered<String, DeviceSerial>,
 }
 
+/// Its name has 32 characters, and so could be a key.
+#[model(hooks)]
+#[derive(Waxjack)]
+pub struct OrganisationMembershipInvitation {
+    pub id: i64,
+    #[serde(skip)]
+    pub email: Ciphered<String, InvitationEmail>,
+}
+
 #[model(hooks)]
 #[derive(Waxjack)]
 #[waxjack(shared_with_php, blind_indexes = "php_indexes")]
@@ -550,6 +559,7 @@ async fn a_column_that_is_not_text_stops_the_run() -> laravel::Result<()> {
     // The other model could be encrypted, but nothing is changed if one of them can't be.
     let text = run("encrypt Contact User", 1).await;
     assert!(text.contains("`users.age` can't hold encrypted values"), "{text}");
+    assert!(text.contains("`table.text(\"age\").nullable().change()`"), "{text}");
     assert!(text.contains("Nothing was changed"), "{text}");
     let email: Option<String> = db::table("users").value("email").await?;
     assert_eq!(email.unwrap(), "rob@example.com");
@@ -563,6 +573,7 @@ async fn a_column_that_is_not_text_stops_the_run() -> laravel::Result<()> {
             .await?;
         let text = run("encrypt User", 1).await;
         assert!(text.contains("its type is `character(200)`"), "{text}");
+        assert!(text.contains("`table.text(\"age\").change()`"), "{text}");
     }
     schema()
         .alter("users", |table| {
@@ -726,6 +737,13 @@ async fn a_run_goes_on_when_the_database_refuses_some_rows() -> laravel::Result<
 
     let text = run("encrypt User", 1).await;
     let summary = "`User`: 50 rows, 25 values encrypted, 50 index rows written, 25 rows left unchanged\n";
+    assert!(text.contains(summary), "{text}");
+
+    // Now nothing is written between them, and yet they aren't in a row.
+    let row = values! { town: "Rye", email: "rob@example.com" };
+    db::table("users").insert(row).await?;
+    let text = run("encrypt User", 1).await;
+    let summary = "`User`: 51 rows, 1 value encrypted, 2 index rows written, 25 rows left unchanged\n";
     assert!(text.contains(summary), "{text}");
     Ok(())
 }
@@ -1932,6 +1950,15 @@ async fn a_key_is_no_argument() -> laravel::Result<()> {
             let text = run(&format!("{command} User {PREVIOUS_KEY}"), 2).await;
             assert!(text.contains("takes no key"), "{text}");
             assert!(!text.contains(PREVIOUS_KEY), "{text}");
+
+            // It can have the name of its backend in front.
+            let text = run(&format!("{command} boring:{PREVIOUS_KEY}"), 2).await;
+            assert!(text.contains("takes no key"), "{text}");
+            assert!(!text.contains(PREVIOUS_KEY), "{text}");
+
+            // Every text of this length could be one.
+            let text = run(&format!("{command} OrganisationMembershipInvitation"), 1).await;
+            assert!(text.contains("there is no table"), "{text}");
         }
         Ok(())
     })
@@ -1960,6 +1987,7 @@ async fn all_models_are_encrypted_by_default() -> laravel::Result<()> {
             ("visitors", &["note"]),
             ("surveys", &["town", "whole", "leaves"]),
             ("devices", &["serial"]),
+            ("organisation_membership_invitations", &["email"]),
         ] {
             connection
                 .schema()
@@ -1977,13 +2005,53 @@ async fn all_models_are_encrypted_by_default() -> laravel::Result<()> {
                 .create(name, |table| blind_indexes(table, KeyType::Integer))
                 .await?;
         }
-        run("encrypt", 0).await;
+        let text = run("encrypt", 0).await;
+        assert!(text.contains("Everything is encrypted with the current key."), "{text}");
         // `note` has an index that belongs to the other model.
         assert_eq!(index_names(1).await?, ["email_index", "note_index", "town_and_email"]);
-        run("check", 0).await;
+        let text = run("check", 0).await;
+        assert!(
+            text.contains("Everything is encrypted with the current key (`"),
+            "{text}"
+        );
+
+        // The others can still need the old key.
+        let text = run("encrypt User Contact", 0).await;
+        assert!(
+            text.contains("`User` and `Contact` are encrypted with the current key."),
+            "{text}"
+        );
+        let text = run("check User", 0).await;
+        assert!(text.contains("`User` is encrypted with the current key (`"), "{text}");
+        assert!(!text.contains("Everything"), "{text}");
         Ok(())
     })
     .await
+}
+
+/// Nobody could read the values any more once the command has ended.
+#[tokio::test]
+async fn a_random_key_encrypts_no_table() -> laravel::Result<()> {
+    for (environment, exit_code) in [("local", 1), ("testing", 0)] {
+        let app = support::configure(support::sqlite())
+            .with_env("WAXJACK_KEY", "")
+            .with_env("WAXJACK_PREVIOUS_KEYS", "")
+            .with_env("WAXJACK_PROVIDER", "random")
+            .with_env("APP_ENV", environment)
+            .create();
+        APP.set(Some(app.clone()));
+
+        app.scope(async || {
+            create_users(&db::default_connection()?).await?;
+            db::table("users").insert(values! { email: "rob@example.com" }).await?;
+            let text = run("encrypt User", exit_code).await;
+            assert_eq!(text.contains("the key is lost when this command ends"), exit_code == 1);
+            assert_eq!(raw_users().await?[0].email == "rob@example.com", exit_code == 1);
+            Ok::<_, laravel::Error>(())
+        })
+        .await?;
+    }
+    Ok(())
 }
 
 /// PHP has written the table with the key of such a file.

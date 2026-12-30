@@ -217,6 +217,7 @@ pub(super) async fn run<M: Waxjack>(
         for judged in page {
             if judged.is_done() {
                 report.rows += 1;
+                refused = 0;
             } else if options.writes {
                 let Judged { key, work } = judged;
                 let work = match work {

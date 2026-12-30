@@ -407,8 +407,9 @@ pub use laravel_waxjack_engine as engine;
 /// are encrypted already, when a column gets a blind index, and when you have [replaced the key](WaxjackConfig).
 ///
 /// A column that gets encrypted has to become a text column first. In a migration, that is
-/// `table.text("age").change()`. A column of bytes is the exception: encrypt its values with code of your own, because
-/// their text doesn't tell which bytes they stand for.
+/// `table.text("age").nullable().change()`, without `nullable` if the column can't be NULL. Drop an index or a unique
+/// index of the column before that. It's no use for ciphertexts, and MySQL refuses it. A column of bytes is an exception:
+/// encrypt its values with code of your own, because their text doesn't tell which bytes they stand for.
 ///
 /// The application can go on while the command runs. `WAXJACK_PLAINTEXT_COLUMNS=users.email` lets it read the rows
 /// that aren't encrypted yet. A search finds a row as soon as the command has done it. A row is written together with its
@@ -427,7 +428,9 @@ pub use laravel_waxjack_engine as engine;
 /// | `--prune-index=email_index` | Deletes the rows of one such index. With `shared_with_php` it's the only way, because the other indexes can be PHP's |
 ///
 /// `laravel waxjack:check User` tells what the command would do, and changes nothing. It succeeds only if nothing is
-/// left to do. Run it before you remove a previous key, and before you add a check constraint with [`is_ciphertext`].
+/// left to do. Run it before you add a check constraint with [`is_ciphertext`], and without a name before you remove a
+/// previous key. By then, no instance may write with that key any more. Don't change the keys of rows while it runs,
+/// because it could miss one that moves.
 ///
 /// - On MySQL and MariaDB, a `text` column holds a value of up to 49,000 bytes, because the ciphertext is longer. Use
 ///   `table.medium_text(..)` for more.

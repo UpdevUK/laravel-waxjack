@@ -26,8 +26,9 @@ pub(super) async fn obstacles<M: Waxjack>(connection: &Connection) -> laravel::R
             None => obstacles.push(format!("`{table}` has no column `{column}`")),
             Some(found) if !holds_text(&found.type_name, json.is_some()) => obstacles.push(format!(
                 "`{table}.{column}` can't hold encrypted values, because its type is `{}`. Change it in a migration \
-                 first: `table.text(\"{column}\").change()`",
-                found.type_name
+                 first: `table.text(\"{column}\"){}.change()`",
+                found.type_name,
+                if found.nullable { ".nullable()" } else { "" }
             )),
             Some(_) => {}
         }

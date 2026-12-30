@@ -8,14 +8,15 @@ mod table;
 
 use std::fmt;
 
+use laravel::config::app::Environment;
 use laravel::console::{Console, command};
 use thiserror::Error;
 
 use self::pass::{End, Options, Report};
 use self::prune::Pruned;
 use crate::engine::RootKey;
-use crate::key_ring;
 use crate::model::Registration;
+use crate::{ProviderName, WaxjackConfig, key_ring};
 
 pub use self::row::AnyColumn;
 #[cfg(test)]
@@ -52,6 +53,7 @@ async fn encrypt(
     prune_index: Vec<String>,
     console: &mut Console,
 ) -> laravel::Result<u8> {
+    let is_all = models.is_empty();
     let models = match select(&models) {
         Ok(models) => models,
         Err(misuse) => return Ok(misuse.report(console)),
@@ -62,6 +64,13 @@ async fn encrypt(
     };
     if let Err(misuse) = prunes.check(&models) {
         return Ok(misuse.report(console));
+    }
+    if is_key_lost() {
+        console.error(
+            "With `WAXJACK_PROVIDER=random` the key is lost when this command ends, and nothing could read the values \
+             any more. Nothing was changed.",
+        );
+        return Ok(1);
     }
     // Every model, before the first one is changed.
     if !is_ready(&models, console).await? {
@@ -82,7 +91,7 @@ async fn encrypt(
     prunes.run(&models, console).await?;
 
     if is_clean {
-        console.success("Everything is encrypted with the current key.");
+        console.success(format!("{} with the current key.", encrypted(&models, is_all)));
         Ok(0)
     } else {
         console.error("Some rows were left unchanged. Correct them, and run the command again.");
@@ -92,14 +101,15 @@ async fn encrypt(
 
 /// Check that existing rows are encrypted with the current key and that their blind indexes are up to date.
 ///
-/// It changes nothing. It succeeds only if `waxjack:encrypt` has nothing left to do, so run it before you remove a
-/// previous key.
+/// It changes nothing. It succeeds only if `waxjack:encrypt` has nothing left to do. Run it for all models before you
+/// remove a previous key.
 #[command("waxjack:check")]
 async fn check(
     /// The names of the models, such as `User`, or of their tables. Without one, all models are checked.
     models: Vec<String>,
     console: &mut Console,
 ) -> laravel::Result<u8> {
+    let is_all = models.is_empty();
     let models = match select(&models) {
         Ok(models) => models,
         Err(misuse) => return Ok(misuse.report(console)),
@@ -128,7 +138,10 @@ async fn check(
     Ok(match outcome {
         Outcome::Clean => {
             let key = key_ring()?.current().key().id();
-            console.success(format!("Everything is encrypted with the current key (`{key}`)."));
+            console.success(format!(
+                "{} with the current key (`{key}`).",
+                encrypted(&models, is_all)
+            ));
             0
         }
         Outcome::Unreadable => {
@@ -140,6 +153,26 @@ async fn check(
 }
 
 type Model = &'static Registration;
+
+/// Whether nobody can read what this process encrypts. A test can run the command inside the application's own process.
+fn is_key_lost() -> bool {
+    let config = laravel::config();
+
+    config.section::<WaxjackConfig>().provider == ProviderName::Random && config.app.env != Environment::Testing
+}
+
+/// What can be said after a run without a problem.
+fn encrypted(models: &[Model], is_all: bool) -> String {
+    if is_all {
+        return "Everything is encrypted".to_owned();
+    }
+    let names: Vec<_> = models.iter().map(|model| format!("`{}`", model.model)).collect();
+
+    match &names[..] {
+        [name] => format!("{name} is encrypted"),
+        names => format!("{} are encrypted", names.join(" and ")),
+    }
+}
 
 /// Arguments that can't be followed.
 #[derive(Debug, Error)]
@@ -186,9 +219,6 @@ impl fmt::Display for Names {
 fn select(names: &[String]) -> Result<Vec<Model>, Misuse> {
     let mut all: Vec<Model> = inventory::iter::<Registration>.into_iter().collect();
     all.sort_by_key(|model| (model.model, model.table));
-    if names.iter().any(|name| RootKey::parse(name).is_ok()) {
-        return Err(Misuse::Key);
-    }
     if all.is_empty() {
         return Err(Misuse::NoModels);
     }
@@ -211,12 +241,24 @@ fn select(names: &[String]) -> Result<Vec<Model>, Misuse> {
                     selected.push(model);
                 }
             }
+            // Every text of 32 characters is a key.
+            [] if is_key(name) => return Err(Misuse::Key),
             [] => return Err(Misuse::Unknown(name.clone(), Names(all))),
             _ => return Err(Misuse::Ambiguous(name.clone(), Names(all))),
         }
     }
 
     Ok(selected)
+}
+
+/// Whether an argument is a key, as `WAXJACK_KEY` or `WAXJACK_PREVIOUS_KEYS` has it.
+fn is_key(argument: &str) -> bool {
+    let without_backend = argument.split_once(':').map(|(_, key)| key);
+
+    [Some(argument), without_backend]
+        .into_iter()
+        .flatten()
+        .any(|key| RootKey::parse(key).is_ok())
 }
 
 /// Whether nothing stands in the way of a run. If something does, it says what.

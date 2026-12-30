@@ -18,6 +18,7 @@ support::on_each_database! {
     a_sealed_value_opens_on_request
     a_nullable_column_takes_a_secret
     every_way_to_write_encrypts
+    a_value_that_looks_like_a_ciphertext_is_encrypted
     an_untyped_condition_can_not_store_plaintext
     an_unreadable_column_is_named
     a_column_that_is_not_text_is_named
@@ -317,6 +318,18 @@ async fn every_way_to_write_encrypts() -> laravel::Result<()> {
     assert_eq!(opened(id("two").await?, "email").await?, b"query@example.com");
     assert_eq!(opened(id("two").await?, "age").await?, 7_i64.to_le_bytes());
     assert_eq!(opened(id("one").await?, "email").await?, b"changed@example.com");
+    Ok(())
+}
+
+async fn a_value_that_looks_like_a_ciphertext_is_encrypted() -> laravel::Result<()> {
+    create_users().await?;
+    let mut user = User::factory().create().await?;
+    let stored: String = db::table("users").value("email").await?.unwrap();
+
+    update!(user { email: &stored }).await?;
+
+    assert_eq!(opened(user.id, "email").await?, stored.as_bytes());
+    assert_eq!(*User::find_or_fail(user.id).await?.email, stored);
     Ok(())
 }
 

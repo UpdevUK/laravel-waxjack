@@ -398,9 +398,21 @@ async fn transactions_that_change_different_columns_leave_the_right_index() -> l
     });
     let (first, second) = tokio::join!(first, second);
     first?;
-    second?;
+    let last = match second {
+        // Since version 11.6 it refuses to change a row that is newer than what the transaction has read.
+        Err(error)
+            if db::default_connection()?.driver() == Driver::MariaDb
+                && format!("{error:#}").contains("has changed since last read") =>
+        {
+            r#""0100000000000000ZQ==""#
+        }
+        result => {
+            result?;
+            r#""0100000000000000bQ==""#
+        }
+    };
 
-    let expected = last_and_first(r#""0100000000000000bQ==""#, r#""0300000000000000Wm9l""#)?;
+    let expected = last_and_first(last, r#""0300000000000000Wm9l""#)?;
     assert_eq!(value_of(id, "last_and_first").await?, expected);
     Ok(())
 }

@@ -37,6 +37,8 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       - run: cargo doc --workspace --no-deps --all-features --locked
+      # Builds what crates.io would get. The framework doesn't build without a database.
+      - run: cargo package --workspace --features laravel-waxjack/database-sqlite --locked
 
   test:
     name: Tests

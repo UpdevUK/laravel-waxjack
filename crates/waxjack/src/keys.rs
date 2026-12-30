@@ -399,8 +399,8 @@ enum SetupError {
 
     #[error(
         "`WAXJACK_KEY` isn't set: run `laravel waxjack:generate-key`, or name a key file with \
-         `WAXJACK_PROVIDER=file` and `WAXJACK_FILE_PATH`. If PHP has encrypted the tables, don't make a new key: set \
-         `WAXJACK_KEY` to the value of `CIPHERSWEET_KEY`"
+         `WAXJACK_PROVIDER=file` and `WAXJACK_FILE_PATH`. If the tables hold encrypted values already, don't make a new \
+         key: set `WAXJACK_KEY` to the one that encrypted them, which PHP has in `CIPHERSWEET_KEY`"
     )]
     NoKey,
     #[error("`WAXJACK_KEY` can't be used: {0}")]

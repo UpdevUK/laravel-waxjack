@@ -352,6 +352,11 @@ async fn a_column_that_is_not_listed_must_be_encrypted() -> laravel::Result<()> 
     let log = with_plaintext("users.email", async || {
         let error = User::query().first().await.unwrap_err();
         assert!(has(&error, &OpenError::NotCiphertext), "{error:?}");
+        assert!(
+            format!("{error:#}")
+                .contains("can't read `User.age`. If its table is still being encrypted, add `users.age` to"),
+            "{error:#}"
+        );
         Ok(())
     })
     .await?;

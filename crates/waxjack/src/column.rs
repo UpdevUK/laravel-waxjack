@@ -99,6 +99,18 @@ struct Unreadable<E: std::error::Error + 'static> {
     source: E,
 }
 
+/// The application reads a column that isn't encrypted, or not for every row yet.
+#[derive(Debug, Error)]
+#[error(
+    "can't read {name}. If its table is still being encrypted, add `{table}.{column}` to `WAXJACK_PLAINTEXT_COLUMNS`"
+)]
+struct NotEncryptedYet {
+    name: ColumnName,
+    table: &'static str,
+    column: &'static str,
+    source: OpenError,
+}
+
 /// A value that is bound to other columns doesn't open with the values that these have.
 #[derive(Debug, Error)]
 #[error(
@@ -406,7 +418,17 @@ impl Field {
     }
 
     pub(crate) fn open<T: Plaintext>(&self, ring: &KeyRing, text: &str, aad: &[u8]) -> laravel::Result<Opened<T>> {
-        self.open_with(ring, text, aad).map_err(|error| self.explain(error))
+        self.open_with(ring, text, aad)
+            .map_err(|error| match error.downcast_ref() {
+                Some(source @ OpenError::NotCiphertext) if !plaintext::is_listed(self) => NotEncryptedYet {
+                    name: self.name(),
+                    table: self.table,
+                    column: self.column,
+                    source: source.clone(),
+                }
+                .into(),
+                _ => self.explain(error),
+            })
     }
 
     fn explain(&self, error: laravel::Error) -> laravel::Error {

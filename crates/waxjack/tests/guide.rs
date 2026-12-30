@@ -71,6 +71,10 @@ mod quick_start {
     pub async fn find(email: &str) -> laravel::Result<Option<Customer>> {
         Customer::email_index.first(Customer::query(), email).await
     }
+
+    pub async fn remove(customer: Customer) -> laravel::Result<()> {
+        db::transaction(async |_| customer.delete().await).await
+    }
 }
 
 /// `docs/guide.md`
@@ -593,8 +597,14 @@ async fn the_quick_start_works() -> laravel::Result<()> {
     let found = quick_start::find("ANN@example.com").await?.unwrap();
     assert_eq!((found.id, &**found.email), (customer.id, "ann@example.com"));
     assert_eq!(found.phone.as_deref().map(String::as_str), Some("01632 960001"));
+    assert_eq!(found.email.as_str(), "ann@example.com");
+    assert_eq!(format!("{:?}", found.email), "Ciphered(..)");
     let stored: String = db::table("customers").value("email").await?.unwrap();
     assert!(stored.starts_with("nacl:"));
+
+    quick_start::remove(found).await?;
+    assert_eq!(db::table("customers").count().await?, 0);
+    assert_eq!(db::table("blind_indexes").count().await?, 0);
     Ok(())
 }
 

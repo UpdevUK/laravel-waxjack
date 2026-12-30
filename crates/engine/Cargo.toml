@@ -1,12 +1,15 @@
 [package]
 name = "laravel-waxjack-engine"
-description = "The encryption and blind index formats of CipherSweet, without a framework"
+description = "The encryption and blind indexes of Waxjack, without the framework. Compatible with the formats of CipherSweet"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-publish.workspace = true
+keywords = ["encryption", "blind-index", "searchable", "database"]
+categories = ["cryptography", "database"]
+readme = "README.md"
+include = ["src", "testdata", "README.md", "LICENSE.md"]
 
 [dependencies]
 aes = { version = "0.9", features = ["zeroize"] }

@@ -173,10 +173,10 @@ async fn without_a_usable_key_the_application_starts_and_reports_it() {
     let cases = [
         (configure([]), "`WAXJACK_KEY` isn't set"),
         (configure([("WAXJACK_KEY", "")]), "`WAXJACK_KEY` isn't set"),
-        // A new key couldn't read what PHP has encrypted.
+        // A new key couldn't read what the old one or PHP has encrypted.
         (
             configure([("CIPHERSWEET_KEY", KEY)]),
-            "don't make a new key: set `WAXJACK_KEY` to the value of `CIPHERSWEET_KEY`",
+            "don't make a new key: set `WAXJACK_KEY` to the one that encrypted them, which PHP has in `CIPHERSWEET_KEY`",
         ),
         (configure([("WAXJACK_KEY", "too-short")]), "`WAXJACK_KEY` can't be used"),
     ];

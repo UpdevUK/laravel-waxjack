@@ -2408,6 +2408,7 @@ dependencies = [
  "laravel-rust",
  "laravel-waxjack-engine",
  "laravel-waxjack-macros",
+ "tokio",
 ]
 
 [[package]]

@@ -13,6 +13,13 @@ laravel = { package = "laravel-rust", version = "0.7", default-features = false,
 laravel-waxjack-engine.workspace = true
 laravel-waxjack-macros.workspace = true
 
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt"] }
+
+[[test]]
+name = "schema"
+required-features = ["database-sqlite"]
+
 # The application picks its database. A default here would be forced on every application, because Cargo unifies
 # features.
 [features]

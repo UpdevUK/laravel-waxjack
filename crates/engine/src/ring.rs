@@ -144,6 +144,15 @@ impl KeyRing {
             || self.has_damaged_prefix(trimmed)
     }
 
+    /// The prefix of a value that looks like the ciphertext of a backend that isn't known. It can be plaintext after all.
+    /// [`Self::open`] calls it [`OpenError::UnknownPrefix`].
+    pub fn unknown_prefix<'t>(&self, text: &'t str) -> Option<&'t str> {
+        let trimmed = trim(text);
+        let is_known = self.known_prefixes().any(|prefix| trimmed.starts_with(prefix));
+
+        if is_known { None } else { unknown_prefix(trimmed) }
+    }
+
     /// Encrypts a value of a column with the current suite. `aad` comes from [`Binding::encode`](crate::Binding).
     ///
     /// # Errors

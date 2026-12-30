@@ -11,8 +11,9 @@ use thiserror::Error;
 
 use super::row::{Line, Plan, RowKey};
 use crate::Waxjack;
-use crate::column::{ColumnName, Form};
+use crate::column::ColumnName;
 use crate::index::{Entry, Input};
+use crate::reader::Form;
 use crate::upkeep::{self, Leftovers};
 
 /// How many rows are read at once.
@@ -87,7 +88,7 @@ impl Report {
                     match found.form {
                         _ if found.is_null_of_php() => self.nulls += 1,
                         Some(Form::Plaintext) => self.plaintext += 1,
-                        Some(Form::Previous) => self.previous += 1,
+                        Some(Form::Previous | Form::Misplaced) => self.previous += 1,
                         Some(Form::Current) | None => {}
                     }
                 }

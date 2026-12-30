@@ -13,6 +13,7 @@ mod lookup;
 mod model;
 mod plaintext;
 mod provider;
+mod reader;
 mod rules;
 mod schema;
 mod search;

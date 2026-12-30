@@ -10,13 +10,14 @@ use thiserror::Error;
 use zeroize::Zeroizing;
 
 use crate::bound::{self, Tie};
-use crate::column::{ColumnName, Field, Form, Recognized};
+use crate::column::{ColumnName, Field, Recognized};
 use crate::covered::Covered;
 use crate::engine::OpenError;
 use crate::index::{Index, IndexColumn, Input};
+use crate::reader::{Form, Reader};
 use crate::stored::Stored;
 use crate::value::Ciphered;
-use crate::{ColumnSpec, Waxjack};
+use crate::{ColumnSpec, Waxjack, key_ring};
 
 /// An encrypted column of a model, for code that goes through all of them.
 #[doc(hidden)]
@@ -72,7 +73,8 @@ fn find<C: Stored + Send + Sync + 'static>(row: &Row) -> laravel::Result<Found> 
     };
 
     let aad = aad_of(&field, row)?;
-    let Recognized { value, form, sealed } = field.recognize::<<C::Spec as ColumnSpec>::Value>(text, &aad)?;
+    let Recognized { value, form, sealed } =
+        field.recognize::<<C::Spec as ColumnSpec>::Value>(text, &[field.context(&aad)], &[])?;
     let Some(value) = value else {
         return Ok(Found {
             stored,
@@ -136,7 +138,10 @@ fn try_to_open(field: &Field, row: &Row) -> laravel::Result<Vec<Result<(), OpenE
         return Ok(Vec::new());
     };
 
-    field.try_to_open(text, &aad_of(field, row)?)
+    let ring = key_ring()?;
+    let aad = aad_of(field, row)?;
+
+    Ok(field.try_to_open(&Reader::of(&ring, &[field.context(&aad)]), text))
 }
 
 /// The bytes that tie the value of a column to its row.

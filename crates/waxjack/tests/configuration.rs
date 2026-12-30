@@ -1,20 +1,25 @@
 //! The settings, where the keys come from, and which mistakes stop the application.
 #![allow(clippy::unwrap_used, reason = "a failed unwrap fails the test")]
+#![allow(missing_docs, reason = "the model is an example")]
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use laravel::Application;
+use laravel::config::database::ConnectionConfig;
 use laravel::container::Container;
+use laravel::db;
 use laravel::foundation::{ApplicationBuilder, ServiceProvider};
+use laravel::model::{create, model};
+use laravel::testing::MakesConsoleRequests;
 use laravel_waxjack::engine::{
     Backend, Boring, FieldKey, FipsAlgorithms, IndexError, IndexKey, KeyRing, Nacl, OpenError, Place, RootKey,
     SealError, SlowCost, Suite,
 };
 use laravel_waxjack::{
-    BackendName, KeyFileFormat, KeyProvider, ProviderName, TenantKeyProvider, WaxjackConfig, WaxjackServiceProvider,
-    key_ring,
+    BackendName, Ciphered, KeyFileFormat, KeyProvider, KeyType, ProviderName, TenantKeyProvider, Waxjack,
+    WaxjackConfig, WaxjackServiceProvider, blind_indexes, key_ring,
 };
 use zeroize::Zeroizing;
 
@@ -561,6 +566,63 @@ async fn an_application_can_bring_its_own_backend() -> laravel::Result<()> {
     });
     keys(replaced).await?;
     Ok(())
+}
+
+#[model(hooks)]
+#[derive(Waxjack)]
+pub struct User {
+    pub id: i64,
+    #[serde(skip)]
+    #[blind_index(email_index)]
+    pub email: Ciphered<String, UserEmail>,
+}
+
+/// From the first save to the commands, a model works with it as with any other backend.
+#[tokio::test]
+async fn a_model_works_with_a_backend_of_the_application() -> laravel::Result<()> {
+    let mut connection = ConnectionConfig::new("sqlite::memory:");
+    connection.max_connections = 1;
+    let app = with_backend(Own::correct(), |_| {})
+        .with_config(|config, _| {
+            config.database.default = "app".into();
+            config.database.add_connection("app", connection);
+        })
+        .create();
+
+    app.scope(async || {
+        let connection = db::default_connection()?;
+        connection
+            .schema()
+            .create("users", |table| {
+                table.id();
+                table.text("email");
+            })
+            .await?;
+        connection
+            .schema()
+            .create("blind_indexes", |table| blind_indexes(table, KeyType::Integer))
+            .await?;
+        create!(User {
+            email: "rob@example.com"
+        })
+        .await?;
+        db::table("users")
+            .insert(db::values! { email: "ann@example.com" })
+            .await?;
+
+        app.command("waxjack:check User").await.assert_exit_code(1);
+        app.command("waxjack:encrypt User").await.assert_exit_code(0);
+        app.command("waxjack:check User").await.assert_exit_code(0);
+
+        let stored = db::table("users").pluck::<String>("email").await?;
+        assert!(stored.iter().all(|value| value.starts_with("own1:")), "{stored:?}");
+        for email in ["rob@example.com", "ann@example.com"] {
+            let user = User::email_index.first(User::query(), email).await?;
+            assert_eq!(*user.unwrap().email, email);
+        }
+        Ok(())
+    })
+    .await
 }
 
 #[tokio::test]

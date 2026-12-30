@@ -501,7 +501,7 @@ enum Candidate<M: Waxjack> {
 /// The value of each index in a row, by the name of the index.
 type Values = Vec<(&'static str, laravel::Result<Option<Bytes>>)>;
 
-/// What a row has in its indexes. An index whose columns weren't selected has an error.
+/// What a row has in the indexes whose columns a query selects.
 struct Indexed<M: Waxjack> {
     key: M::Key,
     values: Values,
@@ -522,8 +522,10 @@ impl<M: Waxjack> FromRow for Candidate<M> {
 
 impl<M: Waxjack> FromRow for Indexed<M> {
     fn from_row(row: &Row) -> laravel::Result<Self> {
+        let selected = row.column_names();
         let values = M::INDEXES
             .iter()
+            .filter(|index| index.columns.iter().all(|column| selected.contains(&column.column)))
             .map(|index| (index.spec.name, index.value_of(|column| (column.read)(row))));
 
         Ok(Self {

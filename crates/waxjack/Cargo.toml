@@ -58,6 +58,10 @@ name = "encrypt"
 required-features = ["database-sqlite"]
 
 [[test]]
+name = "events"
+required-features = ["database-sqlite"]
+
+[[test]]
 name = "guide"
 required-features = ["database-sqlite"]
 

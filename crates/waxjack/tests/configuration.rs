@@ -125,6 +125,23 @@ fn the_settings_come_from_the_environment() {
     assert_eq!(config.retired_prefixes, ["kms1:"]);
 }
 
+/// The guide says so. Someone who copies them has to see that the key is missing, and not get values with another one.
+#[test]
+fn the_names_of_the_php_package_have_no_effect() {
+    let app = configure([
+        ("CIPHERSWEET_KEY", KEY),
+        ("CIPHERSWEET_BACKEND", "boring"),
+        ("CIPHERSWEET_PROVIDER", "random"),
+        ("CIPHERSWEET_FILE_PATH", "/run/secrets/key"),
+    ])
+    .create();
+    let config = app.config().section::<WaxjackConfig>();
+
+    assert_eq!((&config.key, &config.file_path), (&None, &None));
+    assert_eq!(config.backend, BackendName::Nacl);
+    assert_eq!(config.provider, ProviderName::String);
+}
+
 #[tokio::test]
 async fn unknown_names_stop_the_application() {
     let cases = [

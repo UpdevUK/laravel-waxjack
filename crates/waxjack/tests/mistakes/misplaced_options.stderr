@@ -10,8 +10,20 @@ error: only a `Ciphered` or `Sealed` column takes this attribute
 9 |     #[encrypted(column = "full_name")]
   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-error: this belongs on the model; a column takes `#[encrypted(..)]`
-  --> tests/mistakes/misplaced_options.rs:12:5
+error: only a `Ciphered` or `Sealed` column takes this attribute
+  --> tests/mistakes/misplaced_options.rs:11:5
    |
-12 |     #[waxjack(column = "mail")]
+11 |     #[blind_index(town_index)]
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: this belongs on the model; a column takes `#[encrypted(..)]`
+  --> tests/mistakes/misplaced_options.rs:14:5
+   |
+14 |     #[waxjack(column = "mail")]
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: this belongs on a column; a model takes `#[waxjack(..)]`
+  --> tests/mistakes/misplaced_options.rs:20:1
+   |
+20 | #[blind_index(email_index)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^

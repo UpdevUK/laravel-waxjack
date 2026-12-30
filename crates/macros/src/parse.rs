@@ -3,11 +3,14 @@
 use proc_macro2::{TokenStream, TokenTree};
 use quote::ToTokens;
 use syn::meta::ParseNestedMeta;
+use syn::parse::Parse;
 use syn::punctuated::Punctuated;
 use syn::{
     Attribute, Data, DeriveInput, Error, Field, Fields, GenericArgument, Ident, LitStr, Meta, PathArguments, Result,
     Token, Type, Visibility,
 };
+
+use crate::index::Index;
 
 pub(crate) struct Model<'a> {
     pub(crate) ident: &'a Ident,
@@ -31,6 +34,7 @@ pub(crate) struct Column<'a> {
     pub(crate) value: &'a Type,
     pub(crate) marker: Ident,
     pub(crate) options: ColumnOptions,
+    pub(crate) indexes: Vec<Index>,
 }
 
 #[derive(Default)]
@@ -80,24 +84,43 @@ impl<'a> Model<'a> {
                 errors.push(Error::new_spanned(&column.marker, message));
             }
         }
+        model.check_index_names(&mut errors);
 
         errors.finish(model)
+    }
+}
+
+impl Model<'_> {
+    fn check_index_names(&self, errors: &mut Errors) {
+        let mut names: Vec<String> = Vec::new();
+        for index in self.columns.iter().flat_map(|column| &column.indexes) {
+            let name = index.stored_name();
+            // MySQL also takes `resume` and `résumé` for the same name.
+            if name.len() > 255 || !name.bytes().all(|byte| byte == b' ' || byte.is_ascii_graphic()) {
+                let message = "the name of an index has at most 255 characters, and all of them are ASCII";
+                errors.push(Error::new(index.name.span(), message));
+            }
+            if names.iter().any(|other| other.eq_ignore_ascii_case(&name)) {
+                let message = "another index of this model has this name already, and MySQL compares them without case";
+                errors.push(Error::new(index.name.span(), message));
+            }
+            names.push(name);
+        }
     }
 }
 
 impl ModelOptions {
     fn parse(attributes: &[Attribute]) -> Result<Self> {
         let mut options = Self::default();
-        refuse(
-            attributes,
-            "encrypted",
-            "this belongs on a column; a model takes `#[waxjack(..)]`",
-        )?;
+        for name in ["encrypted", "blind_index"] {
+            let message = "this belongs on a column; a model takes `#[waxjack(..)]`";
+            refuse(attributes, name, message)?;
+        }
         each_option(attributes, "waxjack", |meta| {
             if meta.path.is_ident("table") {
-                set(&mut options.table, &meta)
+                set_text(&mut options.table, &meta)
             } else if meta.path.is_ident("blind_indexes") {
-                set(&mut options.blind_indexes, &meta)
+                set_text(&mut options.blind_indexes, &meta)
             } else {
                 Err(meta.error("expected `table = \"..\"` or `blind_indexes = \"..\"`"))
             }
@@ -121,11 +144,10 @@ impl<'a> Column<'a> {
                 let message = "an encrypted column is a `Ciphered<..>`, a `Sealed<..>` or an `Option` of one of them";
                 return Err(Error::new_spanned(&field.ty, message));
             }
-            refuse(
-                &field.attrs,
-                "encrypted",
-                "only a `Ciphered` or `Sealed` column takes this attribute",
-            )?;
+            for name in ["encrypted", "blind_index"] {
+                let message = "only a `Ciphered` or `Sealed` column takes this attribute";
+                refuse(&field.attrs, name, message)?;
+            }
 
             return Ok(None);
         };
@@ -151,6 +173,7 @@ impl<'a> Column<'a> {
             value,
             marker: marker.clone(),
             options: ColumnOptions::parse(&field.attrs)?,
+            indexes: Index::parse_all(&field.attrs)?,
         }))
     }
 }
@@ -160,7 +183,7 @@ impl ColumnOptions {
         let mut options = Self::default();
         each_option(attributes, "encrypted", |meta| {
             if meta.path.is_ident("column") {
-                set(&mut options.column, &meta)
+                set_text(&mut options.column, &meta)
             } else {
                 Err(meta.error("expected `column = \"..\"`"))
             }
@@ -216,17 +239,22 @@ fn each_option(
         .try_for_each(|attribute| attribute.parse_nested_meta(&mut option))
 }
 
-fn set(option: &mut Option<LitStr>, meta: &ParseNestedMeta<'_>) -> Result<()> {
+/// Reads the value of an option.
+pub(crate) fn set<T: Parse>(option: &mut Option<T>, meta: &ParseNestedMeta<'_>) -> Result<()> {
     if option.is_some() {
         return Err(meta.error("this option is given twice"));
     }
-    let value: LitStr = meta.value()?.parse()?;
-    if value.value().is_empty() {
-        return Err(Error::new(value.span(), "this can't be empty"));
-    }
-    *option = Some(value);
+    *option = Some(meta.value()?.parse()?);
 
     Ok(())
+}
+
+pub(crate) fn set_text(option: &mut Option<LitStr>, meta: &ParseNestedMeta<'_>) -> Result<()> {
+    set(option, meta)?;
+    match option {
+        Some(text) if text.value().is_empty() => Err(Error::new(text.span(), "this can't be empty")),
+        _ => Ok(()),
+    }
 }
 
 /// The type arguments of a type, if its last name is one of `names`.

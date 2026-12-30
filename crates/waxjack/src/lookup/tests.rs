@@ -21,11 +21,7 @@ fn ciphertext(start: char, end: &str) -> String {
 }
 
 fn source(ciphertexts: &[Option<&str>]) -> String {
-    let starts = ciphertexts
-        .iter()
-        .map(|ciphertext| ciphertext.map_or(source::NULL_START, |text| &text[..source::START]));
-
-    LABEL.chars().chain(starts.flat_map(str::chars)).collect()
+    source::describe(LABEL, ciphertexts.iter().copied())
 }
 
 async fn create_tables() -> laravel::Result<()> {

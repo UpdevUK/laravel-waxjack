@@ -45,6 +45,10 @@ impl<T: Plaintext, S: ColumnSpec<Value = T>> Ciphered<T, S> {
         Ok(ciphered)
     }
 
+    pub(crate) fn as_ciphertext(&self) -> &str {
+        &self.ciphertext
+    }
+
     /// Whether the stored value isn't encrypted with the current key and backend: a previous key made it, or the column
     /// hasn't been encrypted yet.
     pub fn uses_previous_key(&self) -> bool {
@@ -127,7 +131,7 @@ impl<T: Plaintext, S> Drop for Ciphered<T, S> {
 /// use laravel::db::{self, FromRow};
 /// use laravel_waxjack::Sealed;
 ///
-/// # #[model]
+/// # #[model(hooks)]
 /// # #[derive(Waxjack)]
 /// # pub struct User { pub id: i64, pub name: String, #[serde(skip)] pub email: Ciphered<String, UserEmail> }
 /// #[derive(FromRow)]
@@ -156,6 +160,10 @@ impl<T: Plaintext, S: ColumnSpec<Value = T>> Sealed<T, S> {
             ciphertext: ciphertext?,
             column: PhantomData,
         })
+    }
+
+    pub(crate) fn as_ciphertext(&self) -> &str {
+        &self.ciphertext
     }
 
     /// Decrypts the value.

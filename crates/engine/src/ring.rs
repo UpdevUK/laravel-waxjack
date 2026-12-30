@@ -1,13 +1,15 @@
 use std::fmt;
 use std::sync::Arc;
 
+use sha2::{Digest, Sha384};
 use zeroize::Zeroizing;
 
 use crate::backend::{BUILT_IN, is_built_in};
 use crate::index::first_bits;
+use crate::key::pack;
 use crate::{
     Backend, BackendFault, FieldKey, IndexError, IndexHash, IndexSpec, JsonPath, OpenError, Place, RootKey, SealError,
-    check_backend,
+    Transform, check_backend,
 };
 
 /// A backend and the key it uses.
@@ -223,6 +225,49 @@ impl KeyRing {
         }
 
         Ok(candidates)
+    }
+
+    /// Says how the current suite makes an index, in 16 hex digits: [`RootKey::id`], then 8 for the backend and the
+    /// definition of the index. An index with another label has to be made again.
+    ///
+    /// `columns` has the name and the transformations of each column, and `functions` the names of the functions in
+    /// [`Transform::Custom`], in the same order. When such a function changes and keeps its name, the label stays.
+    pub fn index_label(
+        &self,
+        place: Place<'_>,
+        spec: IndexSpec<'_>,
+        columns: &[(&str, &[Transform])],
+        functions: &[&str],
+    ) -> String {
+        let hash = match spec.hash {
+            IndexHash::Fast => "fast".to_owned(),
+            IndexHash::Slow(cost) => {
+                let cost = cost.at_least_default();
+                format!("{} {} {}", cost.opslimit, cost.memlimit, cost.iterations)
+            }
+        };
+        let columns: Vec<_> = columns
+            .iter()
+            .flat_map(|(name, transforms)| [(*name).to_owned(), format!("{transforms:?}")])
+            .collect();
+        let bits = spec.bits.to_string();
+        let mut parts = vec![
+            self.current.backend.prefix().as_bytes(),
+            place.table.as_bytes(),
+            place.column.as_bytes(),
+            spec.name.as_bytes(),
+            bits.as_bytes(),
+            hash.as_bytes(),
+        ];
+        parts.extend(columns.iter().map(String::as_bytes));
+        parts.extend(functions.iter().map(|name| name.as_bytes()));
+        let definition = Sha384::digest(pack(&parts));
+
+        format!(
+            "{}{}",
+            self.current.key.id(),
+            base16ct::lower::encode_string(&definition[..4])
+        )
     }
 
     fn index_with(suite: &Suite, place: Place<'_>, spec: IndexSpec<'_>, input: &[u8]) -> Result<String, IndexError> {

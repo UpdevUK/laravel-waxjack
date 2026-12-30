@@ -4,7 +4,7 @@ use laravel_waxjack::{Ciphered, Sealed, Waxjack};
 type Mail = Ciphered<String, UserEmail>;
 type Note = Option<Sealed<String, UserEmail>>;
 
-#[model]
+#[model(hooks)]
 #[derive(Waxjack)]
 pub struct User {
     pub id: i64,

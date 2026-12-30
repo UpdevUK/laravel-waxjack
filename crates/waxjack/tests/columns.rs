@@ -18,13 +18,14 @@ support::on_each_database! {
     a_sealed_value_opens_on_request
     a_nullable_column_takes_a_secret
     every_way_to_write_encrypts
+    an_untyped_condition_can_not_store_plaintext
     an_unreadable_column_is_named
     a_column_that_is_not_text_is_named
     a_value_of_a_previous_key_is_replaced_when_it_is_set
     a_renamed_table_and_column_keep_their_keys
 }
 
-#[model]
+#[model(hooks)]
 #[derive(Waxjack)]
 pub struct User {
     pub id: i64,
@@ -67,7 +68,7 @@ struct Registration {
 }
 
 /// The table and the column had other names when their values were encrypted.
-#[model(table = "users")]
+#[model(table = "users", hooks)]
 #[derive(Waxjack)]
 #[waxjack(table = "members")]
 pub struct Member {
@@ -316,6 +317,48 @@ async fn every_way_to_write_encrypts() -> laravel::Result<()> {
     assert_eq!(opened(id("two").await?, "email").await?, b"query@example.com");
     assert_eq!(opened(id("two").await?, "age").await?, 7_i64.to_le_bytes());
     assert_eq!(opened(id("one").await?, "email").await?, b"changed@example.com");
+    Ok(())
+}
+
+async fn an_untyped_condition_can_not_store_plaintext() -> laravel::Result<()> {
+    create_users().await?;
+    let email = User::first_or_create(
+        col("email").eq("plain@example.com"),
+        create!(User {
+            name: "Rob",
+            token: vec![]
+        }),
+    )
+    .await;
+    let note = User::first_or_create(
+        User::name.eq("Rob") & col("users.note").eq("plain"),
+        create!(User {
+            email: "rob@example.com",
+            token: vec![]
+        }),
+    )
+    .await;
+    for (column, result) in [("email", email), ("note", note)] {
+        let message = result.unwrap_err().to_string();
+        assert!(
+            message.contains(&format!("`User.{column}` would be stored without encryption")),
+            "{message}"
+        );
+        assert!(!message.contains("plain"), "{message}");
+    }
+    assert_eq!(db::table("users").count().await?, 0);
+
+    // `create!` replaces what the condition says about the column. Other columns are no problem.
+    let condition = col("name").eq("Rob") & col("email").eq("plain@example.com");
+    let user = User::first_or_create(
+        condition,
+        create!(User {
+            email: "rob@example.com",
+            token: vec![]
+        }),
+    )
+    .await?;
+    assert_eq!(opened(user.id, "email").await?, b"rob@example.com");
     Ok(())
 }
 

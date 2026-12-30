@@ -1,12 +1,22 @@
 use std::marker::PhantomData;
 
-use laravel::model::Model;
+use laravel::event::Dispatcher;
+use laravel::model::{Draft, Model};
 use thiserror::Error;
+
+use crate::index::Index;
+use crate::upkeep;
 
 /// A model with encrypted columns. [`derive@crate::Waxjack`] implements it.
 pub trait Waxjack: Model {
     #[doc(hidden)]
     const INDEX_TABLE: &'static str;
+
+    #[doc(hidden)]
+    const INDEXES: &'static [Index<Self>];
+
+    #[doc(hidden)]
+    fn __seal_again(draft: &mut Draft<Self>) -> laravel::Result<()>;
 }
 
 /// A model that the derive has announced, so that the service provider knows it.
@@ -18,6 +28,8 @@ pub struct Registration {
     connection: Option<&'static str>,
     morph: &'static str,
     index_table: &'static str,
+    is_indexed: bool,
+    listen: fn(&mut Dispatcher),
 }
 
 impl Registration {
@@ -29,6 +41,8 @@ impl Registration {
             connection: M::META.connection,
             morph: M::META.morph,
             index_table: M::INDEX_TABLE,
+            is_indexed: !M::INDEXES.is_empty(),
+            listen: upkeep::listen::<M>,
         }
     }
 
@@ -37,7 +51,9 @@ impl Registration {
     fn collides_with(&self, other: &Self, default_connection: &str) -> bool {
         let connection = |model: &Self| model.connection.unwrap_or(default_connection);
 
-        connection(self) == connection(other)
+        self.is_indexed
+            && other.is_indexed
+            && connection(self) == connection(other)
             && self.index_table == other.index_table
             && self.morph.eq_ignore_ascii_case(other.morph)
             && self.table != other.table
@@ -45,6 +61,13 @@ impl Registration {
 }
 
 inventory::collect!(Registration);
+
+/// Makes the application keep the index rows of its models.
+pub(crate) fn listen(events: &mut Dispatcher) {
+    for model in inventory::iter::<Registration> {
+        (model.listen)(events);
+    }
+}
 
 /// Two models would find, replace and delete each other's index rows.
 #[derive(Debug, Error)]
@@ -109,6 +132,8 @@ mod tests {
         connection: None,
         morph: "user",
         index_table: "blind_indexes",
+        is_indexed: true,
+        listen: |_| {},
     };
 
     #[test]
@@ -158,6 +183,13 @@ mod tests {
             (
                 Registration {
                     index_table: "member_indexes",
+                    ..member
+                },
+                false,
+            ),
+            (
+                Registration {
+                    is_indexed: false,
                     ..member
                 },
                 false,

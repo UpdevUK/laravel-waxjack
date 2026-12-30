@@ -15,7 +15,7 @@ use laravel_waxjack::engine::OpenError;
 use laravel_waxjack::{Ciphered, Sealed, Waxjack};
 use tracing_subscriber::util::SubscriberInitExt;
 
-#[model]
+#[model(hooks)]
 #[derive(Waxjack)]
 pub struct User {
     pub id: i64,
@@ -36,7 +36,7 @@ support::on_each_database! {
     a_column_that_became_text_is_read
 }
 
-#[model]
+#[model(hooks)]
 #[derive(Waxjack)]
 pub struct Reading {
     pub id: i64,

@@ -1,10 +1,10 @@
 use laravel::config::{Config, Env};
-use laravel::container::Container;
+use laravel::container::{Container, Registrar};
 use laravel::foundation::ServiceProvider;
 
 use crate::WaxjackConfig;
 use crate::keys::Keys;
-use crate::model::check_models;
+use crate::model::{self, check_models};
 use crate::plaintext::Warned;
 
 /// Adds this package to an application.
@@ -26,6 +26,10 @@ impl ServiceProvider for WaxjackServiceProvider {
             .discover(env!("CARGO_CRATE_NAME"), env)
             .set(Keys::default())
             .set(Warned::default());
+    }
+
+    fn register(&self, app: &mut Registrar) {
+        model::listen(app.events());
     }
 
     async fn boot(&self, app: &Container) -> laravel::Result<()> {

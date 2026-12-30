@@ -2415,6 +2415,7 @@ dependencies = [
  "laravel-rust",
  "laravel-waxjack-engine",
  "laravel-waxjack-macros",
+ "serde",
  "serde_json",
  "thiserror",
  "tokio",

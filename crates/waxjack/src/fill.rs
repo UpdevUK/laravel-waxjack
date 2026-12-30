@@ -16,7 +16,7 @@ use crate::{Ciphered, ColumnSpec, Plaintext, Sealed};
 /// # use laravel_waxjack::{Ciphered, Waxjack};
 /// use laravel_waxjack::secret;
 ///
-/// # #[model]
+/// # #[model(hooks)]
 /// # #[derive(Waxjack)]
 /// # pub struct User {
 /// #     pub id: i64,
@@ -36,7 +36,7 @@ use crate::{Ciphered, ColumnSpec, Plaintext, Sealed};
 /// ```
 /// # use laravel::model::{Fill, create, model};
 /// # use laravel_waxjack::{Ciphered, Waxjack, secret};
-/// # #[model]
+/// # #[model(hooks)]
 /// # #[derive(Waxjack)]
 /// # pub struct User {
 /// #     pub id: i64,

@@ -74,8 +74,8 @@ pub fn add_source(table: &mut Blueprint) {
 /// The condition that a column holds a ciphertext of CipherSweet, or NULL. A check constraint with it makes the database
 /// refuse everything else.
 ///
-/// This catches code that writes to the column without encrypting. Add it once every row is encrypted, because the
-/// database checks the existing rows too.
+/// This catches code that writes to the column without encrypting. Add it once `laravel waxjack:check` succeeds,
+/// because the database checks the existing rows too.
 ///
 /// ```
 /// use laravel::db::Transaction;

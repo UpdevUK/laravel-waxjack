@@ -391,6 +391,41 @@ pub use laravel_waxjack_engine as engine;
 /// listed keys, with `#[serde(skip_serializing_if = "Option::is_none")]`. For no document at all, make the column
 /// nullable and set it to `None`.
 ///
+/// # Tables that have rows already
+///
+/// `laravel waxjack:encrypt User` makes the rows of a model what the model says. Without a name it does all models.
+/// It encrypts plaintext, moves what a previous key has encrypted to the current one, and adds what is missing in the
+/// blind indexes. The rest stays as it is. So run it whenever a column gets encrypted, also if other columns of the table
+/// are encrypted already, when a column gets a blind index, and when you have [replaced the key](WaxjackConfig).
+///
+/// A column that gets encrypted has to become a text column first. In a migration, that is
+/// `table.text("age").change()`. A column of bytes is the exception: encrypt its values with code of your own, because
+/// their text doesn't tell which bytes they stand for.
+///
+/// The application can go on while the command runs. `WAXJACK_PLAINTEXT_COLUMNS=users.email` lets it read the rows
+/// that aren't encrypted yet. A search finds a row as soon as the command has done it. A row is written together with its
+/// index rows, and only if nobody has changed it meanwhile. No events are dispatched, and `updated_at` stays the same.
+/// You can stop the command at any time and run it again.
+///
+/// If a value can't be read, or isn't one of the column's type, the command leaves the whole row unchanged. It names the
+/// row, goes on, and fails at the end. If no key opens any of the encrypted values that it looks at first, it stops
+/// before it changes anything.
+///
+/// | Option | What it does |
+/// |---|---|
+/// | `--desc` | Starts with the highest key |
+/// | `--rebuild-indexes` | Writes all index rows again. Use it after you have changed a function that an index uses, because nothing in the database shows that |
+///
+/// `laravel waxjack:check User` tells what the command would do, and changes nothing. It succeeds only if nothing is
+/// left to do. Run it before you remove a previous key, and before you add a check constraint with [`is_ciphertext`].
+///
+/// - On MySQL and MariaDB, a `text` column holds a value of up to 49,000 bytes, because the ciphertext is longer. Use
+///   `table.medium_text(..)` for more.
+/// - On PostgreSQL, run `analyze blind_indexes` after the first run. Without statistics, searches in a table that has
+///   just been filled can be very slow.
+/// - In PHP the command takes the new key, and you set it afterwards. Here you set it first and keep the old one in
+///   `WAXJACK_PREVIOUS_KEYS`, so that the application can read every row at any time.
+///
 /// # Options of the model
 ///
 /// - `#[waxjack(table = "members")]`: the table's name when its values were encrypted. Keys depend on it, so set

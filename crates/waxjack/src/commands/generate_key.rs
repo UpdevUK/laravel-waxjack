@@ -65,7 +65,9 @@ async fn generate_key(
 
     console.success("Waxjack key set.");
     if rotate {
-        console.info(format!("The old key is now the first one in `{PREVIOUS_KEYS}`."));
+        console.info(format!(
+            "The old key is now the first one in `{PREVIOUS_KEYS}`. `waxjack:encrypt` moves its values to the new one."
+        ));
     }
     // The command can't see this, because the framework has added the variables of `.env` to those of the process.
     console.info(format!(

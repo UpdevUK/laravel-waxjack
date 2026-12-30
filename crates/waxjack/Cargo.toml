@@ -49,6 +49,10 @@ name = "derive"
 required-features = ["database-sqlite"]
 
 [[test]]
+name = "encrypt"
+required-features = ["database-sqlite"]
+
+[[test]]
 name = "generate_key"
 required-features = ["database-sqlite"]
 

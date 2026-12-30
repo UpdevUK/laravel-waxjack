@@ -10,7 +10,16 @@ use crate::{Ciphered, ColumnSpec, Plaintext, Sealed};
 /// An encrypted column as a model holds it: [`Ciphered`], [`Sealed`], or an `Option` of one.
 #[doc(hidden)]
 pub trait Stored: Sized {
-    const FIELD: Field;
+    type Spec: ColumnSpec;
+
+    const FIELD: Field = <Self::Spec as ColumnSpec>::FIELD;
+
+    fn from_ciphered(value: Ciphered<<Self::Spec as ColumnSpec>::Value, Self::Spec>) -> Self;
+
+    /// NULL, if the model allows it.
+    fn null() -> Option<Self> {
+        None
+    }
 
     /// What the database gets.
     fn ciphertext(&self) -> Option<&str>;
@@ -35,7 +44,11 @@ pub trait Stored: Sized {
 }
 
 impl<T: Plaintext, S: ColumnSpec<Value = T>> Stored for Ciphered<T, S> {
-    const FIELD: Field = S::FIELD;
+    type Spec = S;
+
+    fn from_ciphered(value: Self) -> Self {
+        value
+    }
 
     fn ciphertext(&self) -> Option<&str> {
         Some(self.as_ciphertext())
@@ -75,7 +88,11 @@ impl<T: Plaintext, S: ColumnSpec<Value = T>> Stored for Ciphered<T, S> {
 
 /// Goes through [`Ciphered`], which wipes the value.
 impl<T: Plaintext, S: ColumnSpec<Value = T>> Stored for Sealed<T, S> {
-    const FIELD: Field = S::FIELD;
+    type Spec = S;
+
+    fn from_ciphered(value: Ciphered<T, S>) -> Self {
+        value.into()
+    }
 
     fn ciphertext(&self) -> Option<&str> {
         Some(self.as_ciphertext())
@@ -115,7 +132,15 @@ impl<T: Plaintext, S: ColumnSpec<Value = T>> Stored for Sealed<T, S> {
 }
 
 impl<C: Stored> Stored for Option<C> {
-    const FIELD: Field = C::FIELD;
+    type Spec = C::Spec;
+
+    fn from_ciphered(value: Ciphered<<Self::Spec as ColumnSpec>::Value, Self::Spec>) -> Self {
+        Some(C::from_ciphered(value))
+    }
+
+    fn null() -> Option<Self> {
+        Some(None)
+    }
 
     fn ciphertext(&self) -> Option<&str> {
         self.as_ref().and_then(C::ciphertext)

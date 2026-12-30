@@ -147,6 +147,17 @@ pub(crate) struct Opened<T> {
     pub(crate) is_current: bool,
 }
 
+/// How a value is stored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Form {
+    /// Encrypted with the current key and backend.
+    Current,
+    /// Encrypted with a previous key.
+    Previous,
+    /// Not encrypted, at least not all of it.
+    Plaintext,
+}
+
 /// What a row holds for an encrypted column.
 pub(crate) enum Read<T> {
     Ciphertext(String, Tie),
@@ -254,7 +265,7 @@ impl Field {
         Ok(Read::Plaintext(value, tie))
     }
 
-    fn text(&self, row: &Row, index: usize) -> laravel::Result<String> {
+    pub(crate) fn text(&self, row: &Row, index: usize) -> laravel::Result<String> {
         String::decode(row, index)
             .with_context(|| format!("can't read {}: an encrypted column must be a text column", self.name()))
     }
@@ -277,18 +288,55 @@ impl Field {
     }
 
     pub(crate) fn open<T: Plaintext>(&self, text: &str, aad: &[u8]) -> laravel::Result<Opened<T>> {
-        self.open_with(text, aad).map_err(|error| {
-            let is_elsewhere = error
-                .chain()
-                .any(|cause| cause.downcast_ref() == Some(&OpenError::NotAuthentic));
-            if self.is_row_bound() && is_elsewhere {
-                self.elsewhere(error.downcast_ref())
-            } else if let Some(source) = error.downcast_ref::<OpenError>() {
-                self.unreadable(source.clone())
+        self.open_with(text, aad).map_err(|error| self.explain(error))
+    }
+
+    fn explain(&self, error: laravel::Error) -> laravel::Error {
+        let is_elsewhere = error
+            .chain()
+            .any(|cause| cause.downcast_ref() == Some(&OpenError::NotAuthentic));
+
+        if self.is_row_bound() && is_elsewhere {
+            self.elsewhere(error.downcast_ref())
+        } else if let Some(source) = error.downcast_ref::<OpenError>() {
+            self.unreadable(source.clone())
+        } else {
+            error.context(format!("can't read {}", self.name()))
+        }
+    }
+
+    /// Reads a value in whatever form it's stored. There is none if PHP has encrypted a NULL.
+    pub(crate) fn recognize<T: Plaintext>(&self, text: &str, aad: &[u8]) -> laravel::Result<(Option<T>, Form)> {
+        self.recognize_with(text, aad).map_err(|error| self.explain(error))
+    }
+
+    fn recognize_with<T: Plaintext>(&self, text: &str, aad: &[u8]) -> laravel::Result<(Option<T>, Form)> {
+        let ring = key_ring()?;
+        let form = |is_current| if is_current { Form::Current } else { Form::Previous };
+        if let Some(map) = &self.json {
+            let is_encrypted = map.unencrypted(&ring, text)? == Unencrypted::Nothing;
+            let (document, is_current) = map.open(&ring, self.place, aad, text, || true)?;
+            let form = if is_encrypted {
+                form(is_current)
             } else {
-                error.context(format!("can't read {}", self.name()))
+                Form::Plaintext
+            };
+
+            return Ok((Some(T::from_document(document)?), form));
+        }
+
+        match ring.open(self.place, aad, text) {
+            Ok(opened) if T::is_null_of_php(&opened.bytes) => Ok((None, form(opened.current))),
+            Ok(opened) => Ok((Some(T::from_bytes(&opened.bytes)?), form(opened.current))),
+            Err(OpenError::NotCiphertext) => {
+                let value = T::from_text(text).ok_or(Unencryptable {
+                    expected: T::HAS_TEXT.then_some(T::NAME),
+                })?;
+
+                Ok((Some(value), Form::Plaintext))
             }
-        })
+            Err(error) => Err(error.into()),
+        }
     }
 
     fn open_with<T: Plaintext>(&self, text: &str, aad: &[u8]) -> laravel::Result<Opened<T>> {
@@ -337,6 +385,19 @@ impl Field {
         }
         .into()
     }
+}
+
+/// A plain value that can't be encrypted.
+#[derive(Debug, Error)]
+#[error(
+    "it holds plaintext, and {}",
+    .expected.map_or_else(
+        || "a text doesn't say which bytes it stands for. Encrypt it with code of your own".to_owned(),
+        |expected| format!("that isn't the text of a value of type `{expected}`"),
+    )
+)]
+struct Unencryptable {
+    expected: Option<&'static str>,
 }
 
 /// A query reads a bound value without the columns that it's bound to.

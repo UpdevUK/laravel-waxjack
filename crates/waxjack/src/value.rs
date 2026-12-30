@@ -76,6 +76,18 @@ impl<T: Plaintext, S: ColumnSpec<Value = T>> Ciphered<T, S> {
         })
     }
 
+    /// A value whose ciphertext is known to be current.
+    pub(crate) fn opened(value: T, ciphertext: String, tie: Tie) -> Self {
+        Self {
+            value,
+            ciphertext,
+            is_current: true,
+            is_plaintext: false,
+            tie,
+            column: PhantomData,
+        }
+    }
+
     pub(crate) const fn tie(&self) -> &Tie {
         &self.tie
     }
@@ -92,7 +104,8 @@ impl<T: Plaintext, S: ColumnSpec<Value = T>> Ciphered<T, S> {
     /// Whether the stored value isn't encrypted with the current key and backend: a previous key made it, or the column
     /// hasn't been encrypted yet.
     ///
-    /// Setting the column to its plain value encrypts it again. A clone would bring its ciphertext along, and nothing
+    /// `laravel waxjack:encrypt` moves whole tables to the current key. For a single value, set the column to its
+    /// plain value. A clone would bring its ciphertext along, and nothing
     /// would change:
     ///
     /// ```

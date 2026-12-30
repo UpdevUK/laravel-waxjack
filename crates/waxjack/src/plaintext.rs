@@ -35,9 +35,19 @@ pub trait Plaintext: Clone + PartialEq + Send + Sync + 'static + Closed {
     #[doc(hidden)]
     fn from_bytes(bytes: &[u8]) -> laravel::Result<Self>;
 
-    /// Reads the text of a column that isn't encrypted yet.
+    /// Whether the text of a column that isn't encrypted yet says what its value is.
+    #[doc(hidden)]
+    const HAS_TEXT: bool = true;
+
+    /// Reads that text.
     #[doc(hidden)]
     fn from_text(text: &str) -> Option<Self>;
+
+    /// Whether these decrypted bytes are how PHP writes NULL.
+    #[doc(hidden)]
+    fn is_null_of_php(_: &[u8]) -> bool {
+        false
+    }
 
     /// Overwrites the value in memory, as far as the type allows.
     #[doc(hidden)]
@@ -99,7 +109,9 @@ impl Closed for Vec<u8> {}
 impl Plaintext for Vec<u8> {
     of_engine!();
 
-    /// The text doesn't tell: PostgreSQL turns a `bytea` column into text like `\x00ff`.
+    /// PostgreSQL turns a `bytea` column into text like `\x00ff`, which could also be these six characters.
+    const HAS_TEXT: bool = false;
+
     fn from_text(_: &str) -> Option<Self> {
         None
     }
@@ -116,6 +128,11 @@ impl Plaintext for bool {
             "0" | "false" => Some(false),
             _ => None,
         }
+    }
+
+    /// It does so for a boolean column that isn't declared as optional.
+    fn is_null_of_php(bytes: &[u8]) -> bool {
+        bytes == [0]
     }
 }
 

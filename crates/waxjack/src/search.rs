@@ -402,7 +402,7 @@ impl<M: Waxjack, V: 'static, K: IndexKind> BlindIndex<M, V, K> {
             .columns
             .iter()
             .zip(&pieces)
-            .filter(|(column, _)| column.is_encrypted && !M::SHARED_WITH_PHP)
+            .filter(|(column, _)| column.is_encrypted() && !M::SHARED_WITH_PHP)
             .map(|(column, piece)| EncryptedColumn {
                 column: in_table::<M>(column.column),
                 is_null: matches!(piece, Piece::Null),

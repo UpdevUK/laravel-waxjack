@@ -236,7 +236,7 @@ async fn refresh_locked<M: Waxjack>(
 }
 
 /// Writes what the index table should hold for some indexes of a row.
-async fn store<M: Waxjack>(
+pub(crate) async fn store<M: Waxjack>(
     connection: &Connection,
     key: &M::Key,
     entries: Vec<Entry>,
@@ -333,7 +333,7 @@ async fn write<M: Waxjack>(connection: &Connection, rows: Vec<Values>) -> larave
     Ok(())
 }
 
-fn index_rows<M: Waxjack>(connection: &Connection, key: &M::Key) -> Builder {
+pub(crate) fn index_rows<M: Waxjack>(connection: &Connection, key: &M::Key) -> Builder {
     connection
         .table(M::INDEX_TABLE)
         .filter(col("indexable_type").eq(M::META.morph))

@@ -1,0 +1,1135 @@
+//! The commands that encrypt existing rows and that check them. The tests compare what the database holds.
+#![allow(clippy::unwrap_used, reason = "a failed unwrap fails the test")]
+#![allow(missing_docs, reason = "the models are examples")]
+
+mod support;
+
+use std::cell::RefCell;
+use std::sync::Arc;
+
+use laravel::Application;
+use laravel::config::database::ConnectionConfig;
+use laravel::console::Signal;
+use laravel::db::{self, Connection, Driver, FromRow, Json, col, values};
+use laravel::model::{create, model, update};
+use laravel::str::Ulid;
+use laravel::testing::MakesConsoleRequests;
+use laravel_waxjack::engine::{
+    Backend, Binding, Boring, FipsAlgorithms, JsonKey, JsonPath, KeyRing, Nacl, Place, RootKey, Suite,
+};
+use laravel_waxjack::{Ciphered, KeyType, Sealed, Waxjack, blind_indexes, is_ciphertext, secret};
+use serde_json::{Value, json};
+use support::{IndexRow, KEY, PREVIOUS_KEY, index_rows};
+
+support::on_each_database! {
+    with crate::application;
+    a_mixed_table_ends_under_the_current_key
+    a_check_finds_the_same_and_changes_nothing
+    a_new_column_and_a_new_index_are_filled
+    a_wrong_key_changes_nothing
+    a_column_that_is_not_text_stops_the_run
+    missing_tables_and_columns_stop_the_run
+    a_bad_row_is_left_alone_and_the_others_are_done
+    a_row_and_its_index_rows_are_written_together
+    a_run_stops_when_the_database_refuses_everything
+    a_stopped_run_can_be_repeated
+    edits_during_a_run_are_not_lost
+    two_runs_do_not_disturb_each_other
+    outdated_index_rows_are_found
+    indexes_are_rebuilt_on_demand
+    values_keep_their_binding
+    documents_are_encrypted_leaf_by_leaf
+    a_null_that_php_encrypted_becomes_null
+}
+
+#[model(hooks)]
+#[derive(Waxjack)]
+#[blind_index(town_and_email(columns(town, email), fast))]
+pub struct User {
+    pub id: i64,
+    pub town: String,
+    #[serde(skip)]
+    #[blind_index(email_index(fast))]
+    pub email: Ciphered<String, UserEmail>,
+    #[serde(skip)]
+    #[blind_index(age_index(fast))]
+    pub age: Option<Ciphered<i64, UserAge>>,
+    #[serde(skip)]
+    pub note: Option<Sealed<String, UserNote>>,
+}
+
+/// Another model of the same table, whose index rows can't be told from those of the users.
+#[model(table = "users", morph = "user", hooks)]
+#[derive(Waxjack)]
+pub struct Contact {
+    pub id: i64,
+    #[serde(skip)]
+    #[blind_index(note_index(fast))]
+    pub note: Option<Ciphered<String, ContactNote>>,
+}
+
+/// Its values are bound to their rows.
+#[model(hooks)]
+#[derive(Waxjack)]
+#[waxjack(blind_indexes = "patient_indexes")]
+pub struct Patient {
+    pub id: Ulid,
+    pub clinic: Option<String>,
+    #[serde(skip)]
+    #[encrypted(bind(id, clinic))]
+    #[blind_index(record_index(fast))]
+    pub record: Ciphered<String, PatientRecord>,
+}
+
+#[model(hooks)]
+#[derive(Waxjack)]
+pub struct Profile {
+    pub id: i64,
+    #[serde(skip)]
+    #[encrypted(leaves(ssn, age = int), clear(theme))]
+    pub document: Option<Ciphered<Json<Value>, ProfileDocument>>,
+}
+
+#[model(hooks)]
+#[derive(Waxjack)]
+#[waxjack(shared_with_php, blind_indexes = "php_indexes")]
+pub struct Customer {
+    pub id: i64,
+    #[serde(skip)]
+    #[blind_index(email_index(fast))]
+    pub email: Ciphered<String, CustomerEmail>,
+}
+
+#[model(hooks)]
+#[derive(Waxjack)]
+pub struct Answer {
+    pub id: i64,
+    #[serde(skip)]
+    pub is_smoker: Option<Ciphered<bool, AnswerIsSmoker>>,
+    #[serde(skip)]
+    pub is_member: Ciphered<bool, AnswerIsMember>,
+    #[serde(skip)]
+    pub token: Option<Sealed<Vec<u8>, AnswerToken>>,
+}
+
+thread_local! {
+    /// The application of the test that runs on this thread.
+    static APP: RefCell<Option<Application>> = const { RefCell::new(None) };
+}
+
+fn application(connection: ConnectionConfig) -> Application {
+    let app = support::configure(connection)
+        .with_env("WAXJACK_PLAINTEXT_COLUMNS", "users.email,users.age,users.note")
+        .create();
+    APP.set(Some(app.clone()));
+
+    app
+}
+
+/// Runs a command and returns what it says.
+async fn run(command: &str, exit_code: u8) -> String {
+    run_until(command, exit_code, None).await
+}
+
+async fn run_until(command: &str, exit_code: u8, signal: Option<Signal>) -> String {
+    let app = APP.with_borrow(Clone::clone).unwrap();
+    let mut command = app.command(&format!("waxjack:{command}"));
+    if let Some(signal) = signal {
+        command = command.sends_signal(signal);
+    }
+    let result = command.await;
+    let text = format!("{}{}", result.output(), result.error_output());
+    println!("{text}");
+    result.assert_exit_code(exit_code);
+
+    text
+}
+
+async fn create_users(connection: &Connection) -> laravel::Result<()> {
+    connection
+        .schema()
+        .create("users", |table| {
+            table.id();
+            table.string("town").default("York");
+            table.text("email");
+            table.text("age").nullable();
+            table.text("note").nullable();
+            table.string("updated_at").default("yesterday");
+        })
+        .await?;
+    connection
+        .schema()
+        .create("blind_indexes", |table| blind_indexes(table, KeyType::Integer))
+        .await
+}
+
+fn ring(backend: Arc<dyn Backend>, key: &str) -> KeyRing {
+    KeyRing::new(Suite::new(backend, RootKey::parse(key).unwrap()), [])
+}
+
+fn seal_with(ring: &KeyRing, table: &str, column: &str, value: &[u8]) -> String {
+    ring.seal(Place { table, column }, b"", value).unwrap()
+}
+
+/// Encrypts a value as an instance with the current key would do.
+fn current(column: &str, value: &str) -> String {
+    seal_with(&ring(Arc::new(Nacl), KEY), "users", column, value.as_bytes())
+}
+
+fn previous(column: &str, value: &str) -> String {
+    seal_with(&ring(Arc::new(Boring), PREVIOUS_KEY), "users", column, value.as_bytes())
+}
+
+/// The value that a ciphertext has under the current key alone.
+fn opened(table: &str, column: &str, text: &str) -> Vec<u8> {
+    let opened = ring(Arc::new(Nacl), KEY).open(Place { table, column }, b"", text);
+
+    opened.unwrap().bytes.to_vec()
+}
+
+/// A row of the users as the database has it.
+#[derive(Debug, Clone, PartialEq, FromRow)]
+struct Raw {
+    id: i64,
+    town: String,
+    email: String,
+    age: Option<String>,
+    note: Option<String>,
+    updated_at: String,
+}
+
+async fn raw_users() -> laravel::Result<Vec<Raw>> {
+    db::table("users").order_by(col("id")).get().await
+}
+
+/// What the tables hold.
+async fn everything() -> laravel::Result<(Vec<Raw>, Vec<IndexRow>)> {
+    Ok((raw_users().await?, index_rows().await?))
+}
+
+/// The names of the index rows of a user.
+async fn index_names(id: i64) -> laravel::Result<Vec<String>> {
+    let rows = index_rows().await?.into_iter();
+
+    Ok(rows
+        .filter(|row| row.indexable_type == "user" && row.indexable_id == id)
+        .map(|row| row.name)
+        .collect())
+}
+
+async fn insert_mixed_users() -> laravel::Result<()> {
+    let age = |ring: KeyRing, age: i64| seal_with(&ring, "users", "age", &age.to_le_bytes());
+    let rows = [
+        values! { town: "Rye", email: "plain@example.com", age: "41", note: "a plain note" },
+        values! {
+            town: "Rye",
+            email: previous("email", "old@example.com"),
+            age: age(ring(Arc::new(Boring), PREVIOUS_KEY), 42),
+            note: "another plain note"
+        },
+        values! {
+            town: "Rye",
+            email: current("email", "new@example.com"),
+            age: age(ring(Arc::new(Nacl), KEY), 43),
+            note: current("note", "a note")
+        },
+        values! { town: "Rye", email: "", age: None::<String>, note: None::<String> },
+    ];
+    for row in rows {
+        db::table("users").insert(row).await?;
+    }
+
+    Ok(())
+}
+
+async fn a_mixed_table_ends_under_the_current_key() -> laravel::Result<()> {
+    create_users(&db::default_connection()?).await?;
+    insert_mixed_users().await?;
+    let before = raw_users().await?;
+
+    let text = run("encrypt User", 0).await;
+    assert!(
+        text.contains("`User`: 4 rows, 5 values encrypted, 2 values moved to the current key, 11 index rows written\n"),
+        "{text}"
+    );
+
+    let after = everything().await?;
+    let emails = ["plain@example.com", "old@example.com", "new@example.com", ""];
+    let notes = [Some("a plain note"), Some("another plain note"), Some("a note"), None];
+    for (index, row) in after.0.iter().enumerate() {
+        assert_eq!(opened("users", "email", &row.email), emails[index].as_bytes());
+        let age = row.age.as_deref().map(|age| opened("users", "age", age));
+        assert_eq!(age, (index < 3).then(|| (41 + index as i64).to_le_bytes().to_vec()));
+        let note = row.note.as_deref().map(|note| opened("users", "note", note));
+        assert_eq!(note.as_deref(), notes[index].map(str::as_bytes));
+        assert_eq!((&*row.town, &*row.updated_at), ("Rye", "yesterday"));
+    }
+    // What was right already isn't touched.
+    assert_eq!(after.0[2], before[2]);
+
+    for (index, email) in emails.iter().enumerate() {
+        let found = User::query()
+            .filter(User::email_index.matches(*email).await?)
+            .get()
+            .await?;
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].id, index as i64 + 1);
+        let found = User::town_and_email.first(User::query(), ("Rye", *email)).await?;
+        assert_eq!(found.unwrap().id, index as i64 + 1);
+    }
+    let found = User::query().filter(User::age_index.matches(42).await?).get().await?;
+    assert_eq!(found.len(), 1);
+    assert_eq!(index_names(4).await?, ["email_index", "town_and_email"]);
+
+    let text = run("encrypt User", 0).await;
+    assert!(text.contains("`User`: 4 rows, nothing to do\n"), "{text}");
+    assert_eq!(everything().await?, after);
+    run("check User", 0).await;
+    Ok(())
+}
+
+async fn a_check_finds_the_same_and_changes_nothing() -> laravel::Result<()> {
+    create_users(&db::default_connection()?).await?;
+    insert_mixed_users().await?;
+    let before = everything().await?;
+
+    let text = run("check User", 1).await;
+    assert!(
+        text.contains(
+            "`User`: 4 rows, 5 values not encrypted, 2 values not under the current key, 11 index rows missing or out of \
+ date\n"
+        ),
+        "{text}"
+    );
+    assert_eq!(everything().await?, before);
+
+    run("encrypt User", 0).await;
+    let text = run("check User", 0).await;
+    let key = RootKey::parse(KEY)?.id();
+    assert!(text.contains(&key), "{text}");
+
+    // Each of these is reason enough.
+    let (users, indexes) = everything().await?;
+    for (table, change) in [
+        ("users", values! { email: previous("email", "new@example.com") }),
+        ("users", values! { note: "plain" }),
+        ("users", values! { town: "York" }),
+        ("users", values! { note: "nacl:damaged" }),
+        ("blind_indexes", values! { source: "another" }),
+    ] {
+        db::table(table).update(change).await?;
+        run("check User", 1).await;
+        for user in &users {
+            let Raw { town, email, note, .. } = user.clone();
+            let row = db::table("users").filter(col("id").eq(user.id));
+            row.update(values! { town: town, email: email, note: note }).await?;
+        }
+        for row in &indexes {
+            let rows = db::table("blind_indexes")
+                .filter(col("indexable_id").eq(row.indexable_id))
+                .filter(col("name").eq(&row.name));
+            rows.update(values! { source: row.source.clone() }).await?;
+        }
+        run("check User", 0).await;
+    }
+    db::table("blind_indexes")
+        .filter(col("name").eq("age_index"))
+        .delete()
+        .await?;
+    run("check User", 1).await;
+    Ok(())
+}
+
+async fn a_new_column_and_a_new_index_are_filled() -> laravel::Result<()> {
+    create_users(&db::default_connection()?).await?;
+    for (name, note) in [("rob", Some("one")), ("ann", None)] {
+        db::transaction(async |_| {
+            create!(User {
+                town: "Rye",
+                email: format!("{name}@example.com"),
+                age: secret(42),
+                note: secret(note),
+            })
+            .await
+        })
+        .await?;
+    }
+    // As if `note` had just become an encrypted column, and `age` had just got its index.
+    db::table("users")
+        .filter(col("id").eq(1))
+        .update(values! { note: "one" })
+        .await?;
+    db::table("blind_indexes")
+        .filter(col("name").eq("age_index"))
+        .delete()
+        .await?;
+    let (users, indexes) = everything().await?;
+
+    run("encrypt User", 0).await;
+    let (now, indexes_now) = everything().await?;
+    assert_eq!(opened("users", "note", now[0].note.as_deref().unwrap()), b"one");
+    assert_eq!((&now[0].email, &now[0].age), (&users[0].email, &users[0].age));
+    assert_eq!(now[1], users[1]);
+    assert_eq!(indexes_now.len(), 6);
+    assert!(indexes.iter().all(|row| indexes_now.contains(row)));
+
+    // The other model has another index for the same column.
+    run("encrypt Contact", 0).await;
+    let found = Contact::query().filter(Contact::note_index.matches("one").await?);
+    assert_eq!(found.get().await?.len(), 1);
+    Ok(())
+}
+
+async fn a_wrong_key_changes_nothing() -> laravel::Result<()> {
+    const ANOTHER_KEY: &str = "3333333333333333333333333333333333333333333333333333333333333333";
+    create_users(&db::default_connection()?).await?;
+    let foreign = ring(Arc::new(Nacl), ANOTHER_KEY);
+    let email = seal_with(&foreign, "users", "email", b"rob@example.com");
+    // Plain rows at both ends, and more of them than are looked at.
+    for id in 1..=60 {
+        let email = if id == 30 {
+            email.clone()
+        } else {
+            format!("{id}@example.com")
+        };
+        db::table("users").insert(values! { id: id, email: email }).await?;
+    }
+    let before = everything().await?;
+    for command in ["encrypt User", "encrypt Contact User", "check User"] {
+        let text = run(command, 1).await;
+        assert!(text.contains("the key is probably wrong"), "{text}");
+        assert_eq!(everything().await?, before);
+    }
+
+    // One value that can be opened is enough. The other is reported.
+    let row = db::table("users").filter(col("id").eq(31));
+    row.update(values! { note: previous("note", "a note") }).await?;
+    let text = run("encrypt User", 1).await;
+    assert!(text.contains("59 values encrypted, 1 value moved"), "{text}");
+    assert!(text.contains("`User` 30: can't read `User.email`"), "{text}");
+    assert_eq!(raw_users().await?[29], before.0[29]);
+    Ok(())
+}
+
+async fn a_column_that_is_not_text_stops_the_run() -> laravel::Result<()> {
+    let connection = db::default_connection()?;
+    create_users(&connection).await?;
+    let schema = || connection.schema();
+    schema()
+        .alter("users", |table| {
+            table.drop_column("age");
+        })
+        .await?;
+    schema()
+        .alter("users", |table| {
+            table.big_integer("age").nullable();
+        })
+        .await?;
+    let row = values! { email: "rob@example.com", age: 42 };
+    db::table("users").insert(row).await?;
+
+    // The other model could be encrypted, but nothing is changed if one of them can't be.
+    let text = run("encrypt Contact User", 1).await;
+    assert!(text.contains("`users.age` can't hold encrypted values"), "{text}");
+    assert!(text.contains("Nothing was changed"), "{text}");
+    let email: Option<String> = db::table("users").value("email").await?;
+    assert_eq!(email.unwrap(), "rob@example.com");
+    assert!(index_rows().await?.is_empty());
+
+    if connection.driver() == Driver::Postgres {
+        schema()
+            .alter("users", |table| {
+                table.char("age").length(200).change();
+            })
+            .await?;
+        let text = run("encrypt User", 1).await;
+        assert!(text.contains("its type is `character(200)`"), "{text}");
+    }
+    schema()
+        .alter("users", |table| {
+            table.text("age").nullable().change();
+        })
+        .await?;
+    run("encrypt User", 0).await;
+    let age: Option<i64> = User::query().first().await?.unwrap().age.as_deref().copied();
+    assert_eq!(age, Some(42));
+    Ok(())
+}
+
+async fn missing_tables_and_columns_stop_the_run() -> laravel::Result<()> {
+    let connection = db::default_connection()?;
+    let text = run("encrypt User", 1).await;
+    assert!(text.contains("there is no table `users`"), "{text}");
+
+    create_users(&connection).await?;
+    db::table("users").insert(values! { email: "rob@example.com" }).await?;
+    let before = raw_users().await?;
+    connection
+        .schema()
+        .alter("blind_indexes", |table| {
+            table.drop_column("source");
+        })
+        .await?;
+    let text = run("encrypt User", 1).await;
+    assert!(text.contains("`blind_indexes` has no column `source`"), "{text}");
+    connection.schema().drop("blind_indexes").await?;
+    let text = run("encrypt User", 1).await;
+    assert!(text.contains("there is no table `blind_indexes`"), "{text}");
+    assert_eq!(raw_users().await?, before);
+
+    connection
+        .schema()
+        .alter("users", |table| {
+            table.drop_column("note");
+        })
+        .await?;
+    let text = run("check User", 1).await;
+    assert!(text.contains("`users` has no column `note`"), "{text}");
+    Ok(())
+}
+
+async fn a_bad_row_is_left_alone_and_the_others_are_done() -> laravel::Result<()> {
+    create_users(&db::default_connection()?).await?;
+    let good = current("note", "a note");
+    let cut = &good[..good.len() - 4];
+    for row in [
+        values! { email: "first@example.com" },
+        // All of the row stays, also the column that could be encrypted.
+        values! { email: "second@example.com", note: cut },
+        values! { email: "third@example.com", age: "forty" },
+        values! { email: "nacl:", age: "twelve" },
+        values! { email: "last@example.com", note: good.clone() },
+    ] {
+        db::table("users").insert(row).await?;
+    }
+    let before = raw_users().await?;
+
+    let text = run("encrypt User", 1).await;
+    assert!(
+        text.contains("`User`: 5 rows, 2 values encrypted, 4 index rows written, 3 rows left unchanged\n"),
+        "{text}"
+    );
+    assert!(text.contains("`User` 2: can't read `User.note`"), "{text}");
+    assert!(
+        text.contains(
+            "`User` 3: can't read `User.age`: it holds plaintext, and that isn't the text of a value of type"
+        ),
+        "{text}"
+    );
+    // Both columns are named.
+    assert!(text.contains("`User` 4: can't read `User.email`"), "{text}");
+    assert!(text.contains("; can't read `User.age`"), "{text}");
+    // The values themselves aren't.
+    assert!(!text.contains("forty") && !text.contains("example.com"), "{text}");
+
+    let after = raw_users().await?;
+    assert_eq!(after[1..4], before[1..4]);
+    assert_eq!(opened("users", "email", &after[0].email), b"first@example.com");
+    assert_eq!(opened("users", "email", &after[4].email), b"last@example.com");
+    for id in 1..=5 {
+        let expected: &[&str] = if (2..=4).contains(&id) {
+            &[]
+        } else {
+            &["email_index", "town_and_email"]
+        };
+        assert_eq!(index_names(id).await?, expected);
+    }
+
+    // The rows are done in the other direction too.
+    let text = run("encrypt User --desc", 1).await;
+    let position = |id: u8| text.find(&format!("`User` {id}: ")).unwrap();
+    assert!(position(4) < position(3) && position(3) < position(2), "{text}");
+    Ok(())
+}
+
+async fn a_row_and_its_index_rows_are_written_together() -> laravel::Result<()> {
+    let connection = db::default_connection()?;
+    create_users(&connection).await?;
+    connection.schema().drop("blind_indexes").await?;
+    connection
+        .schema()
+        .create("blind_indexes", |table| {
+            blind_indexes(table, KeyType::Integer);
+            table.check("no_age_index", col("name").ne("age_index"));
+        })
+        .await?;
+    for age in [None, Some("41"), None] {
+        let row = values! { email: "rob@example.com", age: age };
+        db::table("users").insert(row).await?;
+    }
+    let before = raw_users().await?;
+
+    let text = run("encrypt User", 1).await;
+    assert!(text.contains("3 rows, 2 values encrypted"), "{text}");
+    assert!(text.contains("`User` 2: "), "{text}");
+    let after = raw_users().await?;
+    assert_eq!(after[1], before[1]);
+    assert_ne!(after[0], before[0]);
+    assert_ne!(after[2], before[2]);
+    assert!(index_names(2).await?.is_empty());
+    Ok(())
+}
+
+async fn a_run_stops_when_the_database_refuses_everything() -> laravel::Result<()> {
+    let connection = db::default_connection()?;
+    create_users(&connection).await?;
+    connection
+        .schema()
+        .alter("users", |table| table.check("email_is_plain", !is_ciphertext("email")))
+        .await?;
+    for id in 1..=30 {
+        let email = format!("{id}@example.com");
+        db::table("users").insert(values! { email: email }).await?;
+    }
+    let before = everything().await?;
+
+    let text = run("encrypt User", 1).await;
+    assert!(text.contains("too many rows in a row"), "{text}");
+    assert!(text.contains("`User`: 20 rows, 20 rows left unchanged\n"), "{text}");
+    assert_eq!(everything().await?, before);
+    Ok(())
+}
+
+async fn a_stopped_run_can_be_repeated() -> laravel::Result<()> {
+    create_users(&db::default_connection()?).await?;
+    for id in 1..=3 {
+        let email = format!("{id}@example.com");
+        db::table("users").insert(values! { email: email }).await?;
+    }
+
+    let text = run_until("encrypt Contact User", 130, Some(Signal::Interrupt)).await;
+    assert!(text.contains("Stopped"), "{text}");
+    let text = run_until("encrypt User", 130, Some(Signal::Interrupt)).await;
+    assert!(
+        text.contains("`User`: 1 row, 1 value encrypted, 2 index rows written\n"),
+        "{text}"
+    );
+    assert_eq!(index_rows().await?.len(), 2);
+    run_until("check User", 130, Some(Signal::Interrupt)).await;
+
+    let text = run("encrypt User", 0).await;
+    assert!(text.contains("3 rows, 2 values encrypted"), "{text}");
+    assert_eq!(index_rows().await?.len(), 6);
+    Ok(())
+}
+
+/// The application goes on while the command runs. It changes the last rows first, so that it comes across the command.
+async fn edits_during_a_run_are_not_lost() -> laravel::Result<()> {
+    create_users(&db::default_connection()?).await?;
+    let count = 60;
+    for id in 1..=count {
+        let row = values! { email: format!("{id}@example.com"), age: id.to_string() };
+        db::table("users").insert(row).await?;
+    }
+
+    let edits = async {
+        for id in (1..=count).rev() {
+            db::transaction_with_attempts(10, async |_| {
+                let mut user = User::find(id).await?.unwrap();
+                match id % 3 {
+                    0 => user.delete().await?,
+                    1 => {
+                        let email = format!("new-{id}@example.com");
+                        update!(user {
+                            email: email,
+                            town: "Rye"
+                        })
+                        .await?;
+                    }
+                    _ => {
+                        update!(user {
+                            age: secret(None::<i64>)
+                        })
+                        .await?
+                    }
+                }
+                Ok(())
+            })
+            .await?;
+        }
+        Ok::<_, laravel::Error>(())
+    };
+    let (text, edited) = tokio::join!(run("encrypt User", 0), edits);
+    edited?;
+
+    let users = raw_users().await?;
+    assert_eq!(users.len(), 40);
+    for user in &users {
+        let is_changed = user.id % 3 == 1;
+        let email = format!("{}{}@example.com", if is_changed { "new-" } else { "" }, user.id);
+        assert_eq!(opened("users", "email", &user.email), email.as_bytes());
+        assert_eq!(user.town, if is_changed { "Rye" } else { "York" });
+        let age = user.age.as_deref().map(|age| opened("users", "age", age));
+        assert_eq!(age, is_changed.then(|| user.id.to_le_bytes().to_vec()));
+        let names: &[&str] = if is_changed {
+            &["age_index", "email_index", "town_and_email"]
+        } else {
+            &["email_index", "town_and_email"]
+        };
+        assert_eq!(index_names(user.id).await?, names);
+    }
+    assert_eq!(index_rows().await?.len(), 100, "{text}");
+    run("check User", 0).await;
+    let indexes = index_rows().await?;
+    db::table("blind_indexes").delete().await?;
+    run("encrypt User", 0).await;
+    assert_eq!(index_rows().await?, indexes);
+    Ok(())
+}
+
+async fn two_runs_do_not_disturb_each_other() -> laravel::Result<()> {
+    create_users(&db::default_connection()?).await?;
+    for id in 1..=120 {
+        let row = values! { email: format!("{id}@example.com"), age: id.to_string() };
+        db::table("users").insert(row).await?;
+    }
+
+    tokio::join!(
+        run("encrypt User", 0),
+        run("encrypt User --desc", 0),
+        run("encrypt User", 0)
+    );
+    for user in raw_users().await? {
+        assert_eq!(
+            opened("users", "email", &user.email),
+            format!("{}@example.com", user.id).as_bytes()
+        );
+    }
+    assert_eq!(index_rows().await?.len(), 360);
+    run("check User", 0).await;
+    Ok(())
+}
+
+/// Creates two users that need nothing, and returns their index rows.
+async fn create_current_users() -> laravel::Result<Vec<IndexRow>> {
+    create_users(&db::default_connection()?).await?;
+    for id in 1..=2 {
+        let row = values! { town: "Rye", email: format!("{id}@example.com"), age: id.to_string() };
+        db::table("users").insert(row).await?;
+    }
+    run("encrypt User", 0).await;
+
+    index_rows().await
+}
+
+async fn outdated_index_rows_are_found() -> laravel::Result<()> {
+    let right = create_current_users().await?;
+    let index_row = |name: &str| {
+        db::table("blind_indexes")
+            .filter(col("indexable_id").eq(1))
+            .filter(col("name").eq(name.to_owned()))
+    };
+    let user = || db::table("users").filter(col("id").eq(1));
+
+    // An instance that still had another key has written it.
+    let source = right[1].source.as_deref().unwrap();
+    assert_eq!((right[1].indexable_id, &*right[1].name), (1, "email_index"));
+    let of_another_key = values! { value: "wrong", source: format!("{}{}", "0".repeat(16), &source[16..]) };
+    index_row("email_index").update(of_another_key).await?;
+    // PHP has written it, or the version before the `source` column.
+    index_row("age_index")
+        .update(values! { value: "wrong", source: None::<String> })
+        .await?;
+    // A quiet write has changed the plain column of a compound index.
+    index_row("town_and_email").update(values! { value: "wrong" }).await?;
+    let text = run("encrypt User", 0).await;
+    assert!(text.contains("`User`: 2 rows, 3 index rows written\n"), "{text}");
+    assert_eq!(index_rows().await?, right);
+
+    // A query has changed a value, or removed it.
+    let email = current("email", "new@example.com");
+    user().update(values! { email: email, age: None::<String> }).await?;
+    run("check User", 1).await;
+    run("encrypt User", 0).await;
+    assert_eq!(index_names(1).await?, ["email_index", "town_and_email"]);
+    let found = User::query().filter(User::email_index.matches("new@example.com").await?);
+    assert_eq!(found.get().await?.len(), 1);
+    assert_eq!(index_rows().await?[2..], right[3..]);
+    Ok(())
+}
+
+async fn indexes_are_rebuilt_on_demand() -> laravel::Result<()> {
+    let right = create_current_users().await?;
+    // As if the function that prepares the values had changed. Nothing in the database shows that.
+    let rows = db::table("blind_indexes").filter(col("name").eq("email_index"));
+    rows.update(values! { value: "from the old function" }).await?;
+    let before = everything().await?;
+    let text = run("encrypt User", 0).await;
+    assert!(text.contains("`User`: 2 rows, nothing to do\n"), "{text}");
+    assert_eq!(everything().await?, before);
+
+    let text = run("encrypt User --rebuild-indexes", 0).await;
+    assert!(text.contains("`User`: 2 rows, 6 index rows written\n"), "{text}");
+    assert_eq!(everything().await?, (before.0, right));
+    Ok(())
+}
+
+async fn values_keep_their_binding() -> laravel::Result<()> {
+    const PLACE: Place<'static> = Place {
+        table: "patients",
+        column: "record",
+    };
+    let connection = db::default_connection()?;
+    let schema = || connection.schema();
+    schema()
+        .create("patients", |table| {
+            table.ulid("id").primary();
+            table.string("clinic").nullable();
+            table.text("record");
+        })
+        .await?;
+    schema()
+        .create("patient_indexes", |table| blind_indexes(table, KeyType::Ulid))
+        .await?;
+    let binding = Binding::Canonical {
+        columns: &["id", "clinic"],
+        literals: &[],
+        context: true,
+    };
+    let old = ring(Arc::new(Boring), PREVIOUS_KEY);
+    let seal = |id: Ulid| {
+        let aad = binding.encode(PLACE, &[&id.to_string(), "north"])?;
+        Ok::<_, laravel::Error>(old.seal(PLACE, &aad, b"a record")?)
+    };
+    let mut ids: Vec<_> = (0..4).map(|_| laravel::str::ulid()).collect();
+    ids.sort();
+    for (id, clinic, record) in [
+        (ids[0], Some("north"), "a record".to_owned()),
+        (ids[1], Some("north"), seal(ids[1])?),
+        // It's the value of another row, and this one has nothing to be bound to.
+        (ids[2], Some("north"), seal(ids[1])?),
+        (ids[3], None, "a record".to_owned()),
+    ] {
+        let id = id.to_string();
+        db::table("patients")
+            .insert(values! { id: id, clinic: clinic, record: record })
+            .await?;
+    }
+    let stored = async || {
+        db::table("patients")
+            .order_by(col("id"))
+            .pluck::<String>("record")
+            .await
+    };
+    let before = stored().await?;
+
+    let text = run("encrypt patients", 1).await;
+    assert!(
+        text.contains(
+            "`Patient`: 4 rows, 1 value encrypted, 1 value moved to the current key, 2 index rows written, 2 rows"
+        ),
+        "{text}"
+    );
+    assert!(text.contains(&format!("`Patient` {}: ", ids[2])), "{text}");
+    assert!(text.contains(&format!("`Patient` {}: ", ids[3])), "{text}");
+    assert!(text.contains("bound to `clinic`"), "{text}");
+    let after = stored().await?;
+    assert_eq!(after[2..], before[2..]);
+    for id in &ids[..2] {
+        let patient = Patient::find(*id).await?.unwrap();
+        assert_eq!(*patient.record, "a record");
+        assert!(!patient.record.uses_previous_key());
+    }
+    let found = Patient::query().filter(Patient::record_index.matches("a record").await?);
+    assert_eq!(found.count().await?, 2);
+
+    // MySQL takes both for the same key.
+    if connection.driver() == Driver::MySql {
+        let id = ids[0].to_string();
+        db::table("patient_indexes")
+            .filter(col("indexable_id").eq(id.clone()))
+            .update(values! { indexable_id: id.to_uppercase() })
+            .await?;
+        let text = run("encrypt Patient", 1).await;
+        assert!(text.contains("`Patient`: 4 rows, 2 rows left unchanged\n"), "{text}");
+    }
+
+    db::table("patients")
+        .filter(col("id").is_in([ids[2].to_string(), ids[3].to_string()]))
+        .delete()
+        .await?;
+    run("check Patient", 0).await;
+    Ok(())
+}
+
+async fn documents_are_encrypted_leaf_by_leaf() -> laravel::Result<()> {
+    const PLACE: Place<'static> = Place {
+        table: "profiles",
+        column: "document",
+    };
+    let connection = db::default_connection()?;
+    connection
+        .schema()
+        .create("profiles", |table| {
+            table.id();
+            table.json("document").nullable();
+        })
+        .await?;
+    let ssn = |ring: KeyRing| {
+        let path = [JsonKey::Name("ssn")];
+        ring.seal_json_leaf(PLACE, JsonPath(&path), b"", b"AB 12").unwrap()
+    };
+    let plain = json!({"ssn": "AB 12", "age": 42, "theme": "dark"});
+    let with_ssn = |ssn: String| json!({"ssn": ssn, "age": 42, "theme": "dark"});
+    let insert = async |document: Option<&Value>| {
+        let document = document.map(ToString::to_string);
+        db::table("profiles").insert(values! { document: document }).await
+    };
+
+    // Values in a document say something about the key too.
+    insert(Some(&plain)).await?;
+    insert(Some(&with_ssn(ssn(ring(Arc::new(Nacl), &"3".repeat(64)))))).await?;
+    let text = run("encrypt Profile", 1).await;
+    assert!(text.contains("the key is probably wrong"), "{text}");
+    db::table("profiles").filter(col("id").eq(2)).delete().await?;
+
+    insert(Some(&with_ssn(ssn(ring(Arc::new(Boring), PREVIOUS_KEY))))).await?;
+    insert(Some(&with_ssn(ssn(ring(Arc::new(Nacl), KEY))))).await?;
+    insert(None).await?;
+    insert(Some(&json!({"ssn": "AB 12", "phone": "1234"}))).await?;
+    let text = run("encrypt Profile", 1).await;
+    assert!(
+        text.contains("`Profile`: 5 rows, 3 values encrypted, 1 row left unchanged\n"),
+        "{text}"
+    );
+    assert!(text.contains("`Profile` 6: "), "{text}");
+
+    db::table("profiles").filter(col("id").eq(6)).delete().await?;
+    let text = run("encrypt Profile", 0).await;
+    assert!(text.contains("`Profile`: 4 rows, nothing to do\n"), "{text}");
+    run("check Profile", 0).await;
+    let profiles = Profile::query().order_by(Profile::id.asc()).get().await?;
+    for profile in &profiles[..3] {
+        let document = profile.document.as_ref().unwrap();
+        assert_eq!(document.0, plain);
+        assert!(!document.uses_previous_key());
+    }
+    assert!(profiles[3].document.is_none());
+    Ok(())
+}
+
+/// PHP does that for a boolean column that isn't declared as optional.
+async fn a_null_that_php_encrypted_becomes_null() -> laravel::Result<()> {
+    let connection = db::default_connection()?;
+    connection
+        .schema()
+        .create("answers", |table| {
+            table.id();
+            table.text("is_smoker").nullable();
+            table.text("is_member");
+            table.text("token").nullable();
+        })
+        .await?;
+    let seal = |column, value: u8| seal_with(&ring(Arc::new(Nacl), KEY), "answers", column, &[value]);
+    for (smoker, member, token) in [
+        (seal("is_smoker", 0), seal("is_member", 2), None),
+        ("1".to_owned(), "0".to_owned(), None),
+        ("1".to_owned(), seal("is_member", 0), None),
+        ("1".to_owned(), "1".to_owned(), Some("bytes")),
+    ] {
+        let row = values! { is_smoker: smoker, is_member: member, token: token };
+        db::table("answers").insert(row).await?;
+    }
+
+    let text = run("encrypt Answer", 1).await;
+    assert!(
+        text.contains(
+            "`Answer`: 4 rows, 2 values encrypted, 1 value moved to the current key, 2 rows left unchanged\n"
+        ),
+        "{text}"
+    );
+    assert!(text.contains("`Answer` 3: `Answer.is_member` is NULL"), "{text}");
+    assert!(
+        text.contains("`Answer` 4: can't read `Answer.token`: it holds plaintext, and a text doesn't say"),
+        "{text}"
+    );
+    let answers = Answer::query()
+        .filter(Answer::id.le(2))
+        .order_by(Answer::id.asc())
+        .get()
+        .await?;
+    let values: Vec<_> = answers
+        .iter()
+        .map(|answer| (answer.is_smoker.as_deref().copied(), *answer.is_member))
+        .collect();
+    assert_eq!(values, [(None, true), (Some(true), false)]);
+    Ok(())
+}
+
+/// Runs a test on SQLite, for what doesn't depend on the database.
+async fn on_sqlite(test: impl AsyncFnOnce() -> laravel::Result<()>) -> laravel::Result<()> {
+    application(support::sqlite()).scope(test).await
+}
+
+/// A second encryption would hide the damage, and what is left of the value.
+#[tokio::test]
+async fn a_cut_value_is_never_encrypted_again() -> laravel::Result<()> {
+    on_sqlite(async || {
+        create_users(&db::default_connection()?).await?;
+        let backends: [Arc<dyn Backend>; 3] = [Arc::new(Nacl), Arc::new(Boring), Arc::new(FipsAlgorithms)];
+        for (backend, key) in backends.into_iter().zip([KEY, PREVIOUS_KEY, KEY]) {
+            db::table("users").delete().await?;
+            let text = seal_with(&ring(backend, key), "users", "email", b"rob@example.com");
+            // Without its padding it's still whole.
+            let text = text.trim_end_matches('=');
+            for length in 5..text.len() {
+                db::table("users").insert(values! { email: &text[..length] }).await?;
+            }
+            // The key is right, so the run doesn't stop at once.
+            db::table("users")
+                .insert(values! { email: current("email", "rob@example.com") })
+                .await?;
+            let before = raw_users().await?;
+
+            let output = run("encrypt User", 1).await;
+            let rows = text.len() - 4;
+            let bad = rows - 1;
+            // The good row had no index rows yet.
+            let summary = format!("`User`: {rows} rows, 2 index rows written, {bad} rows left unchanged\n");
+            assert!(output.contains(&summary), "{output}");
+            assert!(
+                output.contains(&format!("`User`: {} more rows\n", bad - 20)),
+                "{output}"
+            );
+            assert_eq!(raw_users().await?, before);
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// MySQL does this to a value that doesn't fit, unless it's strict.
+#[tokio::test]
+async fn a_value_that_the_database_cuts_is_not_stored() -> laravel::Result<()> {
+    on_sqlite(async || {
+        let connection = db::default_connection()?;
+        create_users(&connection).await?;
+        connection
+            .query(
+                "create trigger cut after update of email on users begin \
+                 update users set email = substr(new.email, 1, 40) where id = new.id; end",
+            )
+            .statement()
+            .await?;
+        db::table("users").insert(values! { email: "rob@example.com" }).await?;
+        let before = everything().await?;
+
+        let text = run("encrypt User", 1).await;
+        assert!(text.contains("A column can be too short"), "{text}");
+        assert_eq!(everything().await?, before);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn models_are_found_by_name_and_by_table() -> laravel::Result<()> {
+    on_sqlite(async || {
+        create_users(&db::default_connection()?).await?;
+        for name in ["User", "Contact", "User Contact User"] {
+            run(&format!("encrypt {name}"), 0).await;
+            run(&format!("check {name}"), 0).await;
+        }
+
+        for command in ["encrypt", "check"] {
+            let text = run(&format!("{command} Member"), 2).await;
+            assert!(text.contains("is called `Member`"), "{text}");
+            for name in ["`Patient` (table `patients`)", "`User` (table `users`)"] {
+                assert!(text.contains(name), "{text}");
+            }
+            // Two models have it.
+            let text = run(&format!("{command} User users"), 2).await;
+            assert!(text.contains("more than one model"), "{text}");
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_key_is_no_argument() -> laravel::Result<()> {
+    on_sqlite(async || {
+        create_users(&db::default_connection()?).await?;
+        for command in ["encrypt", "check"] {
+            let text = run(&format!("{command} User {PREVIOUS_KEY}"), 2).await;
+            assert!(text.contains("takes no key"), "{text}");
+            assert!(!text.contains(PREVIOUS_KEY), "{text}");
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// Without an argument it's all of them, and one that isn't ready keeps the others from being changed.
+#[tokio::test]
+async fn all_models_are_encrypted_by_default() -> laravel::Result<()> {
+    on_sqlite(async || {
+        let connection = db::default_connection()?;
+        create_users(&connection).await?;
+        db::table("users")
+            .insert(values! { email: "rob@example.com", note: "a note" })
+            .await?;
+        let before = everything().await?;
+        let text = run("encrypt", 1).await;
+        assert!(text.contains("`Profile`: there is no table `profiles`"), "{text}");
+        assert_eq!(everything().await?, before);
+
+        for (name, columns) in [
+            ("patients", &["clinic", "record"][..]),
+            ("profiles", &["document"]),
+            ("customers", &["email"]),
+            ("answers", &["is_smoker", "is_member", "token"]),
+        ] {
+            connection
+                .schema()
+                .create(name, |table| {
+                    table.id();
+                    for column in columns {
+                        table.text(*column).nullable();
+                    }
+                })
+                .await?;
+        }
+        for name in ["patient_indexes", "php_indexes"] {
+            connection
+                .schema()
+                .create(name, |table| blind_indexes(table, KeyType::Integer))
+                .await?;
+        }
+        run("encrypt", 0).await;
+        // `note` has an index that belongs to the other model.
+        assert_eq!(index_names(1).await?, ["email_index", "note_index", "town_and_email"]);
+        run("check", 0).await;
+        Ok(())
+    })
+    .await
+}
+
+/// PHP has written the table with the key of such a file.
+#[tokio::test]
+async fn a_key_file_can_be_the_previous_key() -> laravel::Result<()> {
+    let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("encrypt-old.key");
+    std::fs::write(&path, [0x22; 32])?;
+    let app = support::configure(support::sqlite())
+        .with_env("WAXJACK_PREVIOUS_KEYS", "")
+        .with_env("WAXJACK_PREVIOUS_FILE_PATHS", path.display().to_string())
+        .create();
+    APP.set(Some(app.clone()));
+
+    app.scope(async || {
+        create_users(&db::default_connection()?).await?;
+        let old = ring(Arc::new(Nacl), PREVIOUS_KEY);
+        let email = seal_with(&old, "users", "email", b"rob@example.com");
+        db::table("users").insert(values! { email: email }).await?;
+
+        let text = run("encrypt User", 0).await;
+        assert!(
+            text.contains("`User`: 1 row, 1 value moved to the current key, 2 index rows written\n"),
+            "{text}"
+        );
+        let user = &raw_users().await?[0];
+        assert_eq!(opened("users", "email", &user.email), b"rob@example.com");
+        Ok(())
+    })
+    .await
+}

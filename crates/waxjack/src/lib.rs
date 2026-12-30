@@ -433,8 +433,9 @@ pub mod __private {
 
     pub use crate::bound::{BoundColumn, Patch, canonical, check, is_null, is_tied, source, source_of, take};
     pub use crate::column::{Field, Source};
+    pub use crate::commands::AnyColumn;
     pub use crate::covered::{Covered, Part, alone, is_changed, part};
-    pub use crate::index::{Index, IndexColumn, on_text};
+    pub use crate::index::{Index, IndexColumn, on_text, typed};
     pub use crate::json::{JsonMap, Kind, Listed, Step, has_index, has_keys};
     pub use crate::model::{NotEncrypted, Probe, Registration};
     pub use crate::stored::{Stored, seal_again, settle};

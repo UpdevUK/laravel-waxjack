@@ -1,3 +1,5 @@
+use std::any::Any;
+
 use laravel::db::Row;
 use laravel::model::Changes;
 use zeroize::Zeroizing;
@@ -38,21 +40,37 @@ pub struct IndexColumn<M: 'static> {
     pub read: fn(&Row) -> laravel::Result<Covered>,
     /// Whether an update changes the column.
     pub is_changed: fn(&M, &Changes<M>) -> bool,
-    pub is_encrypted: bool,
+    /// Reads an encrypted column by itself. There is no such function for one that isn't encrypted.
+    pub of_value: Option<fn(&dyn Any) -> laravel::Result<Covered>>,
     /// What happens to a value before it's hashed.
     pub steps: &'static [Transform],
+}
+
+impl<M: 'static> IndexColumn<M> {
+    pub(crate) const fn is_encrypted(&self) -> bool {
+        self.of_value.is_some()
+    }
+}
+
+/// The value of an encrypted column whose type isn't known where it is kept.
+#[doc(hidden)]
+pub fn typed<C: 'static>(value: &dyn Any) -> laravel::Result<&C> {
+    value
+        .downcast_ref()
+        .ok_or_else(|| laravel::Error::msg("the value belongs to another column"))
 }
 
 /// What an index row is made from.
 pub(crate) struct Input<M: 'static> {
     pub(crate) index: &'static Index<M>,
     /// See [`Index::value`].
-    value: Option<Bytes>,
+    pub(crate) value: Option<Bytes>,
     /// `None` if the database holds plaintext, which doesn't tell one value from the next.
-    source: Option<String>,
+    pub(crate) source: Option<String>,
 }
 
 /// What the index table holds for one index of a row.
+#[derive(Clone)]
 pub(crate) struct Entry {
     pub(crate) name: &'static str,
     pub(crate) value: Option<String>,

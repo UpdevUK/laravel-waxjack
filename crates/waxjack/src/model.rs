@@ -6,6 +6,7 @@ use laravel::model::{Changes, Draft, Model};
 use thiserror::Error;
 
 use crate::bound::{BoundColumn, Patch};
+use crate::commands::{AnyColumn, Table, TableOf};
 use crate::index::Index;
 use crate::upkeep;
 
@@ -13,6 +14,10 @@ use crate::upkeep;
 pub trait Waxjack: Model {
     #[doc(hidden)]
     const INDEX_TABLE: &'static str;
+
+    /// All encrypted columns.
+    #[doc(hidden)]
+    const COLUMNS: &'static [AnyColumn];
 
     #[doc(hidden)]
     const INDEXES: &'static [Index<Self>];
@@ -44,13 +49,14 @@ pub trait Waxjack: Model {
 #[doc(hidden)]
 #[derive(Debug)]
 pub struct Registration {
-    model: &'static str,
-    table: &'static str,
+    pub(crate) model: &'static str,
+    pub(crate) table: &'static str,
     connection: Option<&'static str>,
     morph: &'static str,
     index_table: &'static str,
     is_indexed: bool,
     listen: fn(&mut Dispatcher),
+    pub(crate) operations: &'static dyn Table,
 }
 
 impl Registration {
@@ -64,6 +70,7 @@ impl Registration {
             index_table: M::INDEX_TABLE,
             is_indexed: !M::INDEXES.is_empty(),
             listen: upkeep::listen::<M>,
+            operations: const { &TableOf::<M>::new() },
         }
     }
 
@@ -146,6 +153,7 @@ encrypted! {
 #[cfg(test)]
 mod tests {
     use super::Registration;
+    use crate::commands::Nothing;
 
     const USER: Registration = Registration {
         model: "User",
@@ -155,6 +163,7 @@ mod tests {
         index_table: "blind_indexes",
         is_indexed: true,
         listen: |_| {},
+        operations: &Nothing,
     };
 
     #[test]

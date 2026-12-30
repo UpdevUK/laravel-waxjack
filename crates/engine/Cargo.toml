@@ -1,6 +1,6 @@
 [package]
 name = "laravel-waxjack-engine"
-description = "The encryption and blind index formats of CipherSweet, without a framework"
+description = "The encryption and blind indexes of Waxjack, without the framework. Compatible with the formats of CipherSweet"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

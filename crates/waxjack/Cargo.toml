@@ -30,6 +30,10 @@ name = "columns"
 required-features = ["database-sqlite"]
 
 [[test]]
+name = "compound_indexes"
+required-features = ["database-sqlite"]
+
+[[test]]
 name = "configuration"
 required-features = ["database-sqlite"]
 
@@ -46,6 +50,10 @@ name = "mistakes"
 required-features = ["database-sqlite"]
 
 [[test]]
+name = "own_hooks"
+required-features = ["database-sqlite"]
+
+[[test]]
 name = "plaintext"
 required-features = ["database-sqlite"]
 
@@ -58,7 +66,15 @@ name = "shared_morph_name"
 required-features = ["database-sqlite"]
 
 [[test]]
+name = "sync"
+required-features = ["database-sqlite"]
+
+[[test]]
 name = "transaction_rule"
+required-features = ["database-sqlite"]
+
+[[test]]
+name = "updates"
 required-features = ["database-sqlite"]
 
 # The application picks its database. A default here would be forced on every application, because Cargo unifies

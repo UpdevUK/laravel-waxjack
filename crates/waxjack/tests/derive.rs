@@ -64,20 +64,37 @@ pub struct Indexed {
     pub id: i64,
     /// A column with several indexes. The first ones have one step each.
     #[serde(skip)]
-    #[blind_index(a, lowercase)]
-    #[blind_index(b, alpha)]
-    #[blind_index(c, alphanumeric)]
-    #[blind_index(d, digits_only)]
-    #[blind_index(e, first_character)]
-    #[blind_index(f, last_four_digits)]
-    #[blind_index(g, with = members::same)]
-    #[blind_index(h, digits_only, first_character, bits = 512, fast)]
-    #[blind_index(i, cost(opslimit = 5))]
-    #[blind_index(j, cost(memlimit = 67_108_864))]
-    #[blind_index(k, cost(iterations = 60_000))]
-    #[blind_index(l, name = "another name", bits = 1)]
-    #[blind_index(r#type, fast)]
+    #[blind_index(a(lowercase))]
+    #[blind_index(b(alpha))]
+    #[blind_index(c(alphanumeric))]
+    #[blind_index(d(digits_only))]
+    #[blind_index(e(first_character))]
+    #[blind_index(f(last_four_digits))]
+    #[blind_index(g(with = members::same))]
+    #[blind_index(h(digits_only, first_character, bits = 512, fast))]
+    #[blind_index(i(cost(opslimit = 5)))]
+    #[blind_index(j(cost(memlimit = 67_108_864)))]
+    #[blind_index(k(cost(iterations = 60_000)))]
+    #[blind_index(l(name = "another name", bits = 1))]
+    #[blind_index(r#type(fast))]
     pub text: Ciphered<String, IndexedText>,
+}
+
+/// Clippy must not take what two indexes have in common for a mistake.
+#[model(hooks)]
+#[derive(Waxjack)]
+#[blind_index(name_and_town(columns(name(lowercase), town), bits = 64, fast))]
+#[blind_index(name_and_street(columns(name(lowercase), street), bits = 64, fast))]
+pub struct Resident {
+    /// The key.
+    pub id: i64,
+    /// An encrypted column under two indexes.
+    #[serde(skip)]
+    pub name: Ciphered<String, ResidentName>,
+    /// The first of the other columns.
+    pub town: String,
+    /// The second one.
+    pub street: String,
 }
 
 async fn create_users() -> laravel::Result<()> {

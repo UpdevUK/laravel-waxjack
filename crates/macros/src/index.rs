@@ -1,20 +1,39 @@
 //! What a model says about its blind indexes.
 
-use proc_macro2::Span;
+use proc_macro2::{Delimiter, Span, TokenStream, TokenTree};
+use quote::ToTokens;
 use syn::ext::IdentExt;
 use syn::meta::ParseNestedMeta;
 use syn::spanned::Spanned;
-use syn::{Attribute, Error, Ident, LitInt, LitStr, Path, Result};
+use syn::token::Paren;
+use syn::{Attribute, Error, Ident, LitInt, LitStr, Path, Result, Token};
 
 use crate::parse::{set, set_text};
 
-/// `#[blind_index(email_index, lowercase, bits = 128, fast)]`
+/// `#[blind_index(email_index(lowercase, bits = 128, fast))]`
+///
+/// The options are inside the name, because Clippy takes an option that two attributes of a model have in common for a
+/// mistake.
 pub(crate) struct Index {
     pub(crate) name: Ident,
     pub(crate) stored_name: Option<LitStr>,
-    pub(crate) steps: Vec<Step>,
+    pub(crate) covers: Covers,
     pub(crate) bits: Option<LitInt>,
     pub(crate) hash: Option<Hash>,
+}
+
+/// What an index is made from.
+pub(crate) enum Covers {
+    /// The column that has the attribute, after these steps.
+    Column(Vec<Step>),
+    /// The columns that the attribute of the model names.
+    Columns(Vec<Part>, Option<Path>),
+}
+
+/// A column of a compound index: `name(lowercase)`
+pub(crate) struct Part {
+    pub(crate) column: Ident,
+    pub(crate) steps: Vec<Step>,
 }
 
 /// What happens to a value before it's hashed.
@@ -45,40 +64,67 @@ const TEXT_STEPS: [(&str, &str); 6] = [
     ("last_four_digits", "LastFourDigits"),
 ];
 
+const STEPS: &str = "expected `lowercase`, `alpha`, `alphanumeric`, `digits_only`, `first_character`, \
+                     `last_four_digits` or `with = function`";
+
 const OPTIONS: &str = "expected `lowercase`, `alpha`, `alphanumeric`, `digits_only`, `first_character`, \
                        `last_four_digits`, `with = function`, `bits = 256`, `fast`, `cost(..)` or `name = \"..\"`";
 
+const COMPOUND_OPTIONS: &str =
+    "expected `columns(..)`, `pack = function`, `bits = 256`, `fast`, `cost(..)` or `name = \"..\"`";
+
 impl Index {
-    pub(crate) fn parse_all(attributes: &[Attribute]) -> Result<Vec<Self>> {
-        attributes
-            .iter()
-            .filter(|attribute| attribute.path().is_ident("blind_index"))
-            .map(Self::parse)
+    /// The indexes over the column that has these attributes.
+    pub(crate) fn of_column(attributes: &[Attribute]) -> Result<Vec<Self>> {
+        Self::attributes(attributes)
+            .map(|attribute| Self::parse(attribute, Covers::Column(Vec::new())))
             .collect()
     }
 
-    fn parse(attribute: &Attribute) -> Result<Self> {
+    /// The compound indexes of the model that has these attributes.
+    pub(crate) fn of_model(attributes: &[Attribute]) -> impl Iterator<Item = Result<Self>> {
+        Self::attributes(attributes).map(|attribute| Self::parse(attribute, Covers::Columns(Vec::new(), None)))
+    }
+
+    fn attributes(attributes: &[Attribute]) -> impl Iterator<Item = &Attribute> {
+        attributes
+            .iter()
+            .filter(|attribute| attribute.path().is_ident("blind_index"))
+    }
+
+    fn parse(attribute: &Attribute, covers: Covers) -> Result<Self> {
+        let mut covers = Some(covers);
         let mut index = None;
-        attribute.parse_nested_meta(|meta| match &mut index {
-            None => {
-                index = Some(Self::named(&meta)?);
-                Ok(())
+        attribute.parse_nested_meta(|meta| {
+            let Some(covers) = covers.take() else {
+                return Err(meta.error(
+                    "the options of an index go into parentheses after its name, as in `email_index(lowercase)`, and \
+                     another index needs an attribute of its own",
+                ));
+            };
+            let named = index.insert(Self::named(&meta, covers)?);
+            if meta.input.peek(Paren) {
+                meta.parse_nested_meta(|meta| named.option(&meta))?;
             }
-            Some(index) => index.option(&meta),
+
+            Ok(())
         })?;
 
         index.ok_or_else(|| nameless(attribute.span()))
     }
 
-    fn named(meta: &ParseNestedMeta<'_>) -> Result<Self> {
+    fn named(meta: &ParseNestedMeta<'_>, covers: Covers) -> Result<Self> {
         let name = meta.path.get_ident().ok_or_else(|| nameless(meta.path.span()))?;
-        let is_option = ["with", "bits", "fast", "cost", "name"]
+        let is_option = ["with", "bits", "fast", "cost", "name", "columns", "pack"]
             .into_iter()
             .chain(TEXT_STEPS.map(|(word, _)| word))
             .any(|word| name == word);
+        if is_option && (meta.input.peek(Paren) || meta.input.peek(Token![=])) {
+            return Err(nameless(name.span()));
+        }
         if is_option {
             let message = format!(
-                "name the index first; `{name}` is an option, so write `#[blind_index({name}_index, name = \"{name}\")]` \
+                "name the index first; `{name}` is an option, so write `#[blind_index({name}_index(name = \"{name}\"))]` \
                  if the index table has to hold this name"
             );
             return Err(Error::new(name.span(), message));
@@ -87,20 +133,14 @@ impl Index {
         Ok(Self {
             name: name.clone(),
             stored_name: None,
-            steps: Vec::new(),
+            covers,
             bits: None,
             hash: None,
         })
     }
 
     fn option(&mut self, meta: &ParseNestedMeta<'_>) -> Result<()> {
-        if let Some((_, variant)) = TEXT_STEPS.iter().find(|(word, _)| meta.path.is_ident(word)) {
-            self.steps.push(Step::Text(Ident::new(variant, meta.path.span())));
-            Ok(())
-        } else if meta.path.is_ident("with") {
-            self.steps.push(Step::With(meta.value()?.parse()?));
-            Ok(())
-        } else if meta.path.is_ident("name") {
+        if meta.path.is_ident("name") {
             set_text(&mut self.stored_name, meta)
         } else if meta.path.is_ident("bits") {
             set(&mut self.bits, meta)?;
@@ -119,7 +159,15 @@ impl Index {
             self.hash = Some(Hash::Slow(Cost::parse(meta)?));
             Ok(())
         } else {
-            Err(meta.error(OPTIONS))
+            self.covers.option(meta)
+        }
+    }
+
+    /// The columns of a compound index.
+    pub(crate) fn parts(&self) -> &[Part] {
+        match &self.covers {
+            Covers::Column(_) => &[],
+            Covers::Columns(parts, _) => parts,
         }
     }
 
@@ -130,12 +178,77 @@ impl Index {
             .map_or_else(|| self.name.unraw().to_string(), LitStr::value)
     }
 
-    /// The paths of the functions in its steps.
-    pub(crate) fn functions(&self) -> impl Iterator<Item = String> {
-        self.steps.iter().filter_map(|step| match step {
-            Step::Text(_) => None,
-            Step::With(function) => Some(path_text(function)),
-        })
+    /// The paths of the functions in its steps, and of the one that joins its columns.
+    pub(crate) fn functions(&self) -> Vec<String> {
+        let (steps, pack): (Vec<_>, _) = match &self.covers {
+            Covers::Column(steps) => (steps.iter().collect(), None),
+            Covers::Columns(parts, pack) => (parts.iter().flat_map(|part| &part.steps).collect(), pack.as_ref()),
+        };
+
+        steps
+            .into_iter()
+            .filter_map(|step| match step {
+                Step::Text(_) => None,
+                Step::With(function) => Some(function),
+            })
+            .chain(pack)
+            .map(path_text)
+            .collect()
+    }
+}
+
+impl Covers {
+    fn option(&mut self, meta: &ParseNestedMeta<'_>) -> Result<()> {
+        match self {
+            Self::Column(_) if meta.path.is_ident("columns") || meta.path.is_ident("pack") => {
+                Err(meta.error("an index over several columns belongs on the model"))
+            }
+            Self::Column(steps) => match Step::parse(meta)? {
+                Some(step) => {
+                    steps.push(step);
+                    Ok(())
+                }
+                None => Err(meta.error(OPTIONS)),
+            },
+            Self::Columns(parts, _) if meta.path.is_ident("columns") => meta.parse_nested_meta(|meta| {
+                parts.push(Part::parse(&meta)?);
+                Ok(())
+            }),
+            Self::Columns(_, pack) if meta.path.is_ident("pack") => set(pack, meta),
+            Self::Columns(..) if Step::parse(meta)?.is_some() => {
+                Err(meta.error("a step belongs to one of the columns, as in `columns(name(lowercase), town)`"))
+            }
+            Self::Columns(..) => Err(meta.error(COMPOUND_OPTIONS)),
+        }
+    }
+}
+
+impl Part {
+    fn parse(meta: &ParseNestedMeta<'_>) -> Result<Self> {
+        let column = meta.path.require_ident()?.clone();
+        let mut steps = Vec::new();
+        if meta.input.peek(Paren) {
+            meta.parse_nested_meta(|meta| {
+                steps.push(Step::parse(&meta)?.ok_or_else(|| meta.error(STEPS))?);
+                Ok(())
+            })?;
+        }
+
+        Ok(Self { column, steps })
+    }
+}
+
+impl Step {
+    /// Reads a step, if that's what the option is.
+    fn parse(meta: &ParseNestedMeta<'_>) -> Result<Option<Self>> {
+        if meta.path.is_ident("with") {
+            return Ok(Some(Self::With(meta.value()?.parse()?)));
+        }
+
+        Ok(TEXT_STEPS
+            .iter()
+            .find(|(word, _)| meta.path.is_ident(word))
+            .map(|(_, variant)| Self::Text(Ident::new(variant, meta.path.span()))))
     }
 }
 
@@ -163,20 +276,38 @@ impl Cost {
     }
 }
 
-/// A path as text. The labels of index rows depend on it, and the compiler can print the same path in another way later.
+/// A path as text, with the generic arguments that it names. The labels of index rows depend on it, and the compiler can
+/// print the same path with other blanks later.
 fn path_text(path: &Path) -> String {
-    let names: Vec<_> = path
-        .segments
-        .iter()
-        .map(|segment| segment.ident.unraw().to_string())
-        .collect();
+    fn push(text: &mut String, tokens: TokenStream) {
+        for token in tokens {
+            match token {
+                TokenTree::Ident(name) => *text += &name.unraw().to_string(),
+                TokenTree::Punct(sign) => text.push(sign.as_char()),
+                TokenTree::Literal(literal) => *text += &literal.to_string(),
+                TokenTree::Group(group) => {
+                    let (open, close) = match group.delimiter() {
+                        Delimiter::Parenthesis => ("(", ")"),
+                        Delimiter::Brace => ("{", "}"),
+                        Delimiter::Bracket => ("[", "]"),
+                        Delimiter::None => ("", ""),
+                    };
+                    *text += open;
+                    push(text, group.stream());
+                    *text += close;
+                }
+            }
+        }
+    }
 
-    names.join("::")
+    let mut text = String::new();
+    push(&mut text, path.to_token_stream());
+    text
 }
 
 fn nameless(span: Span) -> Error {
     Error::new(
         span,
-        "name the index first, as in `#[blind_index(email_index, lowercase)]`",
+        "name the index first, as in `#[blind_index(email_index(lowercase))]`",
     )
 }

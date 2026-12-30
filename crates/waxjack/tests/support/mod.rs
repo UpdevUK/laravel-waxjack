@@ -10,7 +10,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 use laravel::Application;
 use laravel::config::database::{ConnectionConfig, Database};
-use laravel::db::{AssertSqlSafe, DatabaseManager};
+use laravel::db::{self, AssertSqlSafe, Connection, DatabaseManager, FromRow, col};
 use laravel::foundation::ApplicationBuilder;
 use laravel_waxjack::WaxjackServiceProvider;
 
@@ -109,4 +109,28 @@ pub async fn empty_database(variable: &str, test: &str) -> laravel::Result<Conne
 
     let (server, _) = url.rsplit_once('/').expect("the URL names a database");
     Ok(ConnectionConfig::new(format!("{server}/{name}")))
+}
+
+/// A row of `blind_indexes`.
+#[derive(Debug, Clone, PartialEq, FromRow)]
+pub struct IndexRow {
+    pub indexable_type: String,
+    pub indexable_id: i64,
+    pub name: String,
+    pub value: String,
+    pub source: Option<String>,
+}
+
+pub async fn index_rows() -> laravel::Result<Vec<IndexRow>> {
+    index_rows_on(&db::default_connection()?).await
+}
+
+pub async fn index_rows_on(connection: &Connection) -> laravel::Result<Vec<IndexRow>> {
+    connection
+        .table("blind_indexes")
+        .order_by(col("indexable_type"))
+        .order_by(col("indexable_id"))
+        .order_by(col("name"))
+        .get()
+        .await
 }

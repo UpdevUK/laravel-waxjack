@@ -17,6 +17,9 @@ use crate::plaintext::Warned;
 ///     providers.add(WaxjackServiceProvider);
 /// });
 /// ```
+///
+/// Add it before a provider that listens to [`Created`](laravel::model::Created) at dispatch and changes the new model.
+/// Otherwise the index gets the values from before that change. The application's own listeners always come later.
 #[derive(Debug, Clone, Copy)]
 pub struct WaxjackServiceProvider;
 

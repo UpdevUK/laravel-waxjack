@@ -1,7 +1,7 @@
 use std::marker::PhantomData;
 
 use laravel::event::Dispatcher;
-use laravel::model::{Draft, Model};
+use laravel::model::{Changes, Draft, Model};
 use thiserror::Error;
 
 use crate::index::Index;
@@ -17,6 +17,9 @@ pub trait Waxjack: Model {
 
     #[doc(hidden)]
     fn __seal_again(draft: &mut Draft<Self>) -> laravel::Result<()>;
+
+    #[doc(hidden)]
+    fn __settle(&mut self, changes: &Changes<Self>) -> laravel::Result<()>;
 }
 
 /// A model that the derive has announced, so that the service provider knows it.

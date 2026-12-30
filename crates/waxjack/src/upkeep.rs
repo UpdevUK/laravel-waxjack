@@ -1,16 +1,53 @@
 //! Keeps the index rows in step with the rows of the models.
 
 use laravel::ErrorContext;
-use laravel::db::{self, Builder, Connection, Values, col};
+use laravel::db::{self, Builder, Connection, FromRow, Row, Values, col};
 use laravel::event::{Dispatcher, Event};
 use laravel::model::{Changes, Created, Deleted, Draft, Updated};
 
 use crate::Waxjack;
-use crate::index::{Entry, Index};
+use crate::index::{Entry, Index, Input};
 use crate::transaction::{self, NoTransaction};
 
-/// What the `creating` hook of a model with encrypted columns does.
-#[doc(hidden)]
+/// What the `creating` hook of a model with encrypted columns has to do.
+///
+/// [`derive@crate::Waxjack`] calls it, unless the model has hooks of its own:
+///
+/// ```
+/// use laravel::model::{Changes, Draft, Hooks, model};
+/// use laravel_waxjack::{Ciphered, Waxjack, before_create, before_update};
+///
+/// #[model(hooks)]
+/// #[derive(Waxjack)]
+/// #[waxjack(own_hooks)]
+/// pub struct User {
+///     pub id: i64,
+///     pub name: String,
+///     #[serde(skip)]
+///     #[blind_index(email_index)]
+///     pub email: Ciphered<String, UserEmail>,
+/// }
+///
+/// impl Hooks for User {
+///     async fn creating(draft: &mut Draft<Self>) -> laravel::Result<()> {
+///         // Your own work comes first.
+///         if let Some(email) = draft.get(Self::email) {
+///             let email = Ciphered::new(email.trim().to_owned())?;
+///             draft.set(Self::email, email);
+///         }
+///         before_create(draft)
+///     }
+///
+///     async fn updating(&mut self, changes: &Changes<Self>) -> laravel::Result<()> {
+///         self.email = Ciphered::new(self.email.trim().to_owned())?;
+///         before_update(self, changes)
+///     }
+/// }
+/// ```
+///
+/// # Errors
+///
+/// If the model has a blind index and there is no transaction, or if an encrypted column would get plaintext.
 pub fn before_create<M: Waxjack>(draft: &mut Draft<M>) -> laravel::Result<()> {
     if let Some(column) = first_column::<M>()
         && transaction::is_required()
@@ -26,13 +63,24 @@ pub fn before_create<M: Waxjack>(draft: &mut Draft<M>) -> laravel::Result<()> {
     M::__seal_again(draft)
 }
 
-/// What the `updating` hook of a model with encrypted columns does.
-#[doc(hidden)]
-pub fn before_update<M: Waxjack>(model: &M, changes: &Changes<M>) -> laravel::Result<()> {
-    let indexed = changes
-        .columns()
-        .find(|column| M::INDEXES.iter().any(|index| index.covers(column)));
-    if let Some(column) = indexed
+/// What the `updating` hook of a model with encrypted columns has to do. See [`before_create`].
+///
+/// A column that was set to the value it has already keeps its ciphertext. So it isn't one of the changes that listeners
+/// see, and an update without another change sends no query. If a previous key made the ciphertext, a new one is written.
+///
+/// # Errors
+///
+/// If the update changes an indexed column and there is no transaction on the connection of the row, or if an encrypted
+/// column would get plaintext.
+pub fn before_update<M: Waxjack>(model: &mut M, changes: &Changes<M>) -> laravel::Result<()> {
+    M::__settle(model, changes)?;
+
+    // The model and not the changes, because a hook of the application can have set more columns.
+    let mut columns = M::INDEXES.iter().flat_map(|index| index.columns);
+    let indexed = columns
+        .find(|column| (column.is_changed)(model, changes))
+        .map(|column| column.column);
+    if let Some(column) = indexed.or_else(|| changed_key(model, changes))
         && transaction::is_required()
     {
         let connection = connection_of(model)?;
@@ -55,7 +103,9 @@ pub(crate) fn listen<M: Waxjack>(events: &mut Dispatcher) {
 }
 
 async fn created<M: Waxjack>(event: Event<Created<M>>) -> laravel::Result<()> {
-    let connection = connection_of(&event.model)?;
+    let model = &event.model;
+    let key = M::META.key.get(model);
+    let connection = connection_of(model)?;
     if let Some(column) = first_column::<M>()
         && transaction::is_required()
         && !connection.in_transaction()
@@ -63,7 +113,7 @@ async fn created<M: Waxjack>(event: Event<Created<M>>) -> laravel::Result<()> {
         // There is no rollback that could do this.
         connection
             .table(M::META.table)
-            .filter(col(M::META.key.name()).eq(M::META.key.get(&event.model).clone()))
+            .filter(col(M::META.key.name()).eq(key.clone()))
             .delete()
             .await
             .context(NoTransaction::after_create::<M>(column, &connection))?;
@@ -73,53 +123,148 @@ async fn created<M: Waxjack>(event: Event<Created<M>>) -> laravel::Result<()> {
 
     // Values that are NULL have no index rows, and a new row can't have old ones. To look for them would make creates
     // that run at the same time fail when the isolation level is `serializable`.
-    let Entries { rows, .. } = entries(&event.model, M::INDEXES).await?;
+    let inputs = M::INDEXES.iter().map(|index| index.input(|column| (column.of)(model)));
+    let Entries { rows, .. } = entries::<M>(key, inputs.collect::<laravel::Result<_>>()?).await?;
     write::<M>(&connection, rows).await
 }
 
 async fn updated<M: Waxjack>(event: Event<Updated<M>>) -> laravel::Result<()> {
+    let model = &event.model;
+    let connection = connection_of(model)?;
+
     let is_changed = |index: &&Index<M>| event.changes.columns().any(|column| index.covers(column));
-    let indexes: Vec<_> = M::INDEXES.iter().filter(is_changed).collect();
-    if indexes.is_empty() {
+    let mut indexes: Vec<_> = M::INDEXES.iter().filter(is_changed).collect();
+    let mut column = indexes.first().map(|index| index.columns[0].column);
+    let mut leftovers = Leftovers::Certain;
+    if let Some(changed) = changed_key(model, &event.changes) {
+        let old = event.changes.old(M::META.key);
+        index_rows::<M>(&connection, old).delete().await?;
+        indexes = M::INDEXES.iter().collect();
+        column = Some(changed);
+        leftovers = Leftovers::Possible;
+    }
+    let Some(column) = column else {
         return Ok(());
-    }
+    };
 
-    let connection = connection_of(&event.model)?;
-    let Entries { rows, unused } = entries(&event.model, indexes).await?;
-    write::<M>(&connection, rows).await?;
-    if !unused.is_empty() {
-        index_rows::<M>(&connection, M::META.key.get(&event.model))
-            .filter(col("name").is_in(unused))
-            .delete()
-            .await?;
-    }
+    // The model isn't enough. It can hold an old value of a column that this update didn't change, and its row can be
+    // gone.
+    refresh::<M>(&connection, M::META.key.get(model), indexes, leftovers).await?;
 
+    if transaction::is_required() && !connection.in_transaction() {
+        return Err(NoTransaction::after_update::<M>(column, &connection).into());
+    }
     Ok(())
 }
 
 async fn deleted<M: Waxjack>(event: Event<Deleted<M>>) -> laravel::Result<()> {
-    index_rows::<M>(&connection_of(&event.model)?, M::META.key.get(&event.model))
+    let model = &event.model;
+    index_rows::<M>(&connection_of(model)?, M::META.key.get(model))
         .delete()
         .await?;
 
     Ok(())
 }
 
-/// What the index table holds for some indexes of a model.
+/// Whether an index whose column is NULL now had a row before.
+#[derive(Clone, Copy)]
+pub(crate) enum Leftovers {
+    /// The column was just set to NULL.
+    Certain,
+    /// The column may always have been NULL.
+    Possible,
+}
+
+/// Reads a row again and writes its index rows. The row is locked until they are written, so that another update can't
+/// come in between.
+pub(crate) async fn refresh<M: Waxjack>(
+    connection: &Connection,
+    key: &M::Key,
+    indexes: Vec<&'static Index<M>>,
+    leftovers: Leftovers,
+) -> laravel::Result<()> {
+    if connection.in_transaction() {
+        refresh_locked::<M>(connection, key, indexes, leftovers).await
+    } else {
+        connection
+            .transaction(async |_| refresh_locked::<M>(connection, key, indexes, leftovers).await)
+            .await
+    }
+}
+
+async fn refresh_locked<M: Waxjack>(
+    connection: &Connection,
+    key: &M::Key,
+    indexes: Vec<&'static Index<M>>,
+    leftovers: Leftovers,
+) -> laravel::Result<()> {
+    let mut columns: Vec<_> = indexes
+        .iter()
+        .flat_map(|index| index.columns)
+        .map(|column| column.column)
+        .collect();
+    columns.sort_unstable();
+    columns.dedup();
+    let row: Option<Reread<M>> = connection
+        .table(M::META.table)
+        .select(columns)
+        .filter(col(M::META.key.name()).eq(key.clone()))
+        .lock_for_no_key_update()
+        .first()
+        .await?;
+
+    let Some(Reread(mut inputs)) = row else {
+        // It's gone, and so must be what it leaves behind.
+        index_rows::<M>(connection, key).delete().await?;
+        return Ok(());
+    };
+    inputs.retain(|input| indexes.iter().any(|index| index.spec.name == input.index.spec.name));
+
+    let Entries { rows, unused } = entries::<M>(key, inputs).await?;
+    write::<M>(connection, rows).await?;
+    if unused.is_empty() {
+        return Ok(());
+    }
+    let unused = index_rows::<M>(connection, key).filter(col("name").is_in(unused));
+    // On MySQL, a delete that finds nothing locks the place where the row would be. Two transactions that have both
+    // locked it wait for each other as soon as they insert there. So a row that needn't exist is looked for first. In a
+    // transaction that began before the row was written, MySQL can hide it. Then it stays until the next sync, but no
+    // search returns it.
+    if matches!(leftovers, Leftovers::Possible) && !unused.clone().exists().await? {
+        return Ok(());
+    }
+    unused.delete().await?;
+
+    Ok(())
+}
+
+/// What a row has for each index whose columns the query selects.
+struct Reread<M: 'static>(Vec<Input<M>>);
+
+impl<M: Waxjack> FromRow for Reread<M> {
+    fn from_row(row: &Row) -> laravel::Result<Self> {
+        let selected = row.column_names();
+
+        M::INDEXES
+            .iter()
+            .filter(|index| index.columns.iter().all(|column| selected.contains(&column.column)))
+            .map(|index| index.input(|column| (column.read)(row)))
+            .collect::<laravel::Result<_>>()
+            .map(Self)
+    }
+}
+
+/// What the index table holds for some indexes of a row.
 struct Entries {
     rows: Vec<Values>,
     /// The names of the indexes that have no row, because the column is NULL.
     unused: Vec<&'static str>,
 }
 
-async fn entries<M: Waxjack>(
-    model: &M,
-    indexes: impl IntoIterator<Item = &'static Index<M>>,
-) -> laravel::Result<Entries> {
-    let key = M::META.key.get(model);
+async fn entries<M: Waxjack>(key: &M::Key, inputs: Vec<Input<M>>) -> laravel::Result<Entries> {
     let (mut rows, mut unused) = (Vec::new(), Vec::new());
-    for index in indexes {
-        let Entry { name, value, source } = index.entry(model).await?;
+    for input in inputs {
+        let Entry { name, value, source } = input.hash().await?;
         match value {
             Some(value) => rows.push(
                 Values::new()
@@ -158,12 +303,19 @@ fn first_column<M: Waxjack>() -> Option<&'static str> {
     Some(M::INDEXES.first()?.columns[0].column)
 }
 
+/// The name of the key column, if an update changes it. The index rows are stored under the key.
+fn changed_key<M: Waxjack>(model: &M, changes: &Changes<M>) -> Option<&'static str> {
+    let key = M::META.key;
+
+    (!M::INDEXES.is_empty() && changes.old(key) != key.get(model)).then_some(key.name())
+}
+
 /// The connection that a model was read from. Its writes go there too.
-fn connection_of<M: Waxjack>(model: &M) -> laravel::Result<Connection> {
+pub(crate) fn connection_of<M: Waxjack>(model: &M) -> laravel::Result<Connection> {
     connection(model.__connection().name().or(M::META.connection))
 }
 
-fn connection(name: Option<&str>) -> laravel::Result<Connection> {
+pub(crate) fn connection(name: Option<&str>) -> laravel::Result<Connection> {
     name.map_or_else(db::default_connection, db::connection)
 }
 

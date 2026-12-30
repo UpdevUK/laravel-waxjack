@@ -4,56 +4,68 @@ error: only a `Ciphered` or `Sealed` column takes this attribute
 8 |     #[blind_index(name_index)]
   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-error: name the index first; `lowercase` is an option, so write `#[blind_index(lowercase_index, name = "lowercase")]` if the index table has to hold this name
+error: name the index first; `lowercase` is an option, so write `#[blind_index(lowercase_index(name = "lowercase"))]` if the index table has to hold this name
   --> tests/mistakes/blind_index_options.rs:11:19
    |
 11 |     #[blind_index(lowercase)]
    |                   ^^^^^^^^^
 
 error: expected `lowercase`, `alpha`, `alphanumeric`, `digits_only`, `first_character`, `last_four_digits`, `with = function`, `bits = 256`, `fast`, `cost(..)` or `name = ".."`
-  --> tests/mistakes/blind_index_options.rs:14:32
+  --> tests/mistakes/blind_index_options.rs:14:31
    |
-14 |     #[blind_index(phone_index, digits)]
-   |                                ^^^^^^
+14 |     #[blind_index(phone_index(digits))]
+   |                               ^^^^^^
 
 error: an index has 1 to 512 bits
-  --> tests/mistakes/blind_index_options.rs:17:37
+  --> tests/mistakes/blind_index_options.rs:17:36
    |
-17 |     #[blind_index(ssn_index, bits = 0)]
-   |                                     ^
+17 |     #[blind_index(ssn_index(bits = 0))]
+   |                                    ^
 
 error: an index has one hash: `fast`, or the slow one with an optional `cost(..)`
-  --> tests/mistakes/blind_index_options.rs:20:38
+  --> tests/mistakes/blind_index_options.rs:20:37
    |
-20 |     #[blind_index(token_index, fast, cost(opslimit = 5))]
-   |                                      ^^^^
+20 |     #[blind_index(token_index(fast, cost(opslimit = 5)))]
+   |                                     ^^^^
 
 error: expected `opslimit = 4`, `memlimit = 33554432` or `iterations = 50000`
-  --> tests/mistakes/blind_index_options.rs:23:36
+  --> tests/mistakes/blind_index_options.rs:23:35
    |
-23 |     #[blind_index(note_index, cost(memory = 5))]
-   |                                    ^^^^^^
+23 |     #[blind_index(note_index(cost(memory = 5)))]
+   |                                   ^^^^^^
 
-error: name the index first; `name` is an option, so write `#[blind_index(name_index, name = "name")]` if the index table has to hold this name
+error: name the index first; `name` is an option, so write `#[blind_index(name_index(name = "name"))]` if the index table has to hold this name
   --> tests/mistakes/blind_index_options.rs:26:19
    |
 26 |     #[blind_index(name)]
    |                   ^^^^
 
 error: an index has 1 to 512 bits
-  --> tests/mistakes/blind_index_options.rs:29:38
+  --> tests/mistakes/blind_index_options.rs:29:37
    |
-29 |     #[blind_index(code_index, bits = 513)]
-   |                                      ^^^
+29 |     #[blind_index(code_index(bits = 513))]
+   |                                     ^^^
 
 error: an index has one hash: `fast`, or the slow one with an optional `cost(..)`
-  --> tests/mistakes/blind_index_options.rs:32:50
+  --> tests/mistakes/blind_index_options.rs:32:49
    |
-32 |     #[blind_index(pin_index, cost(opslimit = 5), fast)]
-   |                                                  ^^^^
+32 |     #[blind_index(pin_index(cost(opslimit = 5), fast))]
+   |                                                 ^^^^
+
+error: the options of an index go into parentheses after its name, as in `email_index(lowercase)`, and another index needs an attribute of its own
+  --> tests/mistakes/blind_index_options.rs:38:31
+   |
+38 |     #[blind_index(card_index, digits_only)]
+   |                               ^^^^^^^^^^^
+
+error: the options of an index go into parentheses after its name, as in `email_index(lowercase)`, and another index needs an attribute of its own
+  --> tests/mistakes/blind_index_options.rs:41:31
+   |
+41 |     #[blind_index(iban_index, iban_short(bits = 16))]
+   |                               ^^^^^^^^^^
 
 error: the name of an index has at most 255 characters, and all of them are ASCII
   --> tests/mistakes/blind_index_options.rs:35:19
    |
-35 |     #[blind_index(cv_index, name = "résumé")]
+35 |     #[blind_index(cv_index(name = "résumé"))]
    |                   ^^^^^^^^

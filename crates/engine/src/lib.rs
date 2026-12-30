@@ -39,7 +39,7 @@ mod value;
 
 pub use backend::{Backend, Boring, FipsAlgorithms, Nacl};
 pub use binding::Binding;
-pub use compound::{Piece, compound_input};
+pub use compound::{Pack, Piece, compound_input};
 pub use conformance::check_backend;
 pub use error::{BackendFault, IndexError, KeyError, OpenError, SealError};
 pub use index::{IndexHash, IndexSpec, SlowCost};

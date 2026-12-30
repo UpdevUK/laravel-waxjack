@@ -8,17 +8,21 @@ use crate::{Ciphered, ColumnSpec, Plaintext, Sealed};
 
 /// An encrypted column as a model holds it: [`Ciphered`], [`Sealed`], or an `Option` of one.
 #[doc(hidden)]
-pub trait Stored {
-    /// What the database holds.
+pub trait Stored: Sized {
+    /// What the database gets.
     fn ciphertext(&self) -> Option<&str>;
 
     /// The bytes that a blind index is made from.
     fn plaintext(&self) -> laravel::Result<Option<Zeroizing<Vec<u8>>>>;
 
+    /// Whether the database still holds the plaintext.
+    fn is_plaintext(&self) -> bool;
+
     /// The same value in another ciphertext.
-    fn seal_again(&self) -> laravel::Result<Self>
-    where
-        Self: Sized;
+    fn seal_again(&self) -> laravel::Result<Self>;
+
+    /// See [`settle`].
+    fn settle(&mut self, old: &Self) -> laravel::Result<()>;
 }
 
 impl<T: Plaintext, S: ColumnSpec<Value = T>> Stored for Ciphered<T, S> {
@@ -30,26 +34,54 @@ impl<T: Plaintext, S: ColumnSpec<Value = T>> Stored for Ciphered<T, S> {
         Ok(Some(engine::Plaintext::to_bytes(&**self)?))
     }
 
+    fn is_plaintext(&self) -> bool {
+        self.is_plaintext()
+    }
+
     fn seal_again(&self) -> laravel::Result<Self> {
         Self::new((**self).clone())
     }
+
+    fn settle(&mut self, old: &Self) -> laravel::Result<()> {
+        // As bytes, because a float that isn't a number doesn't equal itself.
+        *self = if !old.uses_previous_key() && self.plaintext()? == old.plaintext()? {
+            old.clone()
+        } else {
+            self.seal_again()?
+        };
+
+        Ok(())
+    }
 }
 
+/// Goes through [`Ciphered`], which wipes the value.
 impl<T: Plaintext, S: ColumnSpec<Value = T>> Stored for Sealed<T, S> {
     fn ciphertext(&self) -> Option<&str> {
         Some(self.as_ciphertext())
     }
 
     fn plaintext(&self) -> laravel::Result<Option<Zeroizing<Vec<u8>>>> {
-        let mut value = self.open()?;
-        let bytes = value.to_bytes();
-        value.wipe();
+        self.to_ciphered()?.plaintext()
+    }
 
-        Ok(Some(bytes?))
+    fn is_plaintext(&self) -> bool {
+        self.is_plaintext()
     }
 
     fn seal_again(&self) -> laravel::Result<Self> {
-        Self::new(self.open()?)
+        Ok(self.to_ciphered()?.seal_again()?.into())
+    }
+
+    fn settle(&mut self, old: &Self) -> laravel::Result<()> {
+        let mut new = self.to_ciphered()?;
+        // Setting the column is the way out if its old value can't be opened.
+        match old.to_ciphered() {
+            Ok(old) => new.settle(&old)?,
+            Err(_) => new = new.seal_again()?,
+        }
+        *self = new.into();
+
+        Ok(())
     }
 }
 
@@ -62,9 +94,36 @@ impl<C: Stored> Stored for Option<C> {
         self.as_ref().map_or(Ok(None), C::plaintext)
     }
 
+    fn is_plaintext(&self) -> bool {
+        self.as_ref().is_some_and(C::is_plaintext)
+    }
+
     fn seal_again(&self) -> laravel::Result<Self> {
         self.as_ref().map(C::seal_again).transpose()
     }
+
+    fn settle(&mut self, old: &Self) -> laravel::Result<()> {
+        match (&mut *self, old) {
+            (Some(new), Some(old)) => new.settle(old)?,
+            (Some(_), None) => *self = self.seal_again()?,
+            (None, _) => {}
+        }
+
+        Ok(())
+    }
+}
+
+/// Decides what an update writes: nothing if the column has this value already, else a ciphertext of its own, because the
+/// value can be a copy of another row's.
+///
+/// A value that the current key and backend didn't encrypt is written again, so that saving it moves it to them.
+#[doc(hidden)]
+pub fn settle<C: Stored>(new: &mut C, old: &C) -> laravel::Result<()> {
+    if new.ciphertext() == old.ciphertext() {
+        return Ok(());
+    }
+
+    new.settle(old)
 }
 
 /// Gives the new row a ciphertext of its own, because the value can be a copy of another row's.

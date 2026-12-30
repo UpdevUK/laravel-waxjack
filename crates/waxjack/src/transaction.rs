@@ -15,7 +15,7 @@ use crate::WaxjackConfig;
 /// A write to an indexed column outside a transaction.
 #[derive(Debug, Error)]
 #[error(
-    "`{model}.{column}` has a blind index, which must be saved in one transaction with the row. {}. Wrap the write:\n\n    \
+    "a blind index depends on `{model}.{column}`, so both must be saved in one transaction. {}. Wrap the write:\n\n    \
      {transaction}(async |_| {write}.await).await?\n{}",
     if *.is_saved { "The row was saved without one" } else { "Nothing was saved" },
     if *.is_elsewhere { ELSEWHERE } else { "" }
@@ -68,6 +68,14 @@ impl NoTransaction {
             write: format!("update!({} {{ .. }})", M::META.name.snake()),
             is_elsewhere: false,
             ..Self::on_create::<M>(column, connection)
+        }
+    }
+
+    /// For an update that has happened already, because the hooks of the model don't call `before_update`.
+    pub(crate) fn after_update<M: Model>(column: &'static str, connection: &Connection) -> Self {
+        Self {
+            is_saved: true,
+            ..Self::on_update::<M>(column, connection)
         }
     }
 }

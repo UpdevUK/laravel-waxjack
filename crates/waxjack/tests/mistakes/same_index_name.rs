@@ -9,7 +9,7 @@ pub struct User {
     #[blind_index(contact_index)]
     pub email: Ciphered<String, UserEmail>,
     #[serde(skip)]
-    #[blind_index(phone_index, name = "Contact_Index")]
+    #[blind_index(phone_index(name = "Contact_Index"))]
     pub phone: Ciphered<String, UserPhone>,
     #[serde(skip)]
     #[blind_index(type)]

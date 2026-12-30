@@ -12,6 +12,8 @@ help: the following other types implement trait `laravel_waxjack::index::Text`
    | ^^^^^^^^^^^^^^^^^^^^ `std::string::String`
    | impl Text for Vec<u8> {}
    | ^^^^^^^^^^^^^^^^^^^^^ `Vec<u8>`
+   | impl<T: Text> Text for Option<T> {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `std::option::Option<T>`
 note: required by a bound in `laravel_waxjack::__private::on_text`
   --> src/index.rs
    |
@@ -32,6 +34,8 @@ help: the following other types implement trait `laravel_waxjack::index::Text`
    | ^^^^^^^^^^^^^^^^^^^^ `std::string::String`
    | impl Text for Vec<u8> {}
    | ^^^^^^^^^^^^^^^^^^^^^ `Vec<u8>`
+   | impl<T: Text> Text for Option<T> {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `std::option::Option<T>`
 note: required by a bound in `laravel_waxjack::__private::on_text`
   --> src/index.rs
    |

@@ -34,7 +34,7 @@ Make a key. It goes into `.env` as `WAXJACK_KEY`. **Without it, nothing that it 
 laravel waxjack:generate-key
 ```
 
-If PHP has already encrypted your tables, don't make a new key. Set `WAXJACK_KEY` to the one that PHP uses, as in [Move an application](docs/from-php.md#move-an-application).
+If PHP has already encrypted your tables, don't make a new key. Set `WAXJACK_KEY` to the one that PHP uses, as in [Move an application](https://github.com/UpdevUK/laravel-waxjack/blob/main/docs/from-php.md#move-an-application).
 
 Encrypted columns are text columns, and `blind_indexes` holds the hashes for searches:
 
@@ -99,8 +99,8 @@ pub async fn find(email: &str) -> laravel::Result<Option<Customer>> {
 
 ## Documentation
 
-- [The guide](docs/guide.md): models, searches, validation, logins, existing tables, new keys, tenants and tests.
-- [Coming from PHP](docs/from-php.md): what the PHP features are called here, how to move an application or share its tables, and every difference.
+- [The guide](https://github.com/UpdevUK/laravel-waxjack/blob/main/docs/guide.md): models, searches, validation, logins, existing tables, new keys, tenants and tests.
+- [Coming from PHP](https://github.com/UpdevUK/laravel-waxjack/blob/main/docs/from-php.md): what the PHP features are called here, how to move an application or share its tables, and every difference.
 - The reference, with all options and their limits: `cargo doc --package laravel-waxjack --open`
 
 ## Requirements
@@ -124,4 +124,4 @@ CipherSweet is a library by Paragon Initiative Enterprises, and Spatie makes the
 
 ## License
 
-MIT. See [LICENSE.md](LICENSE.md).
+MIT. See [LICENSE.md](https://github.com/UpdevUK/laravel-waxjack/blob/main/LICENSE.md).

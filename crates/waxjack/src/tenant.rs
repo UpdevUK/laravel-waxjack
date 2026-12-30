@@ -25,31 +25,155 @@ struct Active {
 
 /// Runs work with the keys of one tenant.
 ///
-/// This is for an application whose tenants have keys of their own, from a [`TenantKeyProvider`](crate::TenantKeyProvider).
-/// Everything in `work` that encrypts, decrypts or searches uses the keys of this tenant. Outside such a scope it fails,
-/// and nothing is read or saved.
+/// This is for an application whose tenants have keys of their own, from a
+/// [`TenantKeyProvider`](crate::TenantKeyProvider). Everything in `work` that encrypts, decrypts or searches uses the keys
+/// of this tenant. Outside such a scope it fails, and nothing is read or saved.
 ///
 /// ```
 /// # use laravel::model::{create, model};
 /// # use laravel_waxjack::{Ciphered, Waxjack};
-/// use laravel::db;
 /// use laravel_waxjack::for_tenant;
 ///
 /// # #[model(hooks)]
 /// # #[derive(Waxjack)]
-/// # pub struct Patient { pub id: i64, #[serde(skip)] pub name: Ciphered<String, PatientName> }
+/// # pub struct Patient { pub id: i64, pub clinic: String, #[serde(skip)] pub name: Ciphered<String, PatientName> }
 /// # async fn add() -> laravel::Result<()> {
-/// let patient = for_tenant("north", create!(Patient { name: "Ann" })).await?;
+/// let patient = for_tenant("north", create!(Patient { clinic: "north", name: "Ann" })).await?;
 /// # Ok(())
 /// # }
 /// ```
 ///
-/// The scope belongs to the future. Another scope inside it takes its place until that one ends. Two of them can run at
-/// the same time, also in one `join!`.
+/// A middleware can do it for a whole request. Take the tenant from the user who has logged in, and not from something
+/// that the browser can choose:
+///
+/// ```
+/// use laravel::http::{Next, Request, Response, middleware};
+/// use laravel_waxjack::for_tenant;
+///
+/// # async fn clinic_of(request: &Request) -> laravel::Result<String> { Ok("north".to_owned()) }
+/// #[middleware]
+/// pub async fn use_keys_of_clinic(request: Request, next: Next) -> laravel::Result<Response> {
+///     let clinic = clinic_of(&request).await?;
+///
+///     for_tenant(clinic, async { Ok(next.run(request).await) }).await
+/// }
+/// ```
+///
+/// The scope belongs to the task that runs it. Another scope inside it takes its place until that one ends, and two of
+/// them can run at the same time, also in one `join!`. What runs elsewhere or later needs a scope of its own:
+///
+/// - A queued job. Give it the tenant as one of its fields, and open the scope in `handle`.
+/// - What `task::spawn` starts.
+/// - A stream in a response, and the lazy and deferred props of an Inertia page. They are read when the handler has
+///   returned already. A middleware that comes before Inertia's covers the props.
+///
+/// # Rows of several tenants in one table
+///
+/// Let the model name the column that says whose a row is:
+///
+/// ```
+/// use laravel::model::model;
+/// use laravel_waxjack::{Ciphered, Waxjack};
+///
+/// #[model(hooks)]
+/// #[derive(Waxjack)]
+/// #[waxjack(tenant = "clinic")]
+/// pub struct Patient {
+///     pub id: i64,
+///     pub clinic: String,
+///     #[serde(skip)]
+///     #[blind_index(name_index(lowercase))]
+///     pub name: Ciphered<String, PatientName>,
+/// }
+/// ```
+///
+/// - A row can only be created and updated inside the scope of its own tenant. Otherwise nothing is saved, because that
+///   tenant couldn't read the row. The text of the column has to be the one that `for_tenant` gets, also in its case.
+/// - A row can't go to another tenant. Create it anew in that one's scope, with the plain values, and delete the old one.
+///   A delete needs no keys.
+/// - `insert`, `upsert`, updates with a query and what is saved `quietly` aren't checked. A query that changes the column
+///   leaves values behind that nobody can read, unless you change it back.
+/// - This is no filter for queries. One that finds a row of another tenant fails, because the row can't be decrypted. So
+///   filter by the column.
+///
+/// For a list of all tenants, read the encrypted columns as [`Sealed`](crate::Sealed), which decrypts nothing until it's
+/// asked to:
+///
+/// ```
+/// # use laravel::db::{self, FromRow};
+/// # use laravel::model::model;
+/// # use laravel_waxjack::{Ciphered, Sealed, Waxjack, for_tenant};
+/// # #[model(hooks)]
+/// # #[derive(Waxjack)]
+/// # #[waxjack(tenant = "clinic")]
+/// # pub struct Patient { pub id: i64, pub clinic: String, #[serde(skip)] pub name: Ciphered<String, PatientName> }
+/// #[derive(FromRow)]
+/// struct Listed {
+///     clinic: String,
+///     name: Sealed<String, PatientName>,
+/// }
+///
+/// # async fn list() -> laravel::Result<()> {
+/// // Any tenant will do here.
+/// let listed: Vec<Listed> = for_tenant("north", db::table("patients").get()).await?;
+/// for Listed { clinic, name } in listed {
+///     let name = for_tenant(clinic, async { name.open() }).await?;
+///     // ...
+/// }
+/// # Ok(())
+/// # }
+/// ```
+///
+/// # A database for each tenant
+///
+/// If each tenant has a connection of its own, open both at once, and leave the attribute out:
+///
+/// ```
+/// # use laravel::model::{create, model};
+/// # use laravel_waxjack::{Ciphered, Waxjack, for_tenant};
+/// # #[model(hooks)]
+/// # #[derive(Waxjack)]
+/// # pub struct Patient { pub id: i64, #[serde(skip)] pub name: Ciphered<String, PatientName> }
+/// use laravel::db;
+///
+/// # async fn add() -> laravel::Result<()> {
+/// db::using_connection("north", for_tenant("north", create!(Patient { name: "Ann" }))).await?;
+/// # Ok(())
+/// # }
+/// ```
+///
+/// # The commands
+///
+/// `waxjack:encrypt` and `waxjack:check` take one tenant at a time, and leave the rows of the others alone:
+///
+/// ```sh
+/// for clinic in north south; do
+///     laravel waxjack:encrypt Patient --tenant="$clinic" || exit
+/// done
+/// ```
+///
+/// Get the list from the table itself, because nothing tells you about the rows of a tenant that isn't in it. Only rows
+/// without a tenant are reported. If all rows of a database belong to the tenant, the command is
+/// `DB_CONNECTION=north laravel waxjack:encrypt --tenant=north --whole-table`.
+///
+/// # For users of the PHP package
+///
+/// Spatie's package has one key for the whole application. The library below it can have tenants:
+///
+/// | In PHP | Here |
+/// | --- | --- |
+/// | `MultiTenantAwareProviderInterface::getTenant` | [`TenantKeyProvider::load`](crate::TenantKeyProvider::load) |
+/// | `setActiveTenant`, for the whole process | `for_tenant`, for one piece of work |
+/// | `getTenantFromRow`, which makes a decrypted row change the active tenant | a scope for each row, as above |
+/// | `injectTenantMetadata`, which can put the tenant into the row | set the column yourself, or in a `creating` hook |
+/// | `StaticBlindIndexKeyProviderInterface` | [`KeyRing::with_index_keys_of`] |
+///
+/// PHP uses the tenant's key with every backend. Only `isMultiTenantSupported()` tells that `nacl` isn't meant for it. Here
+/// such a key is refused.
 ///
 /// # Errors
 ///
-/// If the keys can't be loaded, or if they are for the `nacl` backend. Then `work` doesn't start.
+/// If the keys can't be loaded, or if one of them is for the `nacl` backend. Then `work` doesn't start.
 pub async fn for_tenant<T>(
     tenant: impl fmt::Display,
     work: impl IntoFuture<Output = laravel::Result<T>>,

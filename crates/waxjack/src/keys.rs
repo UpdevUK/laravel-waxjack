@@ -151,6 +151,8 @@ impl TenantKeys {
 
 /// Gives the application its keys, for example from a vault or a key management service.
 ///
+/// If each tenant has keys of its own, implement [`TenantKeyProvider`] instead.
+///
 /// Pass one to [`WaxjackConfig::use_provider`]. The application asks it once, while it starts, and doesn't start if
 /// it fails. A new key therefore needs a restart. `WAXJACK_BACKEND` and the settings for previous keys don't apply to
 /// the ring, but `WAXJACK_RETIRED_PREFIXES` does. The application doesn't start either if a backend of its own in the

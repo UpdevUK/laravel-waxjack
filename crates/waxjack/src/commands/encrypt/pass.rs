@@ -241,6 +241,7 @@ pub(super) async fn run<M: Waxjack>(
                 report.end = End::Refused;
                 return Ok(report);
             }
+            super::notice_signals().await;
             if !goes_on() {
                 report.end = End::Stopped;
                 return Ok(report);

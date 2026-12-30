@@ -97,6 +97,7 @@ async fn delete_in_pages<M: Waxjack>(
     let mut deleted = 0;
     let mut last: Option<RowKey<M::Key>> = None;
     loop {
+        super::notice_signals().await;
         if !goes_on() {
             return Ok(deleted);
         }

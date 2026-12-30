@@ -126,6 +126,7 @@ async fn check(
     let shutdown = console.trap_shutdown()?;
     let outcome = run(&models, Options::default(), &shutdown, console).await?;
     for model in &models {
+        notice_signals().await;
         if shutdown.is_requested() {
             return Ok(STOPPED);
         }
@@ -294,6 +295,11 @@ async fn is_ready(models: &[Model], console: &mut Console) -> laravel::Result<bo
     Ok(is_ready)
 }
 
+/// Lets the console take note of Ctrl+C. It can do so only while the command waits, and a fast database never makes it wait.
+async fn notice_signals() {
+    tokio::task::yield_now().await;
+}
+
 /// How a run has ended.
 enum Outcome {
     /// Nothing is left to do.
@@ -451,6 +457,7 @@ impl Prunes {
         let mut unknown = self.indexes.clone();
         let mut others = Vec::new();
         for model in models {
+            notice_signals().await;
             if !goes_on() {
                 return Ok(());
             }

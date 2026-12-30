@@ -1,0 +1,17 @@
+error: only a `Ciphered` or `Sealed` column takes this attribute
+  --> tests/mistakes/one_mistake_at_a_time.rs:10:5
+   |
+10 |     #[encrypted(column = "clinic_name")]
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: the options of an index go into parentheses after its name, as in `email_index(lowercase)`, and another index needs an attribute of its own
+  --> tests/mistakes/one_mistake_at_a_time.rs:13:37
+   |
+13 |     #[blind_index(name_index(fast), short_name(bits = 32))]
+   |                                     ^^^^^^^^^^
+
+error: `email` is encrypted, so it must not be sent to a page by accident: add `#[serde(skip)]`, and send the plain value yourself where it's needed
+  --> tests/mistakes/one_mistake_at_a_time.rs:15:9
+   |
+15 |     pub email: Ciphered<String, UserEmail>,
+   |         ^^^^^

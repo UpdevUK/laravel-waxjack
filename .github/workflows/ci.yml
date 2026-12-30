@@ -15,6 +15,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
+  # With full debug information, the test programs fill the disk of the runner.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
   RUSTDOCFLAGS: -D warnings
@@ -85,7 +87,10 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --package laravel-waxjack --all-features --locked -- --include-ignored
+      # The compiler's messages don't depend on a database. The job above checks them, and they need another build.
+      - run: >-
+          cargo test --package laravel-waxjack --all-features --locked --no-fail-fast --
+          --include-ignored --skip mistakes_do_not_compile
 
   features:
     name: Builds with ${{ matrix.driver }} only

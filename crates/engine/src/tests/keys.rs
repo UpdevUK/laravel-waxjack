@@ -23,6 +23,11 @@ fn the_text_of_a_key_gives_the_same_key() {
         assert_eq!(*RootKey::parse(&text).unwrap().expose_text().unwrap(), text);
     }
 
+    let base64 = RootKey::parse(HEX).unwrap().expose_base64().unwrap();
+    assert_eq!(*base64, "RkFLRS1URVNULUtFWS1OT1QtRk9SLVBST0RVQ1RJT04=");
+    assert_eq!(*RootKey::parse(&base64).unwrap().expose_text().unwrap(), HEX);
+    assert_eq!(RootKey::parse(&"FAKE".repeat(11)).unwrap().expose_base64(), None);
+
     // No text gives a key of 16 bytes, and 16 bytes as hex digits would be read as another key.
     assert_eq!(RootKey::from_previous_file(vec![7; 16]).unwrap().expose_text(), None);
     assert_eq!(RootKey::from_file(vec![7; 65]).unwrap().expose_text(), None);

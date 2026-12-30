@@ -237,7 +237,7 @@ pub async fn for_tenant<T>(
 ///
 /// ```
 /// use laravel::model::{Changes, Draft, Hooks, model};
-/// use laravel_waxjack::{Ciphered, Waxjack, active_tenant, before_create, before_update};
+/// use laravel_waxjack::{Ciphered, Waxjack, active_tenant, before_create, before_delete, before_update};
 ///
 /// #[model(hooks)]
 /// #[derive(Waxjack)]
@@ -261,6 +261,10 @@ pub async fn for_tenant<T>(
 ///
 ///     async fn updating(&mut self, changes: &Changes<Self>) -> laravel::Result<()> {
 ///         before_update(self, changes).await
+///     }
+///
+///     async fn deleting(&self) -> laravel::Result<()> {
+///         before_delete(self)
 ///     }
 /// }
 /// ```

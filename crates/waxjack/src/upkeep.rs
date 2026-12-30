@@ -16,7 +16,7 @@ use crate::{Waxjack, bound, tenant};
 ///
 /// ```
 /// use laravel::model::{Changes, Draft, Hooks, model};
-/// use laravel_waxjack::{Ciphered, Waxjack, before_create, before_update};
+/// use laravel_waxjack::{Ciphered, Waxjack, before_create, before_delete, before_update};
 ///
 /// #[model(hooks)]
 /// #[derive(Waxjack)]
@@ -42,6 +42,10 @@ use crate::{Waxjack, bound, tenant};
 ///     async fn updating(&mut self, changes: &Changes<Self>) -> laravel::Result<()> {
 ///         self.email = Ciphered::new(self.email.trim().to_owned())?;
 ///         before_update(self, changes).await
+///     }
+///
+///     async fn deleting(&self) -> laravel::Result<()> {
+///         before_delete(self)
 ///     }
 /// }
 /// ```
@@ -116,6 +120,20 @@ pub async fn before_update<M: Waxjack>(model: &mut M, changes: &Changes<M>) -> l
     Ok(())
 }
 
+/// What the `deleting` hook of a model with encrypted columns has to do. See [`before_create`].
+///
+/// # Errors
+///
+/// If the model has a blind index, and there is no transaction on the connection of the row.
+pub fn before_delete<M: Waxjack>(model: &M) -> laravel::Result<()> {
+    let connection = connection_of(model)?;
+    if let Some(column) = column_without_transaction::<M>(&connection) {
+        return Err(NoTransaction::on_delete::<M>(column, &connection).into());
+    }
+
+    Ok(())
+}
+
 /// Makes the application keep the index rows of a model. The listeners run inside the transaction of the write.
 pub(crate) fn listen<M: Waxjack>(events: &mut Dispatcher) {
     if !M::INDEXES.is_empty() || !M::BOUND.is_empty() || M::TENANT.is_some() {
@@ -132,10 +150,7 @@ async fn created<M: Waxjack>(event: Event<Created<M>>) -> laravel::Result<()> {
     let row = connection
         .table(M::META.table)
         .filter(col(M::META.key.name()).eq(M::META.key.get(model).clone()));
-    if let Some(column) = first_column::<M>()
-        && transaction::is_required()
-        && !connection.in_transaction()
-    {
+    if let Some(column) = column_without_transaction::<M>(&connection) {
         // There is no rollback that could do this.
         row.delete()
             .await
@@ -198,10 +213,12 @@ async fn updated<M: Waxjack>(event: Event<Updated<M>>) -> laravel::Result<()> {
 
 async fn deleted<M: Waxjack>(event: Event<Deleted<M>>) -> laravel::Result<()> {
     let model = &event.model;
-    index_rows::<M>(&connection_of(model)?, M::META.key.get(model))
-        .delete()
-        .await?;
+    let connection = connection_of(model)?;
+    index_rows::<M>(&connection, M::META.key.get(model)).delete().await?;
 
+    if let Some(column) = column_without_transaction::<M>(&connection) {
+        return Err(NoTransaction::after_delete::<M>(column, &connection).into());
+    }
     Ok(())
 }
 
@@ -368,6 +385,11 @@ pub(crate) fn index_rows<M: Waxjack>(connection: &Connection, key: &(impl IntoEx
 
 fn first_column<M: Waxjack>() -> Option<&'static str> {
     Some(M::INDEXES.first()?.columns[0].column)
+}
+
+/// An indexed column, if a create or a delete on this connection needs a transaction and has none.
+fn column_without_transaction<M: Waxjack>(connection: &Connection) -> Option<&'static str> {
+    first_column::<M>().filter(|_| transaction::is_required() && !connection.in_transaction())
 }
 
 /// The name of the key column, if an update changes it. The index rows are stored under the key.

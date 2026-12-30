@@ -198,8 +198,8 @@ pub use laravel_waxjack_engine as engine;
 /// # }
 /// ```
 ///
-/// Outside one it fails, and nothing is saved. Otherwise a browser that disconnects could leave a row that no
-/// search finds. See [`WaxjackConfig::require_transaction`].
+/// Outside one it fails, and nothing is saved or deleted. Otherwise a browser that disconnects could leave a row that no
+/// search finds, or the hashes of a deleted one. See [`WaxjackConfig::require_transaction`].
 ///
 /// # Blind indexes over several columns
 ///
@@ -530,8 +530,8 @@ pub use laravel_waxjack_engine as engine;
 ///   the database can't tell when an index row is out of date, and `matches` isn't available. See below.
 /// - `#[waxjack(tenant = "clinic")]`: the field that names the [tenant](for_tenant) whose keys the row has. Rows of
 ///   other tenants can't be created or updated then, and no row can go from one tenant to another.
-/// - `#[waxjack(own_hooks)]`: the model implements `Hooks` itself, and calls [`before_create`] and
-///   [`before_update`] there.
+/// - `#[waxjack(own_hooks)]`: the model implements `Hooks` itself, and calls [`before_create`],
+///   [`before_update`] and [`before_delete`] there.
 ///
 /// ## Sharing tables with a PHP application
 ///
@@ -564,7 +564,7 @@ pub use schema::{KeyType, add_source, blind_indexes, is_ciphertext, is_ciphertex
 pub use search::{BlindCondition, BlindIndex, Checked, Exact, IndexKind, SearchValue};
 pub use sync::{IntoSync, sync};
 pub use tenant::{active_tenant, for_tenant};
-pub use upkeep::{before_create, before_update};
+pub use upkeep::{before_create, before_delete, before_update};
 pub use value::{Ciphered, Sealed};
 
 /// What the derive's code uses.

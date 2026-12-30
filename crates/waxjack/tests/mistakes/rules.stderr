@@ -1,7 +1,7 @@
 error[E0308]: mismatched types
-  --> tests/mistakes/rules.rs:16:37
+  --> tests/mistakes/rules.rs:17:37
    |
-16 |     #[validate(EncryptedUnique::new(User::email))]
+17 |     #[validate(EncryptedUnique::new(User::email))]
    |                -------------------- ^^^^^^^^^^^ expected `BlindIndex<_, _, _>`, found `Column<User, Ciphered<String, _>>`
    |                |
    |                arguments to this function are incorrect
@@ -13,3 +13,40 @@ note: associated function defined here
    |
    |     pub const fn new(index: BlindIndex<M, V, K>) -> Self {
    |                  ^^^
+
+error[E0277]: the trait bound `K: IndexKind` is not satisfied
+  --> tests/mistakes/rules.rs:23:18
+   |
+23 |     Rule::custom(EncryptedUnique::new(index))
+   |     ------------ ^^^^^^^^^^^^^^^^^^^^^^^^^^^ the trait `IndexKind` is not implemented for `K`
+   |     |
+   |     required by a bound introduced by this call
+   |
+   = note: required for `EncryptedUnique<M, V, K>` to implement `ValidationRule`
+note: required by a bound in `Rule::custom`
+  --> $CARGO/laravel-rust-http-$VERSION/src/validation/rules.rs
+   |
+   |     pub fn custom(rule: impl ValidationRule + 'static) -> Self {
+   |                              ^^^^^^^^^^^^^^ required by this bound in `Rule::custom`
+help: consider restricting type parameter `K` with trait `IndexKind`
+   |
+22 | fn is_free<M: Waxjack, V, K: laravel_waxjack::IndexKind>(index: BlindIndex<M, V, K>) -> Rule {
+   |                            ++++++++++++++++++++++++++++
+
+error[E0277]: a validation rule can't read a `V` from the input of a request
+  --> tests/mistakes/rules.rs:23:18
+   |
+23 |     Rule::custom(EncryptedUnique::new(index))
+   |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^ this index can't be used in a rule
+   |
+   = note: in a generic function, add `where EncryptedUnique<M, V, K>: Into<Rule>`, or the same with `EncryptedExists`
+   = note: required for `EncryptedUnique<M, V, K>` to implement `ValidationRule`
+note: required by a bound in `Rule::custom`
+  --> $CARGO/laravel-rust-http-$VERSION/src/validation/rules.rs
+   |
+   |     pub fn custom(rule: impl ValidationRule + 'static) -> Self {
+   |                              ^^^^^^^^^^^^^^ required by this bound in `Rule::custom`
+help: consider restricting type parameter `V` with trait `FromInput`
+   |
+22 | fn is_free<M: Waxjack, V: laravel_waxjack::rules::FromInput, K>(index: BlindIndex<M, V, K>) -> Rule {
+   |                         +++++++++++++++++++++++++++++++++++

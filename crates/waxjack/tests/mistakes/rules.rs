@@ -1,5 +1,6 @@
 use laravel::model::model;
-use laravel_waxjack::{Ciphered, EncryptedUnique, Waxjack};
+use laravel::validation::Rule;
+use laravel_waxjack::{BlindIndex, Ciphered, EncryptedUnique, Waxjack};
 
 #[model(hooks)]
 #[derive(Waxjack)]
@@ -15,6 +16,11 @@ struct Register {
     // The column, and not its index.
     #[validate(EncryptedUnique::new(User::email))]
     email: String,
+}
+
+// The function doesn't say that a rule can read a `V`.
+fn is_free<M: Waxjack, V, K>(index: BlindIndex<M, V, K>) -> Rule {
+    Rule::custom(EncryptedUnique::new(index))
 }
 
 fn main() {}

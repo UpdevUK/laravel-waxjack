@@ -6,6 +6,8 @@
     reason = "each test binary uses a part of it"
 )]
 
+pub mod commands;
+
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use laravel::Application;

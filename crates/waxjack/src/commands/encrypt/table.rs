@@ -1,5 +1,6 @@
 //! What the commands do with a model whose type they don't know.
 
+use std::any::type_name;
 use std::fmt;
 use std::marker::PhantomData;
 use std::pin::Pin;
@@ -7,12 +8,20 @@ use std::pin::Pin;
 use super::pass::{self, Options, Report};
 use super::preflight;
 use super::prune::{self, Pruned};
+use super::repairs::Repairs;
+use crate::column::Field;
 use crate::{Waxjack, upkeep};
 
 type Work<'a, T> = Pin<Box<dyn Future<Output = laravel::Result<T>> + Send + 'a>>;
 
 /// The table of a model.
 pub(crate) trait Table: fmt::Debug + Sync {
+    /// The model's name with its module.
+    fn path(&self) -> &'static str;
+
+    /// The model's encrypted columns.
+    fn fields(&self) -> Vec<Field>;
+
     /// The names of the model's blind indexes.
     fn indexes(&self) -> Vec<&'static str>;
 
@@ -23,18 +32,26 @@ pub(crate) trait Table: fmt::Debug + Sync {
     fn obstacles(&self) -> Work<'_, Vec<String>>;
 
     /// See [`preflight::has_wrong_key`].
-    fn has_wrong_key(&self) -> Work<'_, bool>;
+    fn has_wrong_key<'a>(&'a self, repairs: &'a Repairs) -> Work<'a, bool>;
 
     fn count(&self) -> Work<'_, u64>;
 
     /// See [`pass::run`].
-    fn run<'a>(&'a self, options: Options, goes_on: &'a mut (dyn FnMut() -> bool + Send)) -> Work<'a, Report>;
+    fn run<'a>(&'a self, options: Options<'a>, goes_on: &'a mut (dyn FnMut() -> bool + Send)) -> Work<'a, Report>;
 
     /// See [`prune::find`].
     fn unused<'a>(&'a self, used: &'a [&'a str]) -> Work<'a, Pruned>;
 
     /// See [`prune::delete`].
     fn prune<'a>(&'a self, found: &'a Pruned, goes_on: &'a (dyn Fn() -> bool + Sync)) -> Work<'a, Pruned>;
+
+    /// See [`prune::delete_morph`].
+    fn prune_morph<'a>(
+        &'a self,
+        morph: &'a str,
+        used: &'a [&'a str],
+        goes_on: &'a (dyn Fn() -> bool + Sync),
+    ) -> Work<'a, u64>;
 }
 
 pub(crate) struct TableOf<M>(PhantomData<fn() -> M>);
@@ -52,6 +69,14 @@ impl<M: Waxjack> fmt::Debug for TableOf<M> {
 }
 
 impl<M: Waxjack> Table for TableOf<M> {
+    fn path(&self) -> &'static str {
+        type_name::<M>()
+    }
+
+    fn fields(&self) -> Vec<Field> {
+        M::COLUMNS.iter().map(|column| (column.field)()).collect()
+    }
+
     fn indexes(&self) -> Vec<&'static str> {
         M::INDEXES.iter().map(|index| index.spec.name).collect()
     }
@@ -66,8 +91,8 @@ impl<M: Waxjack> Table for TableOf<M> {
         Box::pin(async { preflight::obstacles::<M>(&upkeep::connection(M::META.connection)?).await })
     }
 
-    fn has_wrong_key(&self) -> Work<'_, bool> {
-        Box::pin(async { preflight::has_wrong_key::<M>(&upkeep::connection(M::META.connection)?).await })
+    fn has_wrong_key<'a>(&'a self, repairs: &'a Repairs) -> Work<'a, bool> {
+        Box::pin(async move { preflight::has_wrong_key::<M>(&upkeep::connection(M::META.connection)?, repairs).await })
     }
 
     fn count(&self) -> Work<'_, u64> {
@@ -77,7 +102,7 @@ impl<M: Waxjack> Table for TableOf<M> {
         })
     }
 
-    fn run<'a>(&'a self, options: Options, goes_on: &'a mut (dyn FnMut() -> bool + Send)) -> Work<'a, Report> {
+    fn run<'a>(&'a self, options: Options<'a>, goes_on: &'a mut (dyn FnMut() -> bool + Send)) -> Work<'a, Report> {
         Box::pin(async move { pass::run::<M>(&upkeep::connection(M::META.connection)?, options, goes_on).await })
     }
 
@@ -88,6 +113,17 @@ impl<M: Waxjack> Table for TableOf<M> {
     fn prune<'a>(&'a self, found: &'a Pruned, goes_on: &'a (dyn Fn() -> bool + Sync)) -> Work<'a, Pruned> {
         Box::pin(async move { prune::delete::<M>(&upkeep::connection(M::META.connection)?, found, goes_on).await })
     }
+
+    fn prune_morph<'a>(
+        &'a self,
+        morph: &'a str,
+        used: &'a [&'a str],
+        goes_on: &'a (dyn Fn() -> bool + Sync),
+    ) -> Work<'a, u64> {
+        Box::pin(async move {
+            prune::delete_morph::<M>(&upkeep::connection(M::META.connection)?, morph, used, goes_on).await
+        })
+    }
 }
 
 /// Stands for the table of a model that is never looked at.
@@ -97,6 +133,14 @@ pub(crate) struct Nothing;
 
 #[cfg(test)]
 impl Table for Nothing {
+    fn path(&self) -> &'static str {
+        unreachable!()
+    }
+
+    fn fields(&self) -> Vec<Field> {
+        Vec::new()
+    }
+
     fn indexes(&self) -> Vec<&'static str> {
         Vec::new()
     }
@@ -109,7 +153,7 @@ impl Table for Nothing {
         unreachable!()
     }
 
-    fn has_wrong_key(&self) -> Work<'_, bool> {
+    fn has_wrong_key<'a>(&'a self, _: &'a Repairs) -> Work<'a, bool> {
         unreachable!()
     }
 
@@ -117,7 +161,7 @@ impl Table for Nothing {
         unreachable!()
     }
 
-    fn run<'a>(&'a self, _: Options, _: &'a mut (dyn FnMut() -> bool + Send)) -> Work<'a, Report> {
+    fn run<'a>(&'a self, _: Options<'a>, _: &'a mut (dyn FnMut() -> bool + Send)) -> Work<'a, Report> {
         unreachable!()
     }
 
@@ -126,6 +170,10 @@ impl Table for Nothing {
     }
 
     fn prune<'a>(&'a self, _: &'a Pruned, _: &'a (dyn Fn() -> bool + Sync)) -> Work<'a, Pruned> {
+        unreachable!()
+    }
+
+    fn prune_morph<'a>(&'a self, _: &'a str, _: &'a [&'a str], _: &'a (dyn Fn() -> bool + Sync)) -> Work<'a, u64> {
         unreachable!()
     }
 }

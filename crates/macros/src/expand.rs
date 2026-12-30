@@ -1,6 +1,6 @@
 //! The code that the derive adds to a model.
 
-use proc_macro2::{Span, TokenStream};
+use proc_macro2::{Group, Span, TokenStream, TokenTree};
 use quote::{ToTokens, format_ident, quote, quote_spanned};
 use syn::spanned::Spanned;
 use syn::{DeriveInput, Error, Field, Ident};
@@ -201,10 +201,11 @@ fn column(model: &Model<'_>, column: &Column<'_>) -> TokenStream {
             }
         }
     });
-    let reads = sources.iter().zip(&types).map(|(source, ty)| {
+    let described = sources.iter().zip(&types).map(|(source, ty)| {
         // With the place of the name in the attribute, so that an error about the type points there.
+        let ty = at(source.span(), ty.to_token_stream());
         quote_spanned! {source.span()=>
-            |row, name| ::laravel_waxjack::__private::source(&row.try_get::<#ty>(name)?)
+            ::laravel_waxjack::__private::Source::of::<#ty>(#ident::#source.name())
         }
     });
 
@@ -227,10 +228,7 @@ fn column(model: &Model<'_>, column: &Column<'_>) -> TokenStream {
                 },
                 json: #json,
                 binding: #binding,
-                sources: &[#(::laravel_waxjack::__private::Source {
-                    column: #ident::#sources.name(),
-                    read: #reads,
-                }),*],
+                sources: &[#(#described),*],
             };
         }
 
@@ -256,6 +254,19 @@ fn json_checks(column: &Column<'_>) -> TokenStream {
     });
 
     quote!(#(#has_keys)* #(#has_index)*)
+}
+
+/// Moves tokens to another place in the source, for the messages of the compiler.
+fn at(place: Span, tokens: TokenStream) -> TokenStream {
+    let move_token = |token| match token {
+        TokenTree::Group(group) => TokenTree::Group(Group::new(group.delimiter(), at(place, group.stream()))),
+        mut token => {
+            token.set_span(token.span().located_at(place));
+            token
+        }
+    };
+
+    tokens.into_iter().map(move_token).collect()
 }
 
 /// The parameter of a function that may not need it.

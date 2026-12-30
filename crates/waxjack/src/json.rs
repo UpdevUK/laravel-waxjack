@@ -12,6 +12,7 @@ use zeroize::Zeroizing;
 use crate::engine::{JsonKey, JsonPath, KeyRing, OpenError, Place};
 use crate::index::Bytes;
 use crate::plaintext::Closed;
+use crate::reader::{Form, Reader};
 use crate::{Plaintext, engine};
 
 /// Stops the compiler if a column of another type has `leaves`.
@@ -302,62 +303,56 @@ impl JsonMap {
         Ok(text)
     }
 
-    /// Decrypts a stored document, and says whether the current key and backend made all of its ciphertexts. A key that
-    /// isn't encrypted yet stays as it is if `is_plaintext_allowed` says so.
+    /// Decrypts a stored document. Its form is that of the key that needs most work. A key that isn't encrypted yet stays
+    /// as it is if `is_plaintext_allowed` says so.
     pub(crate) fn open(
         &self,
-        ring: &KeyRing,
-        place: Place<'_>,
-        aad: &[u8],
+        reader: &Reader<'_>,
         text: &str,
         is_plaintext_allowed: impl Fn() -> bool,
-    ) -> laravel::Result<(Value, bool)> {
+    ) -> laravel::Result<(Value, Form)> {
         let mut document = self.read(text)?;
         // A key that isn't listed says more than one that can't be decrypted.
         self.each_leaf(&mut document, &mut |_| Ok(()))?;
-        let mut is_current = true;
+        let mut form = Form::Current;
         self.each_leaf(&mut document, &mut |mut leaf| {
-            if !is_ciphertext(ring, leaf.value) && is_plaintext_allowed() {
+            let is_ciphertext = leaf.value.as_str().is_some_and(|text| reader.is_ciphertext(text));
+            if !is_ciphertext && is_plaintext_allowed() {
                 // It has to be one that can be encrypted.
                 let value = leaf.value.clone();
                 leaf.take_bytes()?;
                 *leaf.value = value;
+                form = Form::Plaintext;
 
                 return Ok(());
             }
             let text = leaf.value.as_str().ok_or(OpenError::NotCiphertext);
             let opened = text
-                .and_then(|text| ring.open_json_leaf(place, JsonPath(&leaf.path), aad, text))
-                .and_then(|opened| Ok((leaf.kind.read(&opened.bytes)?, opened.current)));
-            let (value, current) = opened.map_err(|source| ClosedKey {
+                .and_then(|text| reader.open_json_leaf(JsonPath(&leaf.path), text))
+                .and_then(|(opened, form)| Ok((leaf.kind.read(&opened.bytes)?, form)));
+            let (value, leaf_form) = opened.map_err(|source| ClosedKey {
                 key: leaf.name(),
                 source,
             })?;
             *leaf.value = value;
-            is_current &= current;
+            form = form.max(leaf_form);
 
             Ok(())
         })?;
 
-        Ok((document, is_current))
+        Ok((document, form))
     }
 
     /// What comes of each ciphertext of a stored document. If the document isn't as it should be, some can be missing.
-    pub(crate) fn try_to_open(
-        &self,
-        ring: &KeyRing,
-        place: Place<'_>,
-        aad: &[u8],
-        text: &str,
-    ) -> Vec<Result<(), OpenError>> {
+    pub(crate) fn try_to_open(&self, reader: &Reader<'_>, text: &str) -> Vec<Result<(), OpenError>> {
         let mut tried = Vec::new();
         let Ok(mut document) = self.read(text) else {
             return tried;
         };
         // A key that isn't listed ends the walk. What was found before it counts.
         let _ = self.each_leaf(&mut document, &mut |leaf| {
-            if let Some(text) = leaf.value.as_str().filter(|text| ring.is_ciphertext(text)) {
-                tried.push(ring.open_json_leaf(place, JsonPath(&leaf.path), aad, text).map(drop));
+            if let Some(text) = leaf.value.as_str().filter(|text| reader.is_ciphertext(text)) {
+                tried.push(reader.open_json_leaf(JsonPath(&leaf.path), text).map(drop));
             }
 
             Ok(())

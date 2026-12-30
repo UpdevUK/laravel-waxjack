@@ -185,6 +185,9 @@ tuples! {
 pub trait Binds {
     /// The value as PHP writes it.
     fn source(&self) -> laravel::Result<SourceValue>;
+
+    /// The same for a value that somebody has typed. It's `None` if it's no value of this type.
+    fn source_of_text(text: &str) -> Option<String>;
 }
 
 macro_rules! binds {
@@ -192,6 +195,10 @@ macro_rules! binds {
         impl Binds for $type {
             fn source(&self) -> laravel::Result<SourceValue> {
                 Ok(Some(self.to_string()))
+            }
+
+            fn source_of_text(text: &str) -> Option<String> {
+                text.parse::<Self>().ok().map(|value| value.to_string())
             }
         }
     )+};
@@ -204,11 +211,28 @@ impl Binds for bool {
     fn source(&self) -> laravel::Result<SourceValue> {
         Ok(Some(u8::from(*self).to_string()))
     }
+
+    /// Takes what the databases show, too.
+    fn source_of_text(text: &str) -> Option<String> {
+        let is_one_of = |words: [&str; 3]| words.iter().any(|word| word.eq_ignore_ascii_case(text));
+
+        if is_one_of(["1", "t", "true"]) {
+            Some("1".to_owned())
+        } else if is_one_of(["0", "f", "false"]) {
+            Some("0".to_owned())
+        } else {
+            None
+        }
+    }
 }
 
 impl<C: Binds> Binds for Option<C> {
     fn source(&self) -> laravel::Result<SourceValue> {
         self.as_ref().map_or(Ok(None), C::source)
+    }
+
+    fn source_of_text(text: &str) -> Option<String> {
+        C::source_of_text(text)
     }
 }
 
@@ -223,6 +247,10 @@ where
                 "an enum that an encrypted column is bound to has to be stored as text",
             )),
         }
+    }
+
+    fn source_of_text(text: &str) -> Option<String> {
+        Some(text.to_owned())
     }
 }
 

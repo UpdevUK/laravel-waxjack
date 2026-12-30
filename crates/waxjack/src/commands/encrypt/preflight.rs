@@ -1,15 +1,17 @@
 //! Finds what would make a run fail, before it changes anything.
 
-use std::marker::PhantomData;
+use laravel::db::{self, AssertSqlSafe, Condition, Connection, Driver, Expr, Row, col};
 
-use laravel::db::{self, AssertSqlSafe, Condition, Connection, Driver, Expr, FromRow, Row, col};
-
-use super::row::{self, KeyFits, Line};
+use super::repairs::Repairs;
+use super::row::{self, KeyFits, Line, RowKey};
 use crate::column::Field;
 use crate::{Waxjack, key_ring};
 
 /// How many rows are looked at from each end of the table.
 const SAMPLE: u64 = 25;
+
+/// How many rows are read at once if that wasn't enough.
+const PAGE: u64 = 100;
 
 /// What stands in the way, if anything.
 pub(super) async fn obstacles<M: Waxjack>(connection: &Connection) -> laravel::Result<Vec<String>> {
@@ -64,7 +66,9 @@ fn holds_text(type_name: &str, is_document: bool) -> bool {
 
 /// Whether there are encrypted values and no configured key opens any of the first and last ones. Then the run would
 /// encrypt the rest with a wrong key.
-pub(super) async fn has_wrong_key<M: Waxjack>(connection: &Connection) -> laravel::Result<bool> {
+///
+/// A repair can be right for the rows in between alone. So with one, all rows are looked at before it's refused.
+pub(super) async fn has_wrong_key<M: Waxjack>(connection: &Connection, repairs: &Repairs) -> laravel::Result<bool> {
     let ring = key_ring()?;
     let prefixes = ring.prefixes();
     let is_encrypted = || {
@@ -75,27 +79,48 @@ pub(super) async fn has_wrong_key<M: Waxjack>(connection: &Connection) -> larave
         }))
     };
 
-    let mut is_any_closed = false;
-    for is_from_end in [false, true] {
-        let key = col(M::META.key.name());
-        let rows: Vec<Sample<M>> = connection
+    let key = || col(M::META.key.name());
+    let encrypted = || {
+        connection
             .table(M::META.table)
             .use_write_connection()
             .select(Line::<M>::columns())
             .filter(is_encrypted())
-            .order_by(if is_from_end { key.desc() } else { key.asc() })
-            .limit(SAMPLE)
-            .get()
-            .await?;
-        let says = |fits| rows.iter().any(|Sample(found, _)| *found == fits);
-        if says(KeyFits::Yes) {
+    };
+
+    let mut is_any_closed = false;
+    let mut fits = |rows: &[Row]| {
+        rows.iter().any(|row| {
+            let fits = row::key_fits::<M>(row, repairs);
+            is_any_closed |= fits == KeyFits::No;
+            fits == KeyFits::Yes
+        })
+    };
+    for order in [key().asc(), key().desc()] {
+        let rows = encrypted().order_by(order).limit(SAMPLE).into_query().select().await?;
+        if fits(&rows) {
             return Ok(false);
         }
-        is_any_closed |= says(KeyFits::No);
         if (rows.len() as u64) < SAMPLE {
             // That was all of them.
-            break;
+            return Ok(is_any_closed);
         }
+    }
+
+    let mut last: Option<RowKey<M::Key>> = None;
+    while repairs.has_contexts() {
+        let mut page = encrypted().order_by(key().asc()).limit(PAGE);
+        if let Some(last) = last.take() {
+            page = page.filter(key().gt(last));
+        }
+        let rows = page.into_query().select().await?;
+        if fits(&rows) {
+            return Ok(false);
+        }
+        let Some(end) = rows.last() else {
+            break;
+        };
+        last = Some(RowKey::read(end, M::META.key.name())?);
     }
 
     Ok(is_any_closed)
@@ -116,15 +141,6 @@ fn starts_with(field: &Field, prefix: &str, driver: Driver) -> Condition {
         col(column)
     };
     text.like_case_sensitive(format!("%\"{prefix}%"))
-}
-
-/// What the encrypted values of a row say about the configured keys.
-struct Sample<M>(KeyFits, PhantomData<fn() -> M>);
-
-impl<M: Waxjack> FromRow for Sample<M> {
-    fn from_row(row: &Row) -> laravel::Result<Self> {
-        Ok(Self(row::key_fits::<M>(row), PhantomData))
-    }
 }
 
 #[cfg(test)]

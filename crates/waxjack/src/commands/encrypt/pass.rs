@@ -9,10 +9,12 @@ use laravel::model::ModelKey;
 use laravel::task;
 use thiserror::Error;
 
+use super::repairs::Repairs;
 use super::row::{Line, Plan, RowKey};
 use crate::Waxjack;
-use crate::column::{ColumnName, Form};
+use crate::column::ColumnName;
 use crate::index::{Entry, Input};
+use crate::reader::Form;
 use crate::upkeep::{self, Leftovers};
 
 /// How many rows are read at once.
@@ -33,13 +35,14 @@ const REFUSED: usize = 20;
 /// How many unreadable rows are shown.
 const SHOWN: usize = 20;
 
-#[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct Options {
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Options<'a> {
     /// Whether to write. If not, this only counts what there is to do.
     pub(super) writes: bool,
     /// Whether to start with the highest key.
     pub(super) desc: bool,
     pub(super) rebuild_indexes: bool,
+    pub(super) repairs: &'a Repairs,
 }
 
 /// What a pass has found or done.
@@ -50,6 +53,8 @@ pub(crate) struct Report {
     pub(super) plaintext: u64,
     /// Values under a previous key.
     pub(super) previous: u64,
+    /// Values that opened only in another context.
+    pub(super) misplaced: u64,
     /// NULLs that PHP has encrypted.
     pub(super) nulls: u64,
     /// Index rows that were missing or out of date.
@@ -88,6 +93,7 @@ impl Report {
                         _ if found.is_null_of_php() => self.nulls += 1,
                         Some(Form::Plaintext) => self.plaintext += 1,
                         Some(Form::Previous) => self.previous += 1,
+                        Some(Form::Misplaced) => self.misplaced += 1,
                         Some(Form::Current) | None => {}
                     }
                 }
@@ -101,7 +107,7 @@ impl Report {
 
     /// Whether there was nothing to do.
     pub(super) const fn is_current(&self) -> bool {
-        self.plaintext == 0 && self.previous == 0 && self.nulls == 0 && self.indexes == 0 && self.leftovers == 0
+        self.plaintext + self.previous + self.misplaced + self.nulls + self.indexes + self.leftovers == 0
     }
 
     fn add_problems(&mut self, key: &impl ToString, problems: &[laravel::Error]) {
@@ -193,7 +199,7 @@ enum Written<M: 'static> {
 /// `goes_on` is asked after each row.
 pub(super) async fn run<M: Waxjack>(
     connection: &Connection,
-    options: Options,
+    options: Options<'_>,
     goes_on: &mut (dyn FnMut() -> bool + Send),
 ) -> laravel::Result<Report> {
     let mut report = Report::default();
@@ -254,7 +260,7 @@ pub(super) async fn run<M: Waxjack>(
 /// between the two queries for the page.
 async fn judge_again<M: Waxjack>(
     connection: &Connection,
-    options: Options,
+    options: Options<'_>,
     mut page: Vec<Judged<M>>,
 ) -> laravel::Result<Vec<Judged<M>>> {
     let mut agreed = HashSet::new();
@@ -301,10 +307,12 @@ fn rows<M: Waxjack>(connection: &Connection) -> Builder {
 
 async fn judge_all<M: Waxjack>(
     connection: &Connection,
-    options: Options,
+    options: Options<'_>,
     rows: Builder,
 ) -> laravel::Result<Vec<Judged<M>>> {
-    let lines: Vec<Line<M>> = rows.get().await?;
+    let rows = rows.into_query().select().await?;
+    let lines = rows.iter().map(|row| Line::<M>::read(row, options.repairs));
+    let lines: Vec<_> = lines.collect::<laravel::Result<_>>()?;
     let keys = lines.iter().filter(|line| line.plan.is_ok());
     let index_rows = index_rows::<M>(connection, keys.map(|line| line.key.clone()).collect()).await?;
     let cores = thread::available_parallelism().map_or(1, usize::from);
@@ -388,7 +396,7 @@ enum Known<'a> {
 
 async fn judge<'a, M: Waxjack>(
     plan: Plan<M>,
-    options: Options,
+    options: Options<'_>,
     row: impl Fn(&str) -> Known<'a>,
 ) -> laravel::Result<Work<M>> {
     let (mut entries, mut outdated, mut leftovers) = (Vec::new(), 0, 0);
@@ -462,13 +470,13 @@ fn is_current<M: Waxjack>(input: &Input<M>, row: Option<&IndexRow>) -> Option<bo
 async fn write<M: Waxjack>(
     connection: &Connection,
     key: &RowKey<M::Key>,
-    options: Options,
+    options: Options<'_>,
     mut work: Work<M>,
 ) -> Result<Option<Work<M>>, Vec<laravel::Error>> {
     for pause in 1..=TRIES {
         let written = connection.transaction_with_attempts(ATTEMPTS, async |_| {
             // The hashes are done already, so the row isn't locked for long.
-            write_locked::<M>(connection, key, &work).await
+            write_locked::<M>(connection, key, options.repairs, &work).await
         });
         let written = match written.await {
             Err(error) if is_refused_at_once(&error) && pause < TRIES => {
@@ -505,15 +513,17 @@ fn is_refused_at_once(error: &laravel::Error) -> bool {
 async fn write_locked<M: Waxjack>(
     connection: &Connection,
     key: &RowKey<M::Key>,
+    repairs: &Repairs,
     work: &Work<M>,
 ) -> laravel::Result<Written<M>> {
-    // Both queries lock the row. After a query without a lock, MariaDB would refuse to write index rows that somebody else
-    // is changing.
-    let row = || {
-        let rows = rows::<M>(connection).filter(col(M::META.key.name()).eq(key.clone()));
-        rows.lock_for_no_key_update()
+    // Both reads lock the row. After a query without a lock, MariaDB would refuse to write index rows that somebody else is
+    // changing.
+    let read = async || {
+        let row = rows::<M>(connection).filter(col(M::META.key.name()).eq(key.clone()));
+        let row = row.lock_for_no_key_update().into_query().select_one().await?;
+        row.map(|row| Line::<M>::read(&row, repairs)).transpose()
     };
-    let now: Option<Line<M>> = row().first().await?;
+    let now: Option<Line<M>> = read().await?;
     match now.map(|line| line.plan) {
         None => return Ok(Written::Gone),
         Some(Err(problems)) => return Ok(Written::Unreadable(problems)),
@@ -536,7 +546,7 @@ async fn write_locked<M: Waxjack>(
             })?;
         // A column can be too short, and MySQL cuts the text without an error if it isn't strict. Nobody could read the
         // value any more, and the plain one would be gone.
-        let stored: Option<Line<M>> = row().first().await?;
+        let stored: Option<Line<M>> = read().await?;
         let stored = stored.and_then(|line| line.plan.ok()).filter(Plan::is_current);
         let stored = stored.ok_or(NotKept)?;
         // A trigger can have changed a plain column that an index covers.

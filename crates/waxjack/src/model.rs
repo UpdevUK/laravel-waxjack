@@ -114,6 +114,16 @@ impl Registration {
         .next()
     }
 
+    /// The models that have index rows in the model's index table, whatever their connection is called, with the morph
+    /// names of these rows.
+    pub(crate) fn users_of_index_table(&self) -> impl Iterator<Item = (&'static str, &'static Self)> {
+        let models = inventory::iter::<Self>.into_iter();
+
+        models
+            .filter(|other| other.is_indexed && self.index_table == other.index_table)
+            .map(|other| (other.morph, other))
+    }
+
     /// The names of the blind indexes that the model's index rows can belong to, also those of other models of its table.
     /// It's `None` if the rows belong to a model of another table, because this one has no blind index.
     ///

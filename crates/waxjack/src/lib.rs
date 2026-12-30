@@ -13,6 +13,7 @@ mod lookup;
 mod model;
 mod plaintext;
 mod provider;
+mod reader;
 mod rules;
 mod schema;
 mod search;
@@ -247,8 +248,9 @@ pub use laravel_waxjack_engine as engine;
 /// - `insert`, `upsert` and updates with a query don't know the row, so they need [`Secret::for_row`].
 /// - **An update with a query that changes one of the other columns leaves the encrypted value behind, and then it can't
 ///   be read any more.** The same goes for `increment` on such a column if the model is out of date. Load the models, and
-///   set the column with `update!`.
-/// - If you add, change or remove a binding, the values from before can't be read any more.
+///   set the column with `update!`. If it has happened, `waxjack:encrypt` [can repair it](#values-that-dont-open).
+/// - If you change or remove a binding, the values from before can't be read any more. The same goes for adding one, but
+///   then `laravel waxjack:encrypt Patient --from-unbound` [can repair them](#values-that-dont-open).
 ///
 /// The binding is one of CipherSweet's, so PHP can read the values if its row is configured in the same way:
 ///
@@ -345,7 +347,8 @@ pub use laravel_waxjack_engine as engine;
 /// The database can still see how many elements a list has, which keys are `null`, and about how long a text is.
 ///
 /// A text column holds documents of up to 127 levels. The `json` type of MySQL refuses more than 100 levels, and that of
-/// MariaDB more than 31. MySQL's can also round a number of 17 digits in a `clear` key.
+/// MariaDB more than 31. MySQL's can also round a number of 17 digits in a `clear` key. In every column, a number there
+/// that fits neither 64 bits nor a float is rounded when the document is written, as in PHP. Keep such a number as text.
 ///
 /// A document that is set to an equal one stays as it is in the database. The order of its keys doesn't count.
 ///
@@ -414,7 +417,8 @@ pub use laravel_waxjack_engine as engine;
 /// The application can go on while the command runs. `WAXJACK_PLAINTEXT_COLUMNS=users.email` lets it read the rows
 /// that aren't encrypted yet. A search finds a row as soon as the command has done it. A row is written together with its
 /// index rows, and only if nobody has changed it meanwhile. No events are dispatched, and `updated_at` stays the same.
-/// You can stop the command at any time and run it again.
+/// You can stop the command at any time and run it again. Only [values that don't
+/// open](#values-that-dont-open) are different: the application can't read them until the command has done them.
 ///
 /// If a value can't be read, or isn't one of the column's type, the command leaves the whole row unchanged. It names the
 /// row, goes on, and fails at the end. If no key opens any of the encrypted values that it looks at first, it stops
@@ -426,6 +430,7 @@ pub use laravel_waxjack_engine as engine;
 /// | `--rebuild-indexes` | Writes all index rows again. Use it after you have changed a function that an index uses, because nothing in the database shows that |
 /// | `--prune` | Deletes the index rows of indexes that no model has any more, and of rows that are gone |
 /// | `--prune-index=email_index` | Deletes the rows of one such index. With `shared_with_php` it's the only way, because the other indexes can be PHP's |
+/// | `--prune-morph=user` | Deletes the index rows that the model had under another morph name. The command makes new ones under the present name first. If it leaves a row unchanged, the old ones stay |
 ///
 /// `--prune` knows only the models of this application. If another one has index rows in the same table under the same
 /// morph names, its indexes count as unused. Delete yours with `--prune-index` then.
@@ -442,10 +447,34 @@ pub use laravel_waxjack_engine as engine;
 /// - In PHP the command takes the new key, and you set it afterwards. Here you set it first and keep the old one in
 ///   `WAXJACK_PREVIOUS_KEYS`, so that the application can read every row at any time.
 ///
+/// ## Values that don't open
+///
+/// Some changes keep the right key from opening a value. Then the application can't read the value, a query fails if one
+/// of its rows has such a value, and a search doesn't find it. So plan such a change for a time when nobody uses the
+/// table. A renamed table needs none, if the model keeps the old name with `#[waxjack(table = "users")]`.
+///
+/// If you know which change it was, tell the command. It tries this only for values that don't open as they should,
+/// encrypts them as the model says now, and brings their indexes up to date. It still leaves the others alone.
+///
+/// | What has happened | Option |
+/// |---|---|
+/// | The table was called `users`, and the model hasn't kept that name with `#[waxjack(table = "users")]` | `--from-table=users` |
+/// | A column was encrypted without the binding that it has now | `--from-unbound` |
+/// | A query has set the clinic from `north` to `south`, and other columns are bound to it | `--from-binding=clinic=north` |
+/// | A plain text such as `user:` with 40 or more letters or digits looks like a ciphertext | `--plaintext-prefix=user:` |
+///
+/// The options can be combined, and `--from-binding` and `--plaintext-prefix` can be there several times. `--from-table`
+/// and `--from-binding` are about one model, so name it. If there are two of the same name, add the module:
+/// `billing::Account`.
+///
+/// A binding keeps a value from being used in another row. With `--from-unbound` and `--from-binding` the command takes
+/// your word for it that the values are in the right rows, so use them only right after such a change, and not to
+/// silence an error that you can't explain.
+///
 /// # Options of the model
 ///
 /// - `#[waxjack(table = "members")]`: the table's name when its values were encrypted. Keys depend on it, so set
-///   this when you rename the table.
+///   this when you rename the table, or [encrypt the values again](#values-that-dont-open).
 /// - `#[waxjack(blind_indexes = "patient_indexes")]`: the table with the blind indexes, if it isn't
 ///   `blind_indexes`. Models with another type of key need another table.
 /// - `#[waxjack(shared_with_php)]`: PHP writes to the same tables. The index table then has no `source` column, so

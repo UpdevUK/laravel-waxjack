@@ -288,7 +288,11 @@ fn only_a_value_that_nothing_marks_as_ciphertext_counts_as_plaintext() {
     for text in plain {
         assert_eq!(open(&text), OpenError::NotCiphertext, "{text}");
         assert!(!ring.is_ciphertext(&text), "{text}");
+        assert_eq!(ring.unknown_prefix(&text), None, "{text}");
     }
+    let body = "A".repeat(40);
+    assert_eq!(ring.unknown_prefix(&format!(" kms2:{body}\n")), Some("kms2:"));
+    assert_eq!(ring.unknown_prefix(&format!("nacl:{body}")), None);
 
     // The message can end up in a log, and what looks like a prefix could be private.
     let error = open(&format!("4111111111111111:{}", "A".repeat(60)));

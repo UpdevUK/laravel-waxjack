@@ -24,20 +24,28 @@
 
 mod backend;
 mod binding;
+mod compound;
 mod conformance;
 mod error;
+mod index;
 mod json;
 mod key;
 mod place;
 mod ring;
 #[cfg(test)]
 mod tests;
+mod transform;
+mod value;
 
 pub use backend::{Backend, Boring, FipsAlgorithms, Nacl};
 pub use binding::Binding;
+pub use compound::{Piece, compound_input};
 pub use conformance::check_backend;
-pub use error::{BackendFault, KeyError, OpenError, SealError};
+pub use error::{BackendFault, IndexError, KeyError, OpenError, SealError};
+pub use index::{IndexHash, IndexSpec, SlowCost};
 pub use json::{JsonKey, JsonPath};
 pub use key::{COMPOUND_INDEXES, FieldKey, IndexKey, RootKey};
 pub use place::Place;
 pub use ring::{KeyRing, Opened, Suite};
+pub use transform::Transform;
+pub use value::Plaintext;

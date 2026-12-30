@@ -8,8 +8,8 @@ use serde::Deserialize;
 use super::from_hex;
 use crate::backend::with_fixed_randomness;
 use crate::{
-    Backend, Binding, Boring, COMPOUND_INDEXES, FieldKey, FipsAlgorithms, JsonKey, JsonPath, KeyRing, Nacl, Place,
-    RootKey, Suite,
+    Backend, Binding, Boring, COMPOUND_INDEXES, FieldKey, FipsAlgorithms, IndexHash, IndexSpec, JsonKey, JsonPath,
+    KeyRing, Nacl, OpenError, Piece, Place, Plaintext, RootKey, SlowCost, Suite, Transform, compound_input,
 };
 
 #[derive(Deserialize)]
@@ -17,6 +17,7 @@ struct Vectors {
     library: String,
     root_key: String,
     keys: Keys,
+    transformations: Vec<Transformation>,
     backends: BTreeMap<String, BackendVectors>,
 }
 
@@ -57,6 +58,64 @@ impl Key {
 struct BackendVectors {
     ciphertexts: Vec<Ciphertext>,
     bindings: BTreeMap<String, Bound>,
+    typed: Vec<Typed>,
+    indexes: Vec<Index>,
+    compound_indexes: Vec<CompoundIndex>,
+}
+
+#[derive(Deserialize)]
+struct Transformation {
+    transformation: String,
+    input: String,
+    output: String,
+}
+
+#[derive(Deserialize)]
+struct Typed {
+    r#type: String,
+    value: String,
+    ciphertext: String,
+}
+
+#[derive(Deserialize)]
+struct Index {
+    value: String,
+    bits: u16,
+    fast: bool,
+    config: IndexConfig,
+    index: String,
+}
+
+#[derive(Deserialize)]
+#[serde(default)]
+struct IndexConfig {
+    opslimit: u32,
+    memlimit: u32,
+    iterations: u32,
+}
+
+impl Default for IndexConfig {
+    fn default() -> Self {
+        let SlowCost {
+            opslimit,
+            memlimit,
+            iterations,
+        } = SlowCost::default();
+
+        Self {
+            opslimit,
+            memlimit,
+            iterations,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct CompoundIndex {
+    name: String,
+    columns: Vec<(String, serde_json::Value)>,
+    input: String,
+    index: String,
 }
 
 #[derive(Deserialize)]
@@ -296,6 +355,160 @@ fn every_form_of_row_binding_equals_phps() {
                 ciphertext,
                 "{name}"
             );
+        }
+    }
+}
+
+#[test]
+fn typed_values_have_phps_bytes() {
+    /// Writes and reads a value the way PHP does.
+    fn check<T: Plaintext + std::fmt::Debug>(value: T, php: &[u8]) {
+        assert_eq!(value.to_bytes().unwrap().as_slice(), php, "{value:?}");
+        assert_eq!(T::from_bytes(php).unwrap(), value);
+    }
+
+    let vectors = vectors();
+    for (backend, php, ..) in each_backend(&vectors) {
+        let ring = KeyRing::new(Suite::new(backend, RootKey::parse(&vectors.root_key).unwrap()), []);
+
+        assert_eq!(php.typed.len(), 14);
+        for Typed {
+            r#type,
+            value,
+            ciphertext,
+        } in &php.typed
+        {
+            let bytes = ring.open(SSN, b"", ciphertext).unwrap().bytes;
+            match (r#type.as_str(), value.as_str()) {
+                ("integer", value) => check::<i64>(value.parse().unwrap(), &bytes),
+                ("float", bits) => check(f64::from_be_bytes(from_hex(bits).try_into().unwrap()), &bytes),
+                ("boolean", "null") => {
+                    assert_eq!(
+                        bool::from_bytes(&bytes),
+                        Err(OpenError::WrongType { expected: "boolean" })
+                    );
+                }
+                ("boolean", value) => check::<bool>(value.parse().unwrap(), &bytes),
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+}
+
+#[test]
+fn transformations_equal_phps() {
+    let transformations = vectors().transformations;
+    assert_eq!(transformations.len(), 42);
+
+    for Transformation {
+        transformation,
+        input,
+        output,
+    } in transformations
+    {
+        let transform = match transformation.as_str() {
+            "AlphaCharactersOnly" => Transform::AlphaCharactersOnly,
+            "AlphaNumericCharactersOnly" => Transform::AlphaNumericCharactersOnly,
+            "DigitsOnly" => Transform::DigitsOnly,
+            "FirstCharacter" => Transform::FirstCharacter,
+            "LastFourDigits" => Transform::LastFourDigits,
+            "Lowercase" => Transform::Lowercase,
+            other => panic!("{other}"),
+        };
+
+        assert_eq!(
+            *transform.apply(&from_hex(&input)),
+            from_hex(&output),
+            "{transformation} of {input}"
+        );
+    }
+}
+
+#[test]
+fn blind_indexes_equal_phps() {
+    let vectors = vectors();
+    for (backend, php, ..) in each_backend(&vectors) {
+        let ring = KeyRing::new(Suite::new(backend, RootKey::parse(&vectors.root_key).unwrap()), []);
+
+        assert_eq!(php.indexes.len(), 82);
+        for Index {
+            value,
+            bits,
+            fast,
+            config,
+            index,
+        } in &php.indexes
+        {
+            let IndexConfig {
+                opslimit,
+                memlimit,
+                iterations,
+            } = *config;
+            let hash = if *fast {
+                IndexHash::Fast
+            } else {
+                IndexHash::Slow(SlowCost {
+                    opslimit,
+                    memlimit,
+                    iterations,
+                })
+            };
+            let spec = IndexSpec {
+                name: "ssn_index",
+                bits: *bits,
+                hash,
+            };
+
+            assert_eq!(
+                &ring.index(SSN, spec, &from_hex(value)).unwrap(),
+                index,
+                "{ring:?} {spec:?} of {value}"
+            );
+        }
+    }
+}
+
+#[test]
+fn compound_indexes_equal_phps() {
+    let vectors = vectors();
+    for (backend, php, ..) in each_backend(&vectors) {
+        let ring = KeyRing::new(Suite::new(backend, RootKey::parse(&vectors.root_key).unwrap()), []);
+
+        assert_eq!(php.compound_indexes.len(), 8);
+        for CompoundIndex {
+            name,
+            columns,
+            input: php_input,
+            index,
+        } in &php.compound_indexes
+        {
+            let pieces: Vec<_> = columns
+                .iter()
+                .map(|(column, value)| {
+                    let piece = match value {
+                        serde_json::Value::String(text) => Piece::Text(text.clone().into_bytes().into()),
+                        serde_json::Value::Number(number) => Piece::Integer(number.as_i64().unwrap()),
+                        serde_json::Value::Bool(boolean) => Piece::Boolean(*boolean),
+                        serde_json::Value::Null => Piece::Null,
+                        other => panic!("{other}"),
+                    };
+
+                    (column.as_str(), piece)
+                })
+                .collect();
+            let input = compound_input(&pieces);
+            assert_eq!(std::str::from_utf8(&input).unwrap(), php_input);
+
+            let place = Place {
+                table: "contacts",
+                column: COMPOUND_INDEXES,
+            };
+            let spec = IndexSpec {
+                name,
+                bits: 64,
+                hash: IndexHash::Fast,
+            };
+            assert_eq!(&ring.index(place, spec, &input).unwrap(), index);
         }
     }
 }

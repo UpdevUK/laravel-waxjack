@@ -3,7 +3,9 @@
 use zeroize::Zeroizing;
 
 use super::backends;
-use crate::{Backend, BackendFault, Boring, FieldKey, OpenError, SealError, check_backend};
+use crate::{
+    Backend, BackendFault, Boring, FieldKey, IndexError, IndexKey, OpenError, SealError, SlowCost, check_backend,
+};
 
 /// A backend that works, except for one mistake.
 pub(super) struct Faulty(pub(super) Mistake);
@@ -25,6 +27,20 @@ pub(super) enum Mistake {
     IgnoresBinding,
     AcceptsCutText,
     IgnoresTag,
+    IndexIgnoresKey,
+    IndexIgnoresValue,
+    IndexIsRandom,
+    IndexTooShort,
+    IndexHasAHeader,
+    IndexReadsTheStart,
+    IndexStopsAtZero,
+    IndexKeepsTextOnly,
+    IndexRefusesEmptyValues,
+    SmallIndexIsEmpty,
+    SmallIndexIsConstant,
+    SlowIndexFails,
+    SlowIndexIsFast,
+    SlowIndexReadsTheStart,
 }
 
 impl Backend for Faulty {
@@ -73,6 +89,67 @@ impl Backend for Faulty {
             },
             _ => Boring.open(key, aad, body),
         }
+    }
+
+    fn index_fast(&self, key: &IndexKey, input: &[u8], bits: u16) -> Result<Zeroizing<Vec<u8>>, IndexError> {
+        self.index(Boring.index_fast(key, self.read(input), bits), key, input, bits)
+    }
+
+    fn index_slow(
+        &self,
+        key: &IndexKey,
+        input: &[u8],
+        bits: u16,
+        cost: SlowCost,
+    ) -> Result<Zeroizing<Vec<u8>>, IndexError> {
+        match self.0 {
+            Mistake::SlowIndexFails => Err(IndexError::Cost),
+            Mistake::SlowIndexIsFast => Boring.index_fast(key, input, bits),
+            Mistake::SlowIndexReadsTheStart => Boring.index_slow(key, &input[..input.len().min(72)], bits, cost),
+            _ => Boring.index_slow(key, input, bits, cost),
+        }
+    }
+}
+
+impl Faulty {
+    /// The part of a value that the fast hash uses.
+    fn read<'a>(&self, input: &'a [u8]) -> &'a [u8] {
+        match self.0 {
+            Mistake::IndexReadsTheStart => &input[..input.len().min(72)],
+            Mistake::IndexStopsAtZero => input.split(|byte| *byte == 0).next().unwrap(),
+            _ => input,
+        }
+    }
+
+    fn index(
+        &self,
+        hash: Result<Zeroizing<Vec<u8>>, IndexError>,
+        key: &IndexKey,
+        input: &[u8],
+        bits: u16,
+    ) -> Result<Zeroizing<Vec<u8>>, IndexError> {
+        let hash = hash?;
+        let bytes = match self.0 {
+            Mistake::IndexIgnoresKey => [&input[input.len().saturating_sub(32)..], &[0; 64]].concat(),
+            Mistake::IndexIgnoresValue => [*key.expose(); 2].concat(),
+            Mistake::IndexIsRandom => crate::RootKey::generate()
+                .unwrap()
+                .index(super::EMAIL, "")
+                .expose()
+                .to_vec(),
+            Mistake::IndexRefusesEmptyValues if input.is_empty() => return Err(IndexError::Failed),
+            Mistake::IndexKeepsTextOnly => {
+                return Boring.index_fast(key, String::from_utf8_lossy(input).as_bytes(), bits);
+            }
+            Mistake::IndexHasAHeader => [b"$hash$v=1$and-32-bytes-or-more$", &hash[..]].concat(),
+            Mistake::IndexTooShort => hash[..hash.len() - 1].to_vec(),
+            // As PHP's `FIPSCrypto` would without its special case.
+            Mistake::SmallIndexIsEmpty => hash[..usize::from(bits / 8).min(hash.len())].to_vec(),
+            Mistake::SmallIndexIsConstant if bits < 8 => vec![0],
+            _ => return Ok(hash),
+        };
+
+        Ok(Zeroizing::new(bytes))
     }
 }
 
@@ -124,6 +201,23 @@ fn each_mistake_is_found() {
         (Mistake::IgnoresBinding, BackendFault::OtherBinding),
         (Mistake::AcceptsCutText, BackendFault::CutShort),
         (Mistake::IgnoresTag, BackendFault::Altered),
+        (Mistake::IndexIgnoresKey, BackendFault::IndexRepeats),
+        (Mistake::IndexIgnoresValue, BackendFault::IndexRepeats),
+        (Mistake::IndexIsRandom, BackendFault::IndexChanges),
+        (Mistake::IndexTooShort, BackendFault::IndexTooShort { bits: 256 }),
+        (Mistake::IndexHasAHeader, BackendFault::IndexRepeats),
+        (Mistake::IndexReadsTheStart, BackendFault::IndexRepeats),
+        (Mistake::IndexStopsAtZero, BackendFault::IndexRepeats),
+        (Mistake::IndexKeepsTextOnly, BackendFault::IndexRepeats),
+        (
+            Mistake::IndexRefusesEmptyValues,
+            BackendFault::Index(IndexError::Failed),
+        ),
+        (Mistake::SmallIndexIsEmpty, BackendFault::IndexTooShort { bits: 1 }),
+        (Mistake::SmallIndexIsConstant, BackendFault::IndexRepeats),
+        (Mistake::SlowIndexFails, BackendFault::Index(IndexError::Cost)),
+        (Mistake::SlowIndexIsFast, BackendFault::SameHashes),
+        (Mistake::SlowIndexReadsTheStart, BackendFault::IndexRepeats),
     ];
     for (mistake, fault) in mistakes {
         assert_eq!(check_backend(&Faulty(mistake)), Err(fault));

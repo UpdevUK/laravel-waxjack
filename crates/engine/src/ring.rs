@@ -1,0 +1,255 @@
+use std::fmt;
+use std::sync::Arc;
+
+use zeroize::Zeroizing;
+
+use crate::{Backend, BackendFault, FieldKey, JsonPath, OpenError, Place, RootKey, SealError};
+
+/// The prefixes of the backends in this crate.
+const BUILT_IN: [&str; 3] = ["nacl:", "brng:", "fips:"];
+
+/// A backend and the key it uses.
+#[derive(Clone)]
+pub struct Suite {
+    backend: Arc<dyn Backend>,
+    key: RootKey,
+}
+
+impl Suite {
+    /// Pairs a backend with a key.
+    pub fn new(backend: Arc<dyn Backend>, key: RootKey) -> Self {
+        Self { backend, key }
+    }
+
+    /// The backend.
+    pub fn backend(&self) -> &dyn Backend {
+        &*self.backend
+    }
+
+    /// The key.
+    pub fn key(&self) -> &RootKey {
+        &self.key
+    }
+}
+
+impl fmt::Debug for Suite {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Suite({} {})", self.backend.prefix(), self.key.id())
+    }
+}
+
+/// A decrypted value.
+pub struct Opened {
+    /// The value. It is overwritten when dropped.
+    pub bytes: Zeroizing<Vec<u8>>,
+    /// Whether the current suite opened it. If not, it should be sealed again.
+    pub current: bool,
+}
+
+impl fmt::Debug for Opened {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Opened")
+            .field("current", &self.current)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The suite that new values are written with, and the previous ones that may still be read.
+#[derive(Debug, Clone)]
+pub struct KeyRing {
+    current: Suite,
+    previous: Vec<Suite>,
+    retired_prefixes: Vec<String>,
+}
+
+impl KeyRing {
+    /// Makes a ring. `previous` is searched in the given order.
+    pub fn new(current: Suite, previous: impl IntoIterator<Item = Suite>) -> Self {
+        Self {
+            current,
+            previous: previous.into_iter().collect(),
+            retired_prefixes: Vec::new(),
+        }
+    }
+
+    /// Names the prefixes of custom backends that are no longer configured, such as `kms1:`, so that their values are
+    /// never taken for plaintext.
+    ///
+    /// # Errors
+    ///
+    /// [`BackendFault::Prefix`] if one of them isn't a prefix that a backend can have.
+    pub fn with_retired_prefixes(mut self, prefixes: impl IntoIterator<Item = String>) -> Result<Self, BackendFault> {
+        for prefix in prefixes {
+            if !is_prefix(&prefix) {
+                return Err(BackendFault::Prefix);
+            }
+            self.retired_prefixes.push(prefix);
+        }
+
+        Ok(self)
+    }
+
+    /// The suite that new values are written with.
+    pub fn current(&self) -> &Suite {
+        &self.current
+    }
+
+    /// Whether every suite's ciphertexts open under one key only. See [`Backend::commits_to_key`].
+    pub fn commits_to_keys(&self) -> bool {
+        self.suites().all(|suite| suite.backend.commits_to_key())
+    }
+
+    /// Every prefix that marks a value as ciphertext.
+    pub fn prefixes(&self) -> Vec<&str> {
+        let mut prefixes = BUILT_IN.to_vec();
+        for prefix in self.suites().map(|suite| suite.backend.prefix()).chain(self.retired()) {
+            if !prefixes.contains(&prefix) {
+                prefixes.push(prefix);
+            }
+        }
+
+        prefixes
+    }
+
+    /// Encrypts a value of a column with the current suite. `aad` comes from [`Binding::encode`](crate::Binding).
+    ///
+    /// # Errors
+    ///
+    /// If there is no randomness or the cipher refuses the value.
+    pub fn seal(&self, place: Place<'_>, aad: &[u8], plaintext: &[u8]) -> Result<String, SealError> {
+        self.seal_with(&self.current.key.field(place), aad, plaintext)
+    }
+
+    /// Encrypts one leaf of a JSON column with the current suite.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::seal`].
+    pub fn seal_json_leaf(
+        &self,
+        place: Place<'_>,
+        path: JsonPath,
+        aad: &[u8],
+        plaintext: &[u8],
+    ) -> Result<String, SealError> {
+        self.seal_with(&self.current.key.field(place).json_leaf(path), aad, plaintext)
+    }
+
+    /// Decrypts a stored value of a column with whichever suite made it.
+    ///
+    /// # Errors
+    ///
+    /// See [`OpenError`]. A value that has a known prefix never gives [`OpenError::NotCiphertext`].
+    pub fn open(&self, place: Place<'_>, aad: &[u8], text: &str) -> Result<Opened, OpenError> {
+        self.open_with(aad, text, |key| key.field(place))
+    }
+
+    /// Decrypts one leaf of a JSON column.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::open`].
+    pub fn open_json_leaf(
+        &self,
+        place: Place<'_>,
+        path: JsonPath,
+        aad: &[u8],
+        text: &str,
+    ) -> Result<Opened, OpenError> {
+        self.open_with(aad, text, |key| key.field(place).json_leaf(path))
+    }
+
+    fn suites(&self) -> impl Iterator<Item = &Suite> {
+        std::iter::once(&self.current).chain(&self.previous)
+    }
+
+    fn retired(&self) -> impl Iterator<Item = &str> {
+        self.retired_prefixes.iter().map(String::as_str)
+    }
+
+    fn seal_with(&self, key: &FieldKey, aad: &[u8], plaintext: &[u8]) -> Result<String, SealError> {
+        let body = self.current.backend.seal(key, aad, plaintext)?;
+
+        Ok(format!("{}{body}", self.current.backend.prefix()))
+    }
+
+    fn open_with(&self, aad: &[u8], text: &str, key: impl Fn(&RootKey) -> FieldKey) -> Result<Opened, OpenError> {
+        // A `char` column or an export can add blanks around a ciphertext. It's still no plaintext.
+        let trimmed = text.trim_matches(|character: char| character.is_ascii_whitespace() || character == '\u{feff}');
+        let is_trimmed = trimmed.len() < text.len();
+
+        let mut has_known_prefix = false;
+        for (position, suite) in self.suites().enumerate() {
+            let Some(body) = trimmed.strip_prefix(suite.backend.prefix()) else {
+                continue;
+            };
+            if is_trimmed {
+                return Err(OpenError::Damaged);
+            }
+            has_known_prefix = true;
+            match suite.backend.open(&key(&suite.key), aad, body) {
+                Ok(bytes) => {
+                    return Ok(Opened {
+                        bytes,
+                        current: position == 0,
+                    });
+                }
+                // Another suite may have the right key.
+                Err(OpenError::NotAuthentic) => {}
+                // Whatever a custom backend says, a value with its prefix is no plaintext.
+                Err(_) => return Err(OpenError::Damaged),
+            }
+        }
+
+        if has_known_prefix {
+            return Err(OpenError::NotAuthentic);
+        }
+        if let Some(prefix) = BUILT_IN
+            .into_iter()
+            .chain(self.retired())
+            .find(|prefix| trimmed.starts_with(prefix))
+        {
+            return Err(OpenError::BackendNotConfigured { found: prefix.into() });
+        }
+
+        Err(match unknown_prefix(trimmed) {
+            Some(prefix) => OpenError::UnknownPrefix { found: prefix.into() },
+            None => OpenError::NotCiphertext,
+        })
+    }
+}
+
+/// The prefix of a value that a backend we don't know could have written.
+///
+/// A false alarm leaves a value unencrypted and reports it. A miss could encrypt it twice. So this also accepts the
+/// characters of ordinary base64, except in a web address.
+fn unknown_prefix(text: &str) -> Option<&str> {
+    let (name, body) = text.split_once(':')?;
+    let is_sealed = is_prefix_name(name)
+        && !matches!(name, "http" | "https")
+        && body.len() >= MINIMUM_BODY
+        && body
+            .bytes()
+            .all(|byte| is_base64url(byte) || matches!(byte, b'+' | b'/'));
+
+    is_sealed.then(|| &text[..=name.len()])
+}
+
+/// How many characters at least follow a prefix. A shorter value couldn't be told from plaintext once its backend isn't
+/// configured any more.
+pub(crate) const MINIMUM_BODY: usize = 40;
+
+pub(crate) fn is_prefix(prefix: &str) -> bool {
+    prefix.strip_suffix(':').is_some_and(is_prefix_name)
+}
+
+fn is_prefix_name(name: &str) -> bool {
+    (2..=16).contains(&name.len())
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+}
+
+pub(crate) fn is_base64url(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'=')
+}

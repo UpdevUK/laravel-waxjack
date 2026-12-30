@@ -1,6 +1,8 @@
 # Guide
 
-This shows how to do each thing. The reference has every option and its limits: `cargo doc --package laravel-waxjack --open`. The [README](../README.md) has the installation.
+This shows how to do each thing. The [reference](https://docs.rs/laravel-waxjack) has every option and its limits. The [README](../README.md) has the installation.
+
+The commands start with `laravel`. Without that program, run them as `cargo run -- waxjack:check`, or on a server with the name of your application in its place.
 
 - [What it protects](#what-it-protects)
 - [Choose the columns](#choose-the-columns)
@@ -43,7 +45,7 @@ use laravel_waxjack::{Ciphered, EncryptedUnique, Sealed, Waxjack, secret};
 use serde::{Deserialize, Serialize};
 ```
 
-Mark each column in the model:
+Mark each column in the model. It needs `#[model(hooks)]`, not a plain `#[model]`:
 
 ```rust
 #[model(hooks)]
@@ -70,7 +72,7 @@ pub struct Patient {
 - An `Option` is a nullable column. A NULL isn't encrypted.
 - `#[serde(skip)]` is required. It keeps the value out of a page or a response unless you put it there.
 
-`Ciphered` is decrypted when the row is read, and then used like the plain value: `patient.name.len()`. `Sealed` has the same place in a model, but it's only decrypted when you call `open()`. Use it for large or seldom used values, and where one unreadable value shouldn't keep the row from being read.
+`Ciphered` is decrypted when the row is read, and then used like the plain value: `patient.name.len()`. It can't be printed, so that it doesn't get into a log by accident. Write `patient.name.as_str()` where a text is needed. `Sealed` has the same place in a model, but it's only decrypted when you call `open()`. Use it for large or seldom used values, and where one unreadable value shouldn't keep the row from being read.
 
 ### Blind indexes
 
@@ -336,8 +338,12 @@ A JSON column has no blind index. Keep a value to search for in a column of its 
 
 ## Encrypt a table that has rows
 
+Before you start, every instance needs the package and the same `WAXJACK_KEY`, as in the [README](../README.md#quick-start). Without a key the application starts, but it can't read the columns below, not even the rows that aren't encrypted yet.
+
 1. In a migration, make the column a text column: `table.text("email").change()`, with `.nullable()` before `change` if it can be NULL. Drop the indexes of the column first. Create `blind_indexes` if you don't have it yet.
-2. Add the field and its index to the model. Set `WAXJACK_PLAINTEXT_COLUMNS=patients.email`, so that the application can read the rows that aren't done yet. Deploy it to all instances at once, workers too. An older release would show the ciphertexts, and once a row is encrypted you can't go back to one.
+2. Change the type of the field in the model, and add its index. Then change the code that uses it: [saves and deletes](#save) go into a transaction, values that can be NULL into `secret(..)`, filters become [searches](#search), and `unique` becomes [`EncryptedUnique`](#validate). The compiler finds all of that except a missing transaction, which fails when it runs.
+
+   Set `WAXJACK_PLAINTEXT_COLUMNS=patients.email`, so that the application can read the rows that aren't done yet. Commas separate several columns. Deploy it to all instances at once, workers too. An older release would show the ciphertexts, and once a row is encrypted you can't go back to one.
 3. When no older instance runs any more, encrypt the rows:
 
    ```sh
@@ -361,6 +367,9 @@ A JSON column has no blind index. Keep a value to search for in a column of its 
 4. When `check` succeeds, remove `WAXJACK_PLAINTEXT_COLUMNS`, and let the database refuse plaintext from now on:
 
    ```rust
+   use laravel::db::Transaction;
+   use laravel_waxjack::is_ciphertext;
+
    pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
        tx.schema()
            .alter("patients", |table| {
@@ -371,8 +380,17 @@ A JSON column has no blind index. Keep a value to search for in a column of its 
    ```
 
    A JSON column with `leaves(..)` can't have this constraint, because it holds a document. For a cipher of your own, use `is_ciphertext_of` with its prefix.
+5. If you dropped a unique index in step 1, look for values that were saved twice meanwhile. `check` doesn't:
 
-Old backups still have the plaintext.
+   ```sql
+   SELECT value, COUNT(*) FROM blind_indexes
+       WHERE indexable_type = 'patient' AND name = 'email_index'
+       GROUP BY value HAVING COUNT(*) > 1;
+   ```
+
+   On PostgreSQL and SQLite, a unique index on `blind_indexes` takes the place of the old one. The documentation of [`EncryptedUnique`](https://docs.rs/laravel-waxjack/latest/laravel_waxjack/struct.EncryptedUnique.html) has it, with its conditions.
+
+**The plaintext is still in old backups, in the logs of the database, and in unused parts of its files.** No query shows the last ones, but somebody with the file can read them. `VACUUM` on SQLite, `VACUUM FULL patients` on PostgreSQL and `OPTIMIZE TABLE patients` on MySQL and MariaDB write the table anew. Nobody can use the table on PostgreSQL while that runs, so plan it.
 
 You can stop `waxjack:encrypt` at any time and start it again. Run it for every change to what the model says: another encrypted column, a new index, another step. `--rebuild-indexes` is for a function in `with` that works differently now, because the command can't notice that.
 

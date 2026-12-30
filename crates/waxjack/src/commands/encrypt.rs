@@ -53,7 +53,8 @@ async fn encrypt(
     /// Delete the rows of this index, for a model that shares its index table with a PHP application.
     #[arg(long, value_name = "INDEX")]
     prune_index: Vec<String>,
-    /// Delete the index rows that the model had under this name, before `morph` or the name of the model changed.
+    /// Delete the index rows that the model had under this name, before `morph` or the name of the model changed. They
+    /// are kept if a row is left unchanged.
     #[arg(long, value_name = "NAME")]
     prune_morph: Option<String>,
     /// The name that the table had when values were encrypted. They are encrypted again for the present one.
@@ -76,7 +77,7 @@ async fn encrypt(
         Ok(models) => models,
         Err(misuse) => return Ok(misuse.report(console)),
     };
-    let prunes = Prunes {
+    let mut prunes = Prunes {
         unused: prune,
         indexes: prune_index,
         morph: prune_morph,
@@ -116,6 +117,11 @@ async fn encrypt(
         Outcome::Clean => true,
         Outcome::Unreadable => false,
     };
+    if !is_clean && let Some(morph) = prunes.morph.take() {
+        console.warn(format!(
+            "The index rows of `{morph}` were kept, because the rows that were left unchanged can have no other ones"
+        ));
+    }
     prunes.run(&models, &shutdown, console).await?;
     if shutdown.is_requested() {
         console.info("Stopped. Run the command again to do the rest.");
@@ -513,7 +519,7 @@ impl Prunes {
             let [model] = models else {
                 return Err(Misuse::ManyModels);
             };
-            if let Some(user) = model.user_of_morph(morph) {
+            if let Some((_, user)) = model.users_of_index_table().find(|(used, _)| used == morph) {
                 return Err(Misuse::MorphInUse(user.model, morph.clone()));
             }
         }
@@ -524,7 +530,8 @@ impl Prunes {
     async fn run(&self, models: &[Model], shutdown: &Shutdown, console: &mut Console) -> laravel::Result<()> {
         let goes_on = || !shutdown.is_requested();
         if let (Some(morph), [model]) = (&self.morph, models) {
-            let deleted = model.operations.prune_morph(morph, &goes_on).await?;
+            let used: Vec<_> = model.users_of_index_table().map(|(morph, _)| morph).collect();
+            let deleted = model.operations.prune_morph(morph, &used, &goes_on).await?;
             console.info(format!(
                 "`{}`: deleted {} of `{morph}`.",
                 model.model,

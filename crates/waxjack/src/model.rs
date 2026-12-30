@@ -114,11 +114,14 @@ impl Registration {
         .next()
     }
 
-    /// The model whose index rows have this morph name in the model's index table, whatever its connection is called.
-    pub(crate) fn user_of_morph(&self, morph: &str) -> Option<&'static Self> {
-        inventory::iter::<Self>.into_iter().find(|other| {
-            other.is_indexed && self.index_table == other.index_table && other.morph.eq_ignore_ascii_case(morph)
-        })
+    /// The models that have index rows in the model's index table, whatever their connection is called, with the morph
+    /// names of these rows.
+    pub(crate) fn users_of_index_table(&self) -> impl Iterator<Item = (&'static str, &'static Self)> {
+        let models = inventory::iter::<Self>.into_iter();
+
+        models
+            .filter(|other| other.is_indexed && self.index_table == other.index_table)
+            .map(|other| (other.morph, other))
     }
 
     /// The names of the blind indexes that the model's index rows can belong to, also those of other models of its table.

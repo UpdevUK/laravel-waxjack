@@ -80,17 +80,21 @@ pub(super) async fn delete<M: Waxjack>(
     Ok(pruned)
 }
 
-/// Deletes the index rows that the model had under another morph name, as long as `goes_on` says so.
+/// Deletes the index rows that the model had under another morph name, as long as `goes_on` says so. `used` has the names
+/// that are in use. It depends on the database whether `Member` is the same name as `member`, so it decides.
 pub(super) async fn delete_morph<M: Waxjack>(
     connection: &Connection,
     morph: &str,
+    used: &[&str],
     goes_on: &(dyn Fn() -> bool + Sync),
 ) -> laravel::Result<u64> {
     if !connection.schema().has_table(M::INDEX_TABLE).await? {
         return Ok(0);
     }
 
-    delete_in_pages::<M>(|| rows_of::<M>(connection, morph), goes_on).await
+    let is_unused = || column::<M>("indexable_type").is_not_in(used.iter().map(|&name| name.to_owned()));
+
+    delete_in_pages::<M>(|| rows_of::<M>(connection, morph).filter(is_unused()), goes_on).await
 }
 
 /// Deletes the rows of a query in small steps, so that others never wait for long.

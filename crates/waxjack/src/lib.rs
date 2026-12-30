@@ -428,7 +428,7 @@ pub use laravel_waxjack_engine as engine;
 /// | `--rebuild-indexes` | Writes all index rows again. Use it after you have changed a function that an index uses, because nothing in the database shows that |
 /// | `--prune` | Deletes the index rows of indexes that no model has any more, and of rows that are gone |
 /// | `--prune-index=email_index` | Deletes the rows of one such index. With `shared_with_php` it's the only way, because the other indexes can be PHP's |
-/// | `--prune-morph=user` | Deletes the index rows that the model had under another morph name. The command has made new ones under the present name |
+/// | `--prune-morph=user` | Deletes the index rows that the model had under another morph name. The command makes new ones under the present name first. If it leaves a row unchanged, the old ones stay |
 ///
 /// `--prune` knows only the models of this application. If another one has index rows in the same table under the same
 /// morph names, its indexes count as unused. Delete yours with `--prune-index` then.

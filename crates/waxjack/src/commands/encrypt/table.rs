@@ -42,7 +42,12 @@ pub(crate) trait Table: fmt::Debug + Sync {
     fn prune<'a>(&'a self, found: &'a Pruned, goes_on: &'a (dyn Fn() -> bool + Sync)) -> Work<'a, Pruned>;
 
     /// See [`prune::delete_morph`].
-    fn prune_morph<'a>(&'a self, morph: &'a str, goes_on: &'a (dyn Fn() -> bool + Sync)) -> Work<'a, u64>;
+    fn prune_morph<'a>(
+        &'a self,
+        morph: &'a str,
+        used: &'a [&'a str],
+        goes_on: &'a (dyn Fn() -> bool + Sync),
+    ) -> Work<'a, u64>;
 }
 
 pub(crate) struct TableOf<M>(PhantomData<fn() -> M>);
@@ -101,10 +106,15 @@ impl<M: Waxjack> Table for TableOf<M> {
         Box::pin(async move { prune::delete::<M>(&upkeep::connection(M::META.connection)?, found, goes_on).await })
     }
 
-    fn prune_morph<'a>(&'a self, morph: &'a str, goes_on: &'a (dyn Fn() -> bool + Sync)) -> Work<'a, u64> {
-        Box::pin(
-            async move { prune::delete_morph::<M>(&upkeep::connection(M::META.connection)?, morph, goes_on).await },
-        )
+    fn prune_morph<'a>(
+        &'a self,
+        morph: &'a str,
+        used: &'a [&'a str],
+        goes_on: &'a (dyn Fn() -> bool + Sync),
+    ) -> Work<'a, u64> {
+        Box::pin(async move {
+            prune::delete_morph::<M>(&upkeep::connection(M::META.connection)?, morph, used, goes_on).await
+        })
     }
 }
 
@@ -151,7 +161,7 @@ impl Table for Nothing {
         unreachable!()
     }
 
-    fn prune_morph<'a>(&'a self, _: &'a str, _: &'a (dyn Fn() -> bool + Sync)) -> Work<'a, u64> {
+    fn prune_morph<'a>(&'a self, _: &'a str, _: &'a [&'a str], _: &'a (dyn Fn() -> bool + Sync)) -> Work<'a, u64> {
         unreachable!()
     }
 }

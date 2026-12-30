@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use laravel::Application;
 use laravel::config::database::ConnectionConfig;
-use laravel::db::{self, Connection, Json, Values, col, values};
+use laravel::db::{self, Connection, Driver, Json, Values, col, values};
 use laravel::model::{create, model};
 use laravel::str::Uuid;
 use laravel::time::civil::Date;
@@ -29,6 +29,8 @@ support::on_each_database! {
     a_repair_can_be_for_the_rows_in_the_middle
     a_plaintext_prefix_is_no_mark_of_a_ciphertext
     index_rows_of_an_old_morph_name_are_pruned
+    index_rows_of_an_old_morph_name_stay_if_a_row_does
+    a_morph_name_can_differ_in_case_only
 }
 
 /// Its table was called `users`.
@@ -626,6 +628,49 @@ async fn index_rows_of_an_old_morph_name_are_pruned() -> laravel::Result<()> {
         ("patient", 1),
     ];
     assert_eq!(left, expected.map(|(morph, id)| (morph.to_owned(), id)));
+    run("check Member", 0).await;
+    Ok(())
+}
+
+/// The row has no other ones.
+async fn index_rows_of_an_old_morph_name_stay_if_a_row_does() -> laravel::Result<()> {
+    create_members(&db::default_connection()?).await?;
+    for (id, table) in [(1, "users"), (2, "members")] {
+        let email = seal(&current(), table, "email", b"", "rob@example.com");
+        db::table("members").insert(values! { email: email }).await?;
+        db::table("blind_indexes")
+            .insert(index_row("user", id, "email_index"))
+            .await?;
+    }
+
+    let text = run("encrypt Member --prune-morph=user", 1).await;
+    assert!(text.contains("The index rows of `user` were kept"), "{text}");
+    assert_eq!(index_rows().await?.len(), 4);
+    let text = run("encrypt Member --prune-morph=user --from-table=users", 0).await;
+    assert!(text.contains("`Member`: deleted 2 index rows of `user`."), "{text}");
+    assert_eq!(index_rows().await?.len(), 4);
+    Ok(())
+}
+
+/// To MySQL it's the same name, so these rows are in use there.
+async fn a_morph_name_can_differ_in_case_only() -> laravel::Result<()> {
+    let connection = db::default_connection()?;
+    create_members(&connection).await?;
+    db::table("members")
+        .insert(values! { email: "rob@example.com" })
+        .await?;
+    run("encrypt Member", 0).await;
+    let row = index_row("Member", 7, "email_index");
+    db::table("blind_indexes").insert(row).await?;
+
+    let is_same = matches!(connection.driver(), Driver::MySql | Driver::MariaDb);
+    let text = run("encrypt Member --prune-morph=Member", 0).await;
+    let deleted = if is_same { "0 index rows" } else { "1 index row" };
+    assert!(
+        text.contains(&format!("`Member`: deleted {deleted} of `Member`.")),
+        "{text}"
+    );
+    assert_eq!(index_rows().await?.len(), if is_same { 3 } else { 2 });
     run("check Member", 0).await;
     Ok(())
 }

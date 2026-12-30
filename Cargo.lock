@@ -2411,6 +2411,7 @@ dependencies = [
 name = "laravel-waxjack"
 version = "0.1.0"
 dependencies = [
+ "dotenvy",
  "inventory",
  "laravel-rust",
  "laravel-waxjack-engine",

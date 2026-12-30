@@ -2,8 +2,9 @@
 
 use std::any::Any;
 use std::borrow::Cow;
+use std::fmt;
 
-use laravel::db::{FromRow, Row, Value};
+use laravel::db::{ColumnIndex, Expr, FromRow, IntoExpr, Row, Value};
 use laravel::model::ModelKey;
 use thiserror::Error;
 use zeroize::Zeroizing;
@@ -186,10 +187,15 @@ impl<M: Waxjack> Plan<M> {
     /// Whether the other plan was made for a row with the same values.
     pub(super) fn is_for_same_row(&self, other: &Self) -> bool {
         let mut found = self.found.iter().zip(&other.found);
+
+        found.all(|(one, other)| one.stored == other.stored && one.aad == other.aad) && self.has_same_inputs(other)
+    }
+
+    /// Whether the index rows of the other plan would be the same.
+    pub(super) fn has_same_inputs(&self, other: &Self) -> bool {
         let mut inputs = self.inputs.iter().zip(&other.inputs);
 
-        found.all(|(one, other)| one.stored == other.stored && one.aad == other.aad)
-            && inputs.all(|(one, other)| one.value == other.value)
+        inputs.all(|(one, other)| one.value == other.value)
     }
 
     /// Whether all values are as they should be.
@@ -205,9 +211,45 @@ impl<M: Waxjack> Plan<M> {
     }
 }
 
+/// The key of a row as the database has it. A query for the key as its type writes it can miss the row: a `Ulid` is always
+/// in lower case, and PHP can have stored it in upper case.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(super) enum RowKey<K> {
+    Text(String),
+    Typed(K),
+}
+
+impl<K: ModelKey> RowKey<K> {
+    pub(super) fn read<'a>(row: &Row, column: impl Into<ColumnIndex<'a>> + Copy) -> laravel::Result<Self> {
+        // A `uuid` of PostgreSQL is no text.
+        match row.try_get(column) {
+            Ok(text) => Ok(Self::Text(text)),
+            Err(_) => row.try_get(column).map(Self::Typed),
+        }
+    }
+}
+
+impl<K: ModelKey> fmt::Display for RowKey<K> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Text(text) => fmt::Display::fmt(text, f),
+            Self::Typed(key) => fmt::Display::fmt(key, f),
+        }
+    }
+}
+
+impl<K: ModelKey> IntoExpr for RowKey<K> {
+    fn into_expr(self) -> Expr {
+        match self {
+            Self::Text(text) => text.into_expr(),
+            Self::Typed(key) => key.into_expr(),
+        }
+    }
+}
+
 /// A row of the model's table. A query for many rows doesn't fail because of one of them.
 pub(super) struct Line<M: Waxjack> {
-    pub(super) key: M::Key,
+    pub(super) key: RowKey<M::Key>,
     /// If the row can't be read, this has an error for each column that is to blame.
     pub(super) plan: Result<Plan<M>, Vec<laravel::Error>>,
 }
@@ -232,7 +274,7 @@ where
 {
     fn from_row(row: &Row) -> laravel::Result<Self> {
         Ok(Self {
-            key: row.try_get(M::META.key.name())?,
+            key: RowKey::read(row, M::META.key.name())?,
             plan: Plan::read(row),
         })
     }

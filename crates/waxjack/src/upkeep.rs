@@ -1,7 +1,7 @@
 //! Keeps the index rows in step with the rows of the models.
 
 use laravel::ErrorContext;
-use laravel::db::{self, Builder, Connection, FromRow, Row, Values, col};
+use laravel::db::{self, Builder, Connection, FromRow, IntoExpr, Row, Values, col};
 use laravel::event::{Dispatcher, Event};
 use laravel::model::{Changes, Created, Deleted, Draft, Updated};
 
@@ -238,7 +238,7 @@ async fn refresh_locked<M: Waxjack>(
 /// Writes what the index table should hold for some indexes of a row.
 pub(crate) async fn store<M: Waxjack>(
     connection: &Connection,
-    key: &M::Key,
+    key: &(impl IntoExpr + Clone),
     entries: Vec<Entry>,
     leftovers: Leftovers,
 ) -> laravel::Result<()> {
@@ -294,7 +294,7 @@ pub(crate) async fn hash<M: Waxjack>(inputs: Vec<Input<M>>) -> laravel::Result<V
 }
 
 impl Entries {
-    fn of<M: Waxjack>(key: &M::Key, entries: Vec<Entry>) -> Self {
+    fn of<M: Waxjack>(key: &(impl IntoExpr + Clone), entries: Vec<Entry>) -> Self {
         let (mut rows, mut unused) = (Vec::new(), Vec::new());
         for Entry { name, value, source } in entries {
             let Some(value) = value else {
@@ -334,7 +334,7 @@ async fn write<M: Waxjack>(connection: &Connection, rows: Vec<Values>) -> larave
     Ok(())
 }
 
-pub(crate) fn index_rows<M: Waxjack>(connection: &Connection, key: &M::Key) -> Builder {
+pub(crate) fn index_rows<M: Waxjack>(connection: &Connection, key: &(impl IntoExpr + Clone)) -> Builder {
     connection
         .table(M::INDEX_TABLE)
         .filter(col("indexable_type").eq(M::META.morph))

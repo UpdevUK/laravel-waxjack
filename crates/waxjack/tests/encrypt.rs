@@ -6,6 +6,7 @@ mod support;
 
 use std::cell::RefCell;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use laravel::Application;
@@ -13,7 +14,7 @@ use laravel::config::database::{ConnectionConfig, Endpoint};
 use laravel::console::Signal;
 use laravel::db::{self, AssertSqlSafe, Connection, Driver, FromRow, Json, Values, col, values};
 use laravel::model::{create, model, update};
-use laravel::str::Ulid;
+use laravel::str::{Ulid, Uuid};
 use laravel::testing::MakesConsoleRequests;
 use laravel_waxjack::engine::{
     Backend, Binding, Boring, FipsAlgorithms, JsonKey, JsonPath, KeyRing, Nacl, Place, RootKey, Suite,
@@ -58,6 +59,8 @@ support::on_each_database! {
     a_null_that_php_encrypted_becomes_null
     a_null_that_php_encrypted_needs_a_nullable_column
     the_index_rows_that_php_has_for_null_are_kept
+    keys_are_used_as_the_database_has_them
+    an_index_covers_what_a_trigger_makes_of_a_row
 }
 
 #[model(hooks)]
@@ -140,6 +143,17 @@ pub struct Answers {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Phone {
     pub phone: String,
+}
+
+/// Its key has a type of its own on PostgreSQL.
+#[model(hooks)]
+#[derive(Waxjack)]
+#[waxjack(blind_indexes = "device_indexes")]
+pub struct Device {
+    pub id: Uuid,
+    #[serde(skip)]
+    #[blind_index(serial_index(fast))]
+    pub serial: Ciphered<String, DeviceSerial>,
 }
 
 #[model(hooks)]
@@ -1651,6 +1665,96 @@ async fn the_index_rows_that_php_has_for_null_are_kept() -> laravel::Result<()> 
     Ok(())
 }
 
+/// PHP can have stored a ULID or a UUID in upper case, and the Rust types write them in lower case.
+async fn keys_are_used_as_the_database_has_them() -> laravel::Result<()> {
+    let connection = db::default_connection()?;
+    create_patients(&connection).await?;
+    let mut ids = Vec::new();
+    // More than one page, in mixed order.
+    for number in 0..250 {
+        let id = laravel::str::ulid().to_string();
+        ids.push(if number % 5 == 0 { id } else { id.to_uppercase() });
+    }
+    let rows = ids
+        .iter()
+        .map(|id| values! { id: id, clinic: "north", record: "a record" });
+    db::table("patients").insert(rows.collect::<Vec<_>>()).await?;
+
+    let text = run("check Patient", 1).await;
+    assert!(
+        text.contains("`Patient`: 250 rows, 250 values not encrypted, 250 index rows missing"),
+        "{text}"
+    );
+    let text = run("encrypt Patient", 0).await;
+    assert!(
+        text.contains("`Patient`: 250 rows, 250 values encrypted, 250 index rows written\n"),
+        "{text}"
+    );
+    run("check Patient", 0).await;
+    let text = run("encrypt Patient --desc", 0).await;
+    assert!(text.contains("`Patient`: 250 rows, nothing to do\n"), "{text}");
+    let mut indexed: Vec<String> = db::table("patient_indexes").pluck("indexable_id").await?;
+    indexed.sort();
+    ids.sort();
+    assert_eq!(indexed, ids);
+    let found = Patient::query().filter(Patient::record_index.matches("a record").await?);
+    assert_eq!(found.count().await?, 250);
+
+    connection
+        .schema()
+        .create("devices", |table| {
+            table.uuid("id").primary();
+            table.text("serial");
+        })
+        .await?;
+    connection
+        .schema()
+        .create("device_indexes", |table| blind_indexes(table, KeyType::Uuid))
+        .await?;
+    for number in 0..3 {
+        let id = laravel::str::uuid();
+        let row = if connection.driver() == Driver::Postgres {
+            values! { id: id, serial: format!("{number}") }
+        } else {
+            values! { id: id.to_string().to_uppercase(), serial: format!("{number}") }
+        };
+        db::table("devices").insert(row).await?;
+    }
+    let text = run("encrypt Device", 0).await;
+    assert!(
+        text.contains("`Device`: 3 rows, 3 values encrypted, 3 index rows written\n"),
+        "{text}"
+    );
+    run("check Device", 0).await;
+    Ok(())
+}
+
+async fn an_index_covers_what_a_trigger_makes_of_a_row() -> laravel::Result<()> {
+    let connection = db::default_connection()?;
+    create_users(&connection).await?;
+    let statements: &[&'static str] = match connection.driver() {
+        Driver::Sqlite => &["create trigger shout after update of email on users begin \
+             update users set town = upper(town) where id = new.id; end"],
+        Driver::Postgres => &[
+            "create function shout() returns trigger language plpgsql as \
+             'begin new.town = upper(new.town); return new; end'",
+            "create trigger shout before update on users for each row execute function shout()",
+        ],
+        _ => &["create trigger shout before update on users for each row set new.town = upper(new.town)"],
+    };
+    for statement in statements {
+        // MySQL can't prepare it.
+        connection.query(*statement).unprepared().await?;
+    }
+    db::table("users").insert(values! { email: "rob@example.com" }).await?;
+
+    run("encrypt User", 0).await;
+    run("check User", 0).await;
+    let users = User::town_and_email.first(User::query(), ("YORK", "rob@example.com"));
+    assert!(users.await?.is_some());
+    Ok(())
+}
+
 /// Runs a test on SQLite, for what doesn't depend on the database.
 async fn on_sqlite(test: impl AsyncFnOnce() -> laravel::Result<()>) -> laravel::Result<()> {
     application(support::sqlite()).scope(test).await
@@ -1746,6 +1850,34 @@ async fn models_are_found_by_name_and_by_table() -> laravel::Result<()> {
     .await
 }
 
+/// A row that needs something is read again, in case somebody has just saved it. Once is enough if nobody has.
+#[tokio::test]
+async fn a_check_reads_a_page_once_more_if_it_needs_something() -> laravel::Result<()> {
+    on_sqlite(async || {
+        create_users(&db::default_connection()?).await?;
+        let rows = (0..250).map(|number| values! { email: format!("{number}@example.com") });
+        db::table("users").insert(rows.collect::<Vec<_>>()).await?;
+        let reads = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&reads);
+        db::listen(move |query| {
+            if query.sql.contains("from `users` where `id` in (") {
+                counter.fetch_add(1, Ordering::Relaxed);
+            }
+        });
+
+        let text = run("check User", 1).await;
+        assert!(text.contains("`User`: 250 rows, 250 values not encrypted"), "{text}");
+        // Three pages have rows.
+        assert_eq!(reads.load(Ordering::Relaxed), 3);
+        run("encrypt User", 0).await;
+        reads.store(0, Ordering::Relaxed);
+        run("check User", 0).await;
+        assert_eq!(reads.load(Ordering::Relaxed), 0);
+        Ok(())
+    })
+    .await
+}
+
 /// A replica can miss what was written a moment ago.
 #[tokio::test]
 async fn a_read_replica_is_not_trusted() -> laravel::Result<()> {
@@ -1827,6 +1959,7 @@ async fn all_models_are_encrypted_by_default() -> laravel::Result<()> {
             ("answers", &["is_smoker", "is_member", "token"]),
             ("visitors", &["note"]),
             ("surveys", &["town", "whole", "leaves"]),
+            ("devices", &["serial"]),
         ] {
             connection
                 .schema()
@@ -1838,7 +1971,7 @@ async fn all_models_are_encrypted_by_default() -> laravel::Result<()> {
                 })
                 .await?;
         }
-        for name in ["patient_indexes", "php_indexes"] {
+        for name in ["patient_indexes", "php_indexes", "device_indexes"] {
             connection
                 .schema()
                 .create(name, |table| blind_indexes(table, KeyType::Integer))

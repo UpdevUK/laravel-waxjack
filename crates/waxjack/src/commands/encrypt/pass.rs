@@ -1,13 +1,14 @@
 //! Goes through the rows of a table, and encrypts what isn't encrypted with the current key.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::thread;
 
 use laravel::db::{Builder, Connection, FromRow, Row, Values, col};
+use laravel::model::ModelKey;
 use laravel::task;
 use thiserror::Error;
 
-use super::row::{Line, Plan};
+use super::row::{Line, Plan, RowKey};
 use crate::Waxjack;
 use crate::column::{ColumnName, Form};
 use crate::index::{Entry, Input};
@@ -74,7 +75,7 @@ impl Report {
     }
 
     /// Adds what was done for a row, or what is wrong with it. A row can be gone.
-    fn add<M: Waxjack>(&mut self, key: &M::Key, work: Result<Option<Work<M>>, Vec<laravel::Error>>) {
+    fn add<M: Waxjack>(&mut self, key: &RowKey<M::Key>, work: Result<Option<Work<M>>, Vec<laravel::Error>>) {
         match work {
             Ok(None) => return,
             Ok(Some(work)) => {
@@ -130,7 +131,7 @@ struct IndexRow {
 }
 
 /// The index rows of a page, by the key of their row and by their name.
-type IndexRows<K> = HashMap<(K, String), IndexRow>;
+type IndexRows<K> = HashMap<(RowKey<K>, String), IndexRow>;
 
 /// What there is to do for a row.
 struct Work<M: 'static> {
@@ -150,13 +151,26 @@ impl<M: Waxjack> Work<M> {
 
 /// A row, with what there is to do for it.
 struct Judged<M: Waxjack> {
-    key: M::Key,
+    key: RowKey<M::Key>,
     work: Result<Work<M>, Vec<laravel::Error>>,
 }
 
 impl<M: Waxjack> Judged<M> {
     fn is_done(&self) -> bool {
         self.work.as_ref().is_ok_and(Work::is_done)
+    }
+
+    /// Whether another reading of the row has come to the same result.
+    fn agrees_with(&self, other: &Self) -> bool {
+        match (&self.work, &other.work) {
+            (Ok(work), Ok(other)) => {
+                work.plan.is_for_same_row(&other.plan)
+                    && work.outdated == other.outdated
+                    && work.leftovers == other.leftovers
+            }
+            (Err(_), Err(_)) => true,
+            _ => false,
+        }
     }
 }
 
@@ -180,7 +194,7 @@ pub(super) async fn run<M: Waxjack>(
 ) -> laravel::Result<Report> {
     let mut report = Report::default();
     let mut refused = 0;
-    let mut last: Option<M::Key> = None;
+    let mut last: Option<RowKey<M::Key>> = None;
     loop {
         let key = col(M::META.key.name());
         let mut rows = rows::<M>(connection).limit(PAGE);
@@ -195,6 +209,11 @@ pub(super) async fn run<M: Waxjack>(
             return Ok(report);
         };
         last = Some(end.key.clone());
+        let page = if options.writes {
+            page
+        } else {
+            judge_again::<M>(connection, options, page).await?
+        };
         for judged in page {
             if judged.is_done() {
                 report.rows += 1;
@@ -209,8 +228,8 @@ pub(super) async fn run<M: Waxjack>(
                     Err(problems) => Err(problems),
                 };
                 report.add(&key, work);
-            } else if let Some(Judged { key, work }) = judge_again::<M>(connection, options, judged.key).await? {
-                report.add(&key, work.map(Some));
+            } else {
+                report.add(&judged.key, judged.work.map(Some));
             }
 
             if refused == REFUSED {
@@ -225,22 +244,44 @@ pub(super) async fn run<M: Waxjack>(
     }
 }
 
-/// Reads a row again that seems to need something. Somebody can have saved it between the two queries for its page.
+/// Reads the rows of a page again that seem to need something, until two readings agree. Somebody can have saved them
+/// between the two queries for the page.
 async fn judge_again<M: Waxjack>(
     connection: &Connection,
     options: Options,
-    key: M::Key,
-) -> laravel::Result<Option<Judged<M>>> {
-    let mut found = None;
+    mut page: Vec<Judged<M>>,
+) -> laravel::Result<Vec<Judged<M>>> {
+    let mut agreed = HashSet::new();
     for _ in 0..TRIES {
-        let row = rows::<M>(connection).filter(col(M::META.key.name()).eq(key.clone()));
-        found = judge_all::<M>(connection, options, row).await?.pop();
-        if found.as_ref().is_none_or(Judged::is_done) {
+        let open = page
+            .iter()
+            .filter(|judged| !judged.is_done() && !agreed.contains(&judged.key));
+        let open: HashSet<_> = open.map(|judged| judged.key.clone()).collect();
+        if open.is_empty() {
             break;
         }
+
+        let rows = rows::<M>(connection).filter(col(M::META.key.name()).is_in(open.clone()));
+        let judged = judge_all::<M>(connection, options, rows).await?;
+        let mut again: HashMap<_, _> = judged.into_iter().map(|judged| (judged.key.clone(), judged)).collect();
+        page = page
+            .into_iter()
+            .filter_map(|judged| {
+                if !open.contains(&judged.key) {
+                    return Some(judged);
+                }
+                // Without another reading, the row is gone.
+                let again = again.remove(&judged.key)?;
+                if again.agrees_with(&judged) {
+                    agreed.insert(again.key.clone());
+                }
+
+                Some(again)
+            })
+            .collect();
     }
 
-    Ok(found)
+    Ok(page)
 }
 
 /// The rows of the model's table, whatever its scopes say.
@@ -277,20 +318,23 @@ async fn judge_all<M: Waxjack>(
     .await
 }
 
-async fn index_rows<M: Waxjack>(connection: &Connection, keys: Vec<M::Key>) -> laravel::Result<IndexRows<M::Key>> {
+async fn index_rows<M: Waxjack>(
+    connection: &Connection,
+    keys: Vec<RowKey<M::Key>>,
+) -> laravel::Result<IndexRows<M::Key>> {
     if M::INDEXES.is_empty() || keys.is_empty() {
         return Ok(HashMap::new());
     }
 
     /// The key is that of the model's table, because a database can take two texts for the same key.
-    struct Found<K>(K, String, IndexRow);
+    struct Found<K>(RowKey<K>, String, IndexRow);
 
-    impl<K: laravel::db::Decode> FromRow for Found<K> {
+    impl<K: ModelKey> FromRow for Found<K> {
         fn from_row(row: &Row) -> laravel::Result<Self> {
             let source = if row.len() > 3 { row.try_get(3)? } else { None };
 
             Ok(Self(
-                row.try_get(0)?,
+                RowKey::read(row, 0)?,
                 row.try_get(1)?,
                 IndexRow {
                     value: row.try_get(2)?,
@@ -316,7 +360,9 @@ async fn index_rows<M: Waxjack>(connection: &Connection, keys: Vec<M::Key>) -> l
         )
         .filter(index("indexable_type").eq(M::META.morph))
         .filter(index("name").is_in(names))
-        .filter(key().is_in(keys))
+        .filter(key().is_in(keys.clone()))
+        // The join says the same, but without statistics PostgreSQL would read the whole index table for it.
+        .filter(index("indexable_id").is_in(keys))
         .select(columns)
         .get()
         .await?;
@@ -409,7 +455,7 @@ fn is_current<M: Waxjack>(input: &Input<M>, row: Option<&IndexRow>) -> Option<bo
 /// else has changed the row, it's planned again from the new values, so that no change gets lost.
 async fn write<M: Waxjack>(
     connection: &Connection,
-    key: &M::Key,
+    key: &RowKey<M::Key>,
     options: Options,
     mut work: Work<M>,
 ) -> Result<Option<Work<M>>, Vec<laravel::Error>> {
@@ -435,7 +481,7 @@ async fn write<M: Waxjack>(
 
 async fn write_locked<M: Waxjack>(
     connection: &Connection,
-    key: &M::Key,
+    key: &RowKey<M::Key>,
     work: &Work<M>,
 ) -> laravel::Result<Written<M>> {
     let row = || rows::<M>(connection).filter(col(M::META.key.name()).eq(key.clone()));
@@ -447,6 +493,7 @@ async fn write_locked<M: Waxjack>(
         Some(Ok(_)) => {}
     }
 
+    let mut entries = work.entries.clone();
     if !work.plan.is_current() {
         let changes = work.plan.changes();
         let values = changes.fold(Values::new(), |values, (column, value)| values.set(column, value));
@@ -462,11 +509,14 @@ async fn write_locked<M: Waxjack>(
         // A column can be too short, and MySQL cuts the text without an error if it isn't strict. Nobody could read the
         // value any more, and the plain one would be gone.
         let stored: Option<Line<M>> = row().first().await?;
-        if !stored.is_some_and(|line| line.plan.is_ok_and(|plan| plan.is_current())) {
-            return Err(NotKept.into());
+        let stored = stored.and_then(|line| line.plan.ok()).filter(Plan::is_current);
+        let stored = stored.ok_or(NotKept)?;
+        // A trigger can have changed a plain column that an index covers.
+        if !stored.has_same_inputs(&work.plan) {
+            entries = upkeep::hash(stored.inputs).await?;
         }
     }
-    upkeep::store::<M>(connection, key, work.entries.clone(), Leftovers::Possible).await?;
+    upkeep::store::<M>(connection, key, entries, Leftovers::Possible).await?;
 
     Ok(Written::Done)
 }

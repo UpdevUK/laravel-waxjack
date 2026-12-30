@@ -468,14 +468,19 @@ async fn a_tenant_can_have_any_type_that_a_value_can_be_bound_to() -> laravel::R
         .into();
 
     let owner = owners[0].to_string();
-    for (model, tenant) in [("Owned", &*owner), ("Sorted", "Work"), ("Marked", "1")] {
+    for (model, tenant, row) in [
+        ("Owned", &*owner, 0),
+        ("Sorted", "Work", 0),
+        ("Marked", "1", 0),
+        ("Marked", "0", 1),
+    ] {
         db::table("things").delete().await?;
         db::table("things").insert(rows.clone()).await?;
         let text = run(&format!("encrypt {model} --tenant={tenant}"), 0).await;
         assert!(text.contains(&format!("`{model}`: 1 row, 1 value encrypted")), "{text}");
         let texts: Vec<String> = db::table("things").order_by(col("id")).pluck("text").await?;
-        assert!(texts[0].starts_with("brng:"));
-        assert_eq!(texts[1], "Hello");
+        assert!(texts[row].starts_with("brng:"));
+        assert_eq!(texts[1 - row], "Hello");
     }
     for (model, tenant, written) in [
         ("Owned", owner.to_uppercase(), &*owner),

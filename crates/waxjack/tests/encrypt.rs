@@ -2030,6 +2030,23 @@ async fn a_key_is_no_argument() -> laravel::Result<()> {
     .await
 }
 
+#[tokio::test]
+async fn a_key_for_all_tenants_needs_no_tenant() -> laravel::Result<()> {
+    on_sqlite(async || {
+        create_users(&db::default_connection()?).await?;
+        db::table("users").insert(values! { email: "rob@example.com" }).await?;
+        for command in ["encrypt", "check"] {
+            for option in ["", " --whole-table"] {
+                let text = run(&format!("{command} User --tenant=north{option}"), 2).await;
+                assert!(text.contains("the keys don't depend on the tenant"), "{text}");
+            }
+        }
+        assert_eq!(raw_users().await?[0].email, "rob@example.com");
+        Ok(())
+    })
+    .await
+}
+
 /// Without an argument it's all of them, and one that isn't ready keeps the others from being changed.
 #[tokio::test]
 async fn all_models_are_encrypted_by_default() -> laravel::Result<()> {

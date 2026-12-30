@@ -45,6 +45,10 @@ use crate::{Waxjack, bound};
 /// }
 /// ```
 ///
+/// It has to be the last step. A value that is bound to other columns is encrypted for the values that these have in the
+/// draft now, so it couldn't be read any more if one of them changed afterwards. If the row that comes back shows that,
+/// the create fails, and a transaction takes the row back.
+///
 /// # Errors
 ///
 /// If the model has a blind index and there is no transaction, if an encrypted column would get plaintext, or if a column
@@ -104,13 +108,11 @@ pub async fn before_update<M: Waxjack>(model: &mut M, changes: &Changes<M>) -> l
 
 /// Makes the application keep the index rows of a model. The listeners run inside the transaction of the write.
 pub(crate) fn listen<M: Waxjack>(events: &mut Dispatcher) {
+    if !M::INDEXES.is_empty() || !M::BOUND.is_empty() {
+        events.listen_at_dispatch(created::<M>).listen_at_dispatch(updated::<M>);
+    }
     if !M::INDEXES.is_empty() {
-        events
-            .listen_at_dispatch(created::<M>)
-            .listen_at_dispatch(updated::<M>)
-            .listen_at_dispatch(deleted::<M>);
-    } else if !M::BOUND.is_empty() {
-        events.listen_at_dispatch(updated::<M>);
+        events.listen_at_dispatch(deleted::<M>);
     }
 }
 
@@ -132,6 +134,8 @@ async fn created<M: Waxjack>(event: Event<Created<M>>) -> laravel::Result<()> {
 
         return Err(NoTransaction::undone_create::<M>(column, &connection).into());
     }
+
+    bound::check_new(model)?;
 
     // Values that are NULL have no index rows, and a new row can't have old ones. To look for them would make creates
     // that run at the same time fail when the isolation level is `serializable`.

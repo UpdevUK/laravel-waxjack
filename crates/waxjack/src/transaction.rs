@@ -104,10 +104,12 @@ fn transaction_on(connection: &Connection) -> String {
     }
 }
 
-/// Whether the rule applies to the code that runs now.
+/// Whether the code that runs now needs a transaction to save an indexed value.
 pub(crate) fn is_required() -> bool {
-    let config = laravel::config();
-    let is_request = Context::current().is_some_and(|context| context.is_request());
+    laravel::config().section::<WaxjackConfig>().require_transaction && is_checked()
+}
 
-    config.section::<WaxjackConfig>().require_transaction && (config.app.env != Environment::Testing || is_request)
+/// Whether the code that runs now is checked at all. What a test saves itself isn't.
+pub(crate) fn is_checked() -> bool {
+    laravel::config().app.env != Environment::Testing || Context::current().is_some_and(|context| context.is_request())
 }

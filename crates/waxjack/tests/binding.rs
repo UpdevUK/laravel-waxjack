@@ -23,12 +23,15 @@ use serde::{Deserialize, Serialize};
 
 support::on_each_database! {
     values_from_php_open_in_their_row_only
+    a_binding_has_the_names_of_the_columns
     a_new_row_seals_its_values
     a_new_row_needs_the_columns_that_its_values_are_bound_to
     a_value_for_another_row_is_refused
     writes_without_a_hook_need_the_row
     a_moved_row_seals_its_values_again
     an_outdated_model_does_not_spoil_the_row
+    a_field_that_was_assigned_does_not_spoil_the_row
+    a_new_row_keeps_the_key_that_it_is_given
     an_update_waits_for_another_one_of_the_same_row
     a_replica_gets_values_of_its_own
     an_equal_value_moves_to_the_current_key
@@ -36,6 +39,8 @@ support::on_each_database! {
     searches_and_indexes_work_as_usual
     columns_of_each_type_are_written_as_in_php
     forgotten_helpers_are_reported
+    a_column_that_changes_after_the_helper_is_reported
+    the_error_for_another_row_says_where_to_look
 }
 
 mod outside_tests {
@@ -46,22 +51,41 @@ mod outside_tests {
     }
 }
 
+mod without_the_rule {
+    use super::*;
+
+    support::on_each_database! { with crate::app_without_the_rule;
+        an_update_that_reads_the_row_needs_a_transaction
+    }
+}
+
 mod plaintext {
     use super::*;
 
     support::on_each_database! { with crate::plaintext_app;
         plaintext_is_bound_when_it_is_encrypted
+        plaintext_can_be_read_without_the_column_that_it_is_bound_to
     }
 }
 
 fn plaintext_app(connection: ConnectionConfig) -> Application {
     support::configure(connection)
-        .with_env("WAXJACK_PLAINTEXT_COLUMNS", "members.note,members.remark")
+        .with_env(
+            "WAXJACK_PLAINTEXT_COLUMNS",
+            "members.note,members.remark,patients.clinic_note,patients.raw_note",
+        )
         .create()
 }
 
 fn local_app(connection: ConnectionConfig) -> Application {
     support::configure(connection)
+        .with_config(|config, _| config.app.env = Environment::Local)
+        .create()
+}
+
+fn app_without_the_rule(connection: ConnectionConfig) -> Application {
+    support::configure(connection)
+        .with_env("WAXJACK_REQUIRE_TRANSACTION", "false")
         .with_config(|config, _| config.app.env = Environment::Local)
         .create()
 }
@@ -154,7 +178,52 @@ pub struct Visit {
     pub note: Ciphered<String, VisitNote>,
 }
 
-/// Its hooks don't call the helpers when `name` is "careless".
+/// Its columns have other names than the fields.
+#[model(hooks)]
+#[derive(Waxjack)]
+pub struct Report {
+    pub id: i64,
+    #[column("site")]
+    pub clinic: String,
+    pub r#type: String,
+    pub number: Option<u64>,
+    #[serde(skip)]
+    #[encrypted(bind(clinic, type))]
+    pub renamed_note: Option<Ciphered<String, ReportRenamedNote>>,
+    #[serde(skip)]
+    #[encrypted(literal = "v2")]
+    pub literal_note: Option<Ciphered<String, ReportLiteralNote>>,
+    #[serde(skip)]
+    #[encrypted(literal = "v2", aad = "fields")]
+    pub literals_note: Option<Ciphered<String, ReportLiteralsNote>>,
+    #[serde(skip)]
+    #[encrypted(bind = "number")]
+    pub number_note: Option<Sealed<String, ReportNumberNote>>,
+}
+
+/// What PHP makes with `new AAD(['site', 'type'], ['table=reports;field=renamed_note'])`,
+/// `new AAD([], ['v2', 'table=reports;field=literal_note'])`, `new AAD([], ['v2'])` and
+/// `new AAD(['number'], ['table=reports;field=number_note'])` for the site `north`, the type `visit` and the number 7.
+const REPORT_FROM_PHP: [(&str, &str); 4] = [
+    (
+        "renamed_note",
+        "nacl:2Qg4nDZgNA-Xi_mCo2tgchtXLLL4Jadfbw-J6_VKwI-Rd5678I-uAa1-GE2LqDYfja9zHOrQ",
+    ),
+    (
+        "literal_note",
+        "nacl:cExg6r_Jzc7RBk49S3heB1-M-pkyhrndISsav4OgnanNzXtDXcZKOXV2VUhXyf_gx8asyDJh",
+    ),
+    (
+        "literals_note",
+        "nacl:wpsnv-Q2vXdxTZTXYpuC_sxI947Qe0ORfzNxufnwtC5HIZ5UVqhOkYgC8MnF5y1A-NzGJAoIrg==",
+    ),
+    (
+        "number_note",
+        "nacl:RH3fUT3_ss9t6cDPwT3GXMyyNtSeVnM3n7sN8huPCJW_pE3Q9oPcosEwn6WZF-4iivEFHoc=",
+    ),
+];
+
+/// Its hooks don't call the helpers when `name` is "careless", and change the clinic afterwards when it's "late".
 #[model(hooks)]
 #[derive(Waxjack)]
 #[waxjack(own_hooks)]
@@ -176,7 +245,11 @@ impl Hooks for Member {
             return Ok(());
         }
 
-        before_create(draft)
+        before_create(draft)?;
+        if draft.get(Self::name).is_some_and(|name| name == "late") {
+            draft.set(Self::clinic, "south".to_owned());
+        }
+        Ok(())
     }
 
     async fn updating(&mut self, changes: &Changes<Self>) -> laravel::Result<()> {
@@ -225,8 +298,20 @@ async fn create_tables() -> laravel::Result<()> {
             table.id();
             table.string("name");
             table.string("clinic");
-            table.text("note");
+            table.text("note").nullable();
             table.text("remark").nullable();
+        })
+        .await?;
+    connection
+        .schema()
+        .create("reports", |table| {
+            table.id();
+            table.string("site");
+            table.string("type");
+            table.big_integer("number").nullable();
+            for (column, _) in REPORT_FROM_PHP {
+                table.text(column).nullable();
+            }
         })
         .await?;
     connection
@@ -327,6 +412,57 @@ async fn values_from_php_open_in_their_row_only() -> laravel::Result<()> {
         };
         assert!(is_unreadable(&error), "{column}: {error:?}");
     }
+    Ok(())
+}
+
+async fn a_binding_has_the_names_of_the_columns() -> laravel::Result<()> {
+    create_tables().await?;
+    let row = values! { id: 1, site: "north", type: "visit", number: 7 };
+    let row = REPORT_FROM_PHP
+        .into_iter()
+        .fold(row, |row, (column, text)| row.set(column, text));
+    db::table("reports").insert(row).await?;
+    let notes = |report: &Report| {
+        Ok::<_, laravel::Error>([
+            report.renamed_note.as_deref().unwrap().clone(),
+            report.literal_note.as_deref().unwrap().clone(),
+            report.literals_note.as_deref().unwrap().clone(),
+            report.number_note.as_ref().unwrap().open()?,
+        ])
+    };
+    let expected = REPORT_FROM_PHP.map(|(column, _)| format!("a {column}"));
+    let report = Report::find(1).await?.unwrap();
+    assert_eq!(notes(&report)?, expected);
+
+    // An outdated model, so that the row is read again.
+    let (mut report, mut outdated) = (report.clone(), report);
+    update!(report {
+        clinic: "south",
+        r#type: "call"
+    })
+    .await?;
+    update!(outdated { number: 8_u64 }).await?;
+    update!(outdated {
+        renamed_note: secret("another")
+    })
+    .await?;
+    let report = Report::find(1).await?.unwrap();
+    assert_eq!(notes(&report)?[0], "another");
+    assert_eq!(notes(&report)?[1..], expected[1..]);
+    assert_eq!((report.clinic.as_str(), report.r#type.as_str()), ("south", "call"));
+
+    Report::insert([row!(Report {
+        id: 2,
+        clinic: "north",
+        r#type: "visit",
+        number: 9_u64,
+        renamed_note: secret("one").for_row(("north", "visit")),
+        number_note: secret("two").for_row(9_u64),
+    })])
+    .await?;
+    let report = Report::find(2).await?.unwrap();
+    assert_eq!(report.renamed_note.as_deref().unwrap(), "one");
+    assert_eq!(report.number_note.unwrap().open()?, "two");
     Ok(())
 }
 
@@ -604,6 +740,97 @@ async fn an_outdated_model_does_not_spoil_the_row() -> laravel::Result<()> {
     Ok(())
 }
 
+/// An update only writes what it changes itself. The framework ignores a field that was assigned before.
+async fn a_field_that_was_assigned_does_not_spoil_the_row() -> laravel::Result<()> {
+    create_tables().await?;
+    let create = async |id: i64, clinic: &str| {
+        create!(Patient {
+            id,
+            name: "Rob",
+            clinic,
+            row_note: secret(format!("note {id}")),
+            clinic_note: secret(format!("clinic note {id}")),
+        })
+        .await
+    };
+    let (one, two) = (create(1, "north").await?, create(2, "south").await?);
+    let both = async || {
+        let patients = Patient::query().order_by(Patient::id).get().await?;
+        patients
+            .iter()
+            .map(|patient| {
+                let row_note = patient.row_note.as_deref().unwrap().clone();
+                Ok((row_note, patient.clinic_note.as_ref().unwrap().open()?))
+            })
+            .collect::<laravel::Result<Vec<_>>>()
+    };
+    let expected = both().await?;
+    let before = stored("patients", 1, "clinic_note").await?;
+
+    let mut patient = one.clone();
+    patient.clinic = Some("south".to_owned());
+    update!(patient { name: "Robert" }).await?;
+    let mut patient = one.clone();
+    patient.row_note = two.row_note.clone();
+    patient.clinic_note = two.clinic_note.clone();
+    update!(patient { name: "Bob" }).await?;
+    // This changes the other row, and only its name.
+    let mut patient = one.clone();
+    patient.id = 2;
+    update!(patient { name: "Ann" }).await?;
+    assert_eq!(both().await?, expected);
+    assert_eq!(stored("patients", 1, "clinic_note").await?, before);
+    let names = Patient::query().order_by(Patient::id).pluck(Patient::name).await?;
+    assert_eq!(names, ["Bob", "Ann"]);
+
+    // The value goes to the row as it is in the database.
+    let mut patient = one.clone();
+    patient.clinic = Some("south".to_owned());
+    update!(patient {
+        clinic_note: secret("new")
+    })
+    .await?;
+    let patient = Patient::find(1).await?.unwrap();
+    assert_eq!(patient.clinic.as_deref(), Some("north"));
+    assert_eq!(patient.clinic_note.unwrap().open()?, "new");
+    // A value that no row had yet is always a change.
+    let mut patient = one;
+    patient.row_note = Some(Ciphered::new("by hand".to_owned())?);
+    update!(patient { name: "Rob" }).await?;
+    assert_eq!(both().await?[0].0, "by hand");
+    Ok(())
+}
+
+async fn a_new_row_keeps_the_key_that_it_is_given() -> laravel::Result<()> {
+    create_tables().await?;
+    let id = laravel::str::ulid();
+    for _ in 0..2 {
+        let letter = Letter::first_or_create(Letter::id.eq(id), create!(Letter { text: "Dear Rob" })).await?;
+        assert_eq!((letter.id, letter.text.as_str()), (id, "Dear Rob"));
+    }
+    assert_eq!(Letter::query().count().await?, 1);
+
+    // Without the type of the column, the value can't be read before the row exists.
+    let other = laravel::str::ulid();
+    let error = Letter::first_or_create(col("id").eq(other), create!(Letter { text: "Dear Ann" }))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("`Letter.text` is bound to `id`"), "{error}");
+    assert!(error.contains("`Letter::id.eq(..)`"), "{error}");
+    let member = create!(Member {
+        name: "Ann",
+        note: "a note"
+    });
+    let error = Member::first_or_create(col("clinic").eq("north"), member)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("`Member::clinic.eq(..)`"), "{error}");
+    assert_eq!((Letter::query().count().await?, Member::query().count().await?), (1, 0));
+    Ok(())
+}
+
 async fn an_update_waits_for_another_one_of_the_same_row() -> laravel::Result<()> {
     // It has one writer at a time anyway.
     if db::default_connection()?.driver() == Driver::Sqlite {
@@ -865,6 +1092,169 @@ async fn forgotten_helpers_are_reported() -> laravel::Result<()> {
         "{error}"
     );
     assert_eq!(*Member::find(member.id).await?.unwrap().note, "another");
+    Ok(())
+}
+
+/// The value of another row, too.
+async fn a_column_that_changes_after_the_helper_is_reported() -> laravel::Result<()> {
+    create_tables().await?;
+    let create = async |name: &str, clinic: &str, remark: &'static str| {
+        let remark = secret(remark).for_row("north");
+        db::transaction(async |_| {
+            create!(Member {
+                name,
+                clinic,
+                note: secret("a note").for_row(clinic),
+                remark
+            })
+            .await
+        })
+        .await
+    };
+
+    // It's sealed for the north, and the row is in the south.
+    for (name, clinic) in [("late", "north"), ("careless", "south")] {
+        let error = create(name, clinic, "a remark").await.unwrap_err();
+        assert!(is_unreadable(&error), "{error:?}");
+        assert_eq!(Member::query().count().await?, 0, "{name}");
+    }
+    // The note can be read in the row of the careless one, so the message is about the remark.
+    let error = create("careless", "south", "a remark").await.unwrap_err();
+    let message = format!("{error:#}");
+    assert!(message.contains("`Member.remark` is bound"), "{message}");
+    assert!(
+        message.contains("`before_create(draft)` has to be its last step"),
+        "{message}"
+    );
+    create("careful", "north", "a remark").await?;
+
+    // The hook of an update that gets a copy.
+    let mut careless = create("careless", "north", "a remark").await?;
+    let other = create!(Member {
+        name: "Ann",
+        clinic: "south",
+        note: "another",
+        remark: secret("other")
+    })
+    .await?;
+    let error = db::transaction(async |_| {
+        update!(careless {
+            note: other.note.clone()
+        })
+        .await
+    })
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("`before_update(self, changes).await`"), "{error}");
+    let member = Member::find(careless.id).await?.unwrap();
+    assert_eq!(*member.note, "a note");
+    Ok(())
+}
+
+async fn the_error_for_another_row_says_where_to_look() -> laravel::Result<()> {
+    #[derive(Debug, FromRow)]
+    struct Noted {
+        note: Ciphered<String, MemberNote>,
+    }
+
+    create_tables().await?;
+    create!(Member {
+        name: "Ann",
+        clinic: "south",
+        note: "a note"
+    })
+    .await?;
+    create_patient().await?;
+    // The clinic of the other table comes first.
+    let error = db::table("patients")
+        .cross_join("members")
+        .select(["patients.clinic", "members.clinic", "members.note"])
+        .get::<Noted>()
+        .await
+        .map(|rows| rows.len())
+        .unwrap_err();
+    let message = format!("{error:?}");
+    assert!(
+        message.contains("can't read `Member.note`. It opens only with the `clinic`"),
+        "{message}"
+    );
+    assert!(message.contains("another column of the same name"), "{message}");
+    let noted: Vec<Noted> = db::table("patients")
+        .cross_join("members")
+        .select(["members.clinic", "patients.clinic", "members.note"])
+        .get()
+        .await?;
+    assert_eq!(*noted[0].note, "a note");
+
+    update!(Patient::query() { clinic: "south" }).await?;
+    let patient = Patient::find(42).await?.unwrap();
+    let error = patient.clinic_note.unwrap().open().unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("the `clinic` and `id` that it was saved with"),
+        "{error}"
+    );
+    Ok(())
+}
+
+async fn plaintext_can_be_read_without_the_column_that_it_is_bound_to() -> laravel::Result<()> {
+    #[derive(FromRow)]
+    #[expect(dead_code, reason = "the query fails")]
+    struct Noted {
+        clinic_note: Sealed<String, PatientClinicNote>,
+    }
+
+    create_tables().await?;
+    for (id, clinic) in [(1, Some("north")), (2, None), (3, Some(""))] {
+        let row = values! { id: id, clinic: clinic, clinic_note: "a note", raw_note: "raw" };
+        db::table("patients").insert(row).await?;
+    }
+
+    for mut patient in Patient::query().order_by(Patient::id).get().await? {
+        assert_eq!(patient.clinic_note.as_ref().unwrap().open()?, "a note");
+        // An update of something else leaves it alone.
+        update!(patient { name: "Ann" }).await?;
+        assert_eq!(stored("patients", patient.id, "clinic_note").await?, "a note");
+        // It can't be encrypted for no clinic, and it can't get into another row.
+        if patient.id > 1 {
+            let error = update!(patient {
+                clinic_note: secret("new")
+            })
+            .await
+            .unwrap_err()
+            .to_string();
+            assert!(error.contains("which is empty"), "{error}");
+            let copy = patient.clinic_note.clone();
+            let error = update!(Patient::query() { clinic_note: copy }).await.unwrap_err();
+            assert!(format!("{error:?}").contains("can't be copied to another"), "{error:?}");
+        }
+        let mut patient = Patient::find(patient.id).await?.unwrap();
+        update!(patient { clinic: "south" }).await?;
+        assert!(
+            stored("patients", patient.id, "clinic_note")
+                .await?
+                .starts_with("nacl:")
+        );
+        let patient = Patient::find(patient.id).await?.unwrap();
+        assert_eq!(patient.clinic_note.unwrap().open()?, "a note");
+    }
+
+    // A query that leaves the column out would fail later on, when the value is encrypted.
+    let row = values! { id: 4, clinic: "north", clinic_note: "a note" };
+    db::table("patients").insert(row).await?;
+    let error = db::table("patients")
+        .filter(col("id").eq(4))
+        .select(["id", "clinic_note"])
+        .get::<Noted>()
+        .await
+        .map(|rows| rows.len())
+        .unwrap_err();
+    assert!(
+        format!("{error:?}").contains("select `clinic` in the same query"),
+        "{error:?}"
+    );
     Ok(())
 }
 

@@ -94,7 +94,8 @@ impl<V> Secret<V> {
     /// ```
     ///
     /// Such a value can't be read in any other row. `create!` and `update!` refuse one that belongs to another. The other
-    /// writes can't tell.
+    /// writes can't tell. They refuse a value from a model, but `values!` with a reference to one, as in
+    /// `values! { note: &patient.note }`, copies its ciphertext as it is.
     pub fn for_row<R>(self, row: R) -> SecretForRow<V, R> {
         SecretForRow { value: self.0, row }
     }
@@ -246,7 +247,8 @@ macro_rules! plain_values {
 }
 
 plain_values!(String Vec<u8> f64 bool i8 i16 i32 i64 u8 u16 u32);
-// A compound index can cover these in columns that aren't encrypted, so a search needs values for them.
+// Columns that aren't encrypted can have these. A compound index can cover some of them and a value can be bound to all of
+// them, so a search and `for_row` take them.
 macro_rules! plain_keys {
     ($($type:ty)+) => {$(
         impl Closed for $type {}
@@ -279,7 +281,7 @@ macro_rules! plain_keys {
     )+};
 }
 
-plain_keys!(Date Ulid Uuid);
+plain_keys!(Date Ulid Uuid u64 usize);
 
 plain_values! {
     &str => String, |value| value.to_owned();

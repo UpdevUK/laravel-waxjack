@@ -3,10 +3,12 @@
 use syn::ext::IdentExt;
 use syn::meta::ParseNestedMeta;
 use syn::parse::Parser;
-use syn::spanned::Spanned;
 use syn::{Error, Ident, LitStr, Result};
 
 use crate::parse::{set, set_text};
+
+/// The longest tuple that `for_row` takes.
+const MAX_COLUMNS: usize = 16;
 
 /// `#[encrypted(bind = "id")]`, `#[encrypted(bind(clinic, id = "old_id"), aad = "fields", literal = "..")]`
 #[derive(Default)]
@@ -65,7 +67,16 @@ impl Options {
         }
         let mut columns = Vec::new();
         if meta.input.peek(syn::token::Paren) {
+            let ahead = meta.input.fork();
+            let content;
+            syn::parenthesized!(content in ahead);
+            if content.is_empty() {
+                return Err(meta.error("name the columns, as in `bind(clinic, id)`"));
+            }
             meta.parse_nested_meta(|column| {
+                if columns.len() == MAX_COLUMNS {
+                    return Err(column.error(format!("a value can be bound to {MAX_COLUMNS} columns at most")));
+                }
                 let mut name = None;
                 if column.input.peek(syn::Token![=]) {
                     set_text(&mut name, &column)?;
@@ -87,9 +98,6 @@ impl Options {
             };
             column.set_span(text.span());
             columns.push(BoundTo { column, name: None });
-        }
-        if columns.is_empty() {
-            return Err(meta.error("name the columns, as in `bind(clinic, id)`"));
         }
         self.columns = Some(columns);
 
@@ -117,7 +125,6 @@ impl Options {
         if let Some(form) = self.form {
             binding.check(&form)?;
         }
-        binding.check_names()?;
 
         Ok(binding)
     }
@@ -140,30 +147,6 @@ impl Binding {
                 let message = "a `raw` binding holds the value alone, so this name would have no effect";
                 return Err(Error::new(name.span(), message));
             }
-        }
-
-        Ok(())
-    }
-
-    fn check_names(&self) -> Result<()> {
-        let mut names: Vec<String> = Vec::new();
-        for column in &self.columns {
-            let name = column
-                .name
-                .as_ref()
-                .map_or_else(|| column.column.unraw().to_string(), LitStr::value);
-            let span = column.name.as_ref().map_or_else(|| column.column.span(), Spanned::span);
-            // PHP's `sort` compares numbers by their value, so its order would be another one.
-            if self.columns.len() > 1 && name.trim().parse::<f64>().is_ok() {
-                return Err(Error::new(
-                    span,
-                    "a name inside a binding of several columns can't be a number",
-                ));
-            }
-            if names.contains(&name) {
-                return Err(Error::new(span, "the binding has this name already"));
-            }
-            names.push(name);
         }
 
         Ok(())

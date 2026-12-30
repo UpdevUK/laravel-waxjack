@@ -117,18 +117,17 @@ impl<T: Plaintext, S: ColumnSpec<Value = T>> Ciphered<T, S> {
 impl<T: Plaintext, S: ColumnSpec<Value = T>> Decode for Ciphered<T, S> {
     fn decode(row: &Row, index: usize) -> laravel::Result<Self> {
         let mut ciphertext = S::FIELD.text(row, index)?;
-        let tie = Tie::of_row(&S::FIELD, row, index)?;
         // It's encrypted here, so that a copy of the value can't bring the plaintext to another row.
         if let Some(value) = S::FIELD.plaintext(&ciphertext)? {
             ciphertext.wipe();
-            let mut ciphered = Self::seal_with(value, tie)?;
+            let mut ciphered = Self::seal_with(value, Tie::of_plaintext(&S::FIELD, row, index)?)?;
             ciphered.is_current = false;
             ciphered.is_plaintext = true;
 
             return Ok(ciphered);
         }
 
-        Self::open(ciphertext, tie)
+        Self::open(ciphertext, Tie::of_row(&S::FIELD, row, index)?)
     }
 }
 
@@ -279,11 +278,10 @@ impl<T: Plaintext, S> From<Ciphered<T, S>> for Sealed<T, S> {
 impl<T: Plaintext, S: ColumnSpec<Value = T>> Decode for Sealed<T, S> {
     fn decode(row: &Row, index: usize) -> laravel::Result<Self> {
         let mut ciphertext = S::FIELD.text(row, index)?;
-        let tie = Tie::of_row(&S::FIELD, row, index)?;
         // As in `Ciphered`.
         if let Some(value) = S::FIELD.plaintext(&ciphertext)? {
             ciphertext.wipe();
-            let mut sealed = Self::seal_with(value, tie)?;
+            let mut sealed = Self::seal_with(value, Tie::of_plaintext(&S::FIELD, row, index)?)?;
             sealed.is_plaintext = true;
 
             return Ok(sealed);
@@ -292,7 +290,7 @@ impl<T: Plaintext, S: ColumnSpec<Value = T>> Decode for Sealed<T, S> {
         Ok(Self {
             ciphertext,
             is_plaintext: false,
-            tie,
+            tie: Tie::of_row(&S::FIELD, row, index)?,
             column: PhantomData,
         })
     }

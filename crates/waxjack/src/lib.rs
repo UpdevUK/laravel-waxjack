@@ -275,7 +275,7 @@ pub use value::{Ciphered, Sealed};
 pub mod __private {
     pub use inventory;
 
-    pub use crate::bound::{BoundColumn, Patch, is_null, is_tied, source, source_of, take};
+    pub use crate::bound::{BoundColumn, Patch, canonical, check, is_null, is_tied, source, source_of, take};
     pub use crate::column::{Field, Source};
     pub use crate::covered::{Covered, Part, alone, is_changed, part};
     pub use crate::index::{Index, IndexColumn, on_text};

@@ -71,6 +71,25 @@ struct Unreadable<E: std::error::Error + 'static> {
     source: E,
 }
 
+/// A value that is bound to other columns doesn't open with the values that these have.
+#[derive(Debug, Error)]
+#[error(
+    "can't read {name}. It opens only with the {} that it was saved with. Look for an update with a query that has changed \
+     that, or for another column of the same name in this query",
+    names(.others)
+)]
+struct Elsewhere {
+    name: ColumnName,
+    others: &'static [Source],
+    source: OpenError,
+}
+
+fn names(columns: &[Source]) -> String {
+    let names: Vec<_> = columns.iter().map(|column| format!("`{}`", column.column)).collect();
+
+    names.join(" and ")
+}
+
 /// A column that a value is bound to is empty. Then the value would belong to every such row, so PHP refuses it too.
 #[derive(Debug, Clone, Copy, Error)]
 #[error(
@@ -87,6 +106,10 @@ const NOT_SET: &str = "empty or isn't set. The value is sealed before the row ex
                        another value that the database makes: set it, or use a `Uuid` or `Ulid` key";
 
 impl NoSource {
+    pub(crate) const fn other(&self) -> &'static str {
+        self.other
+    }
+
     /// The same for a row that is about to be created.
     pub(crate) fn in_new_row(self) -> Self {
         Self {
@@ -200,7 +223,18 @@ impl Field {
             Err(error) => Err(error),
         };
 
-        opened.map_err(|source| self.unreadable(source))
+        opened.map_err(|source| {
+            if self.is_row_bound() && source == OpenError::NotAuthentic {
+                Elsewhere {
+                    name: self.name(),
+                    others: self.sources,
+                    source,
+                }
+                .into()
+            } else {
+                self.unreadable(source)
+            }
+        })
     }
 
     fn unreadable(&self, source: impl std::error::Error + Send + Sync + 'static) -> laravel::Error {

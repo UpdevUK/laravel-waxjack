@@ -1,13 +1,15 @@
 //! Values that are bound to other columns of their row, so that they don't open after they are copied to another one.
 
+use laravel::ErrorContext;
 use laravel::db::{Connection, Decode, FromRow, Row, Value, col};
 use laravel::model::{Changes, Column, Draft, KeySource, ModelKey};
 use laravel::str::{Ulid, Uuid};
 use laravel::time::civil::Date;
 use thiserror::Error;
 
-use crate::column::{ColumnName, Field, SourceValue};
-use crate::stored::Stored;
+use crate::column::{ColumnName, Field, NoSource, SourceValue};
+use crate::engine::Binding;
+use crate::stored::{self, Stored};
 use crate::transaction::{self, NoTransaction};
 use crate::{ColumnSpec, IndexedEnum, IntoPlain, Waxjack};
 
@@ -39,6 +41,18 @@ impl Tie {
     /// For a value that a query has read. `index` is its position in the row.
     pub(crate) fn of_row(field: &Field, row: &Row, index: usize) -> laravel::Result<Self> {
         Ok(Self::in_model(field, field.aad_of(row, index)?))
+    }
+
+    /// For a value that isn't encrypted yet. It can be in a row that it couldn't be bound to, because one of the other
+    /// columns is empty. Then it belongs to no row until an update sets that one.
+    pub(crate) fn of_plaintext(field: &Field, row: &Row, index: usize) -> laravel::Result<Self> {
+        Self::of_row(field, row, index).or_else(|error| {
+            if error.chain().any(|cause| cause.is::<NoSource>()) {
+                Ok(Self::Kept(WAITING.to_vec(), field.name()))
+            } else {
+                Err(error)
+            }
+        })
     }
 
     /// For the value of a model.
@@ -116,7 +130,7 @@ pub trait BoundSpec: ColumnSpec {
 }
 
 /// The values of the columns that another one is bound to, for [`Secret::for_row`](crate::Secret::for_row): one value,
-/// or a tuple if there are two to four, in the order of `bind(..)`.
+/// or a tuple if there are two or more, up to sixteen, in the order of `bind(..)`.
 ///
 /// Only this crate implements it.
 #[diagnostic::on_unimplemented(
@@ -128,6 +142,8 @@ pub trait RowValue<R> {
     fn into_values(self) -> laravel::Result<Vec<SourceValue>>;
 }
 
+// Without the attribute, the error for the wrong number of values is about something else.
+#[diagnostic::do_not_recommend]
 impl<T: Binds, X: IntoPlain<T>> RowValue<T> for X {
     fn into_values(self) -> laravel::Result<Vec<SourceValue>> {
         Ok(vec![self.into_plain().source()?])
@@ -135,21 +151,28 @@ impl<T: Binds, X: IntoPlain<T>> RowValue<T> for X {
 }
 
 macro_rules! tuples {
-    ($(($($given:ident $value:ident $type:ident),+))+) => {$(
-        impl<$($type: Binds, $given: IntoPlain<$type>),+> RowValue<($($type,)+)> for ($($given,)+) {
+    ($first:ident $first_value:ident $first_type:ident, $($given:ident $value:ident $type:ident,)*) => {
+        tuples!(@each [$first $first_value $first_type,] $($given $value $type,)*);
+    };
+    (@each [$($done:tt)*]) => {};
+    (@each [$($done:tt)*] $given:ident $value:ident $type:ident, $($rest:tt)*) => {
+        tuples!(@tuple $($done)* $given $value $type,);
+        tuples!(@each [$($done)* $given $value $type,] $($rest)*);
+    };
+    (@tuple $($given:ident $value:ident $type:ident,)*) => {
+        impl<$($type: Binds, $given: IntoPlain<$type>),*> RowValue<($($type,)*)> for ($($given,)*) {
             fn into_values(self) -> laravel::Result<Vec<SourceValue>> {
-                let ($($value,)+) = self;
+                let ($($value,)*) = self;
 
-                Ok(vec![$($value.into_plain().source()?),+])
+                Ok(vec![$($value.into_plain().source()?),*])
             }
         }
-    )+};
+    };
 }
 
 tuples! {
-    (X1 x1 T1, X2 x2 T2)
-    (X1 x1 T1, X2 x2 T2, X3 x3 T3)
-    (X1 x1 T1, X2 x2 T2, X3 x3 T3, X4 x4 T4)
+    X1 x1 T1, X2 x2 T2, X3 x3 T3, X4 x4 T4, X5 x5 T5, X6 x6 T6, X7 x7 T7, X8 x8 T8,
+    X9 x9 T9, X10 x10 T10, X11 x11 T11, X12 x12 T12, X13 x13 T13, X14 x14 T14, X15 x15 T15, X16 x16 T16,
 }
 
 /// A column that another one can be bound to.
@@ -174,7 +197,7 @@ macro_rules! binds {
     )+};
 }
 
-binds!(String i8 i16 i32 i64 u8 u16 u32 Date Uuid Ulid);
+binds!(String i8 i16 i32 i64 u8 u16 u32 u64 usize Date Uuid Ulid);
 
 impl Binds for bool {
     /// As PHP gets it from MySQL and SQLite.
@@ -225,8 +248,64 @@ pub struct BoundColumn<M: 'static> {
     pub is_null: fn(&M) -> bool,
     /// Whether its ciphertext belongs to the row that the model holds.
     pub is_tied: fn(&M) -> laravel::Result<bool>,
+    /// Fails if its ciphertext can't be opened.
+    pub check: fn(&M) -> laravel::Result<()>,
     /// The other columns, and whether an update changes them.
     pub sources: &'static [(&'static str, IsChanged<M>)],
+}
+
+/// The binding to several columns or literals. This checks the final names, because `#[column("..")]` can change those of
+/// the fields.
+#[doc(hidden)]
+#[track_caller]
+pub const fn canonical(columns: &'static [&'static str], literals: &'static [&'static str], context: bool) -> Binding {
+    let mut position = 0;
+    while position < columns.len() {
+        assert!(
+            columns.len() == 1 || !is_like_a_number(columns[position].as_bytes()),
+            "a name inside a binding of several columns can't be a number, because PHP sorts numbers in another way"
+        );
+        let mut other = 0;
+        while other < position {
+            assert!(
+                !is_equal(columns[position].as_bytes(), columns[other].as_bytes()),
+                "a binding has the same name twice"
+            );
+            other += 1;
+        }
+        position += 1;
+    }
+
+    Binding::Canonical {
+        columns,
+        literals,
+        context,
+    }
+}
+
+const fn is_equal(one: &[u8], other: &[u8]) -> bool {
+    let mut position = 0;
+    while position < one.len() && position < other.len() && one[position] == other[position] {
+        position += 1;
+    }
+
+    position == one.len() && position == other.len()
+}
+
+/// Whether PHP could take a name for a number, as in `9`, ` 1.5` or `-2e3`.
+const fn is_like_a_number(name: &[u8]) -> bool {
+    let (mut position, mut has_digit) = (0, false);
+    while position < name.len() {
+        match name[position] {
+            b'0'..=b'9' => has_digit = true,
+            b'.' | b'+' | b'-' | b' ' | b'\t'..=b'\r' => {}
+            b'e' | b'E' if has_digit => {}
+            _ => return false,
+        }
+        position += 1;
+    }
+
+    has_digit
 }
 
 /// Whether an update changes a column.
@@ -265,6 +344,12 @@ pub fn is_tied<C: Stored>(
     };
 
     Ok(tie.aad() == C::FIELD.aad(&sources()?)?)
+}
+
+/// Whether a value that was read from the database can be decrypted.
+#[doc(hidden)]
+pub fn check(column: &impl Stored) -> laravel::Result<()> {
+    column.check()
 }
 
 /// Whether the column is NULL.
@@ -317,7 +402,7 @@ pub(crate) fn with_sources<M: Waxjack>(columns: impl IntoIterator<Item = &'stati
 }
 
 /// Gives a new row its key if the application makes it, because values can be bound to it. The framework does the same
-/// after the hook.
+/// after the hook. A key without a type stays, so that sealing the values can refuse it.
 pub(crate) fn make_key<M: Waxjack>(draft: &mut Draft<M>) {
     let key = M::META.key;
     let is_needed = M::BOUND
@@ -327,6 +412,7 @@ pub(crate) fn make_key<M: Waxjack>(draft: &mut Draft<M>) {
 
     if is_needed
         && draft.get(key).is_none()
+        && !stored::sets_untyped(draft, key.name())
         && let KeySource::Generated(generated) = M::Key::source()
     {
         draft.set(key, generated);
@@ -350,7 +436,8 @@ pub(crate) async fn catch_up<M: Waxjack>(
     else {
         return Ok(());
     };
-    if transaction::is_required() && !connection.in_transaction() {
+    // Whatever the setting says, because it's about indexes. Here, another update in between would cost the value.
+    if transaction::is_checked() && !connection.in_transaction() {
         return Err(NoTransaction::on_bound_update::<M>(unknown.column, connection).into());
     }
 
@@ -395,6 +482,29 @@ fn changed<M: Waxjack>(model: &M, changes: &Changes<M>) -> Vec<&'static str> {
     }
 
     changed
+}
+
+/// Fails if a bound value of a new row can't be read, because it was sealed before the row was complete.
+pub(crate) fn check_new<M: Waxjack>(model: &M) -> laravel::Result<()> {
+    for bound in M::BOUND {
+        (bound.check)(model).context(SealedTooEarly {
+            model: M::META.name,
+            column: bound.column,
+        })?;
+    }
+
+    Ok(())
+}
+
+#[derive(Debug, Error)]
+#[error(
+    "`{model}.{column}` is bound to other columns of its row, and the new row has other values there than those that it \
+     was sealed for. If `{model}` has a `creating` hook, `before_create(draft)` has to be its last step. The row can't be \
+     read any more unless this create is rolled back"
+)]
+struct SealedTooEarly {
+    model: &'static str,
+    column: &'static str,
 }
 
 /// Fails if an update has left a bound value behind, because the model's own hook doesn't call `before_update`.

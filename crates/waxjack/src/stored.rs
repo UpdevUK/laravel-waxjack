@@ -25,6 +25,9 @@ pub trait Stored: Sized {
     /// What ties the ciphertext to its row. NULL belongs to any row.
     fn tie(&self) -> Option<&Tie>;
 
+    /// Fails if the value can't be decrypted. [`Ciphered`] was, or there would be no model.
+    fn check(&self) -> laravel::Result<()>;
+
     /// The same value in another ciphertext.
     fn seal_again(&self, tie: Tie) -> laravel::Result<Self>;
 
@@ -49,6 +52,10 @@ impl<T: Plaintext, S: ColumnSpec<Value = T>> Stored for Ciphered<T, S> {
 
     fn tie(&self) -> Option<&Tie> {
         Some(self.tie())
+    }
+
+    fn check(&self) -> laravel::Result<()> {
+        Ok(())
     }
 
     fn seal_again(&self, tie: Tie) -> laravel::Result<Self> {
@@ -90,6 +97,10 @@ impl<T: Plaintext, S: ColumnSpec<Value = T>> Stored for Sealed<T, S> {
         Some(self.tie())
     }
 
+    fn check(&self) -> laravel::Result<()> {
+        self.to_ciphered().map(drop)
+    }
+
     fn seal_again(&self, tie: Tie) -> laravel::Result<Self> {
         Ok(self.to_ciphered()?.seal_again(tie)?.into())
     }
@@ -126,6 +137,10 @@ impl<C: Stored> Stored for Option<C> {
         self.as_ref().and_then(C::tie)
     }
 
+    fn check(&self) -> laravel::Result<()> {
+        self.as_ref().map_or(Ok(()), C::check)
+    }
+
     fn seal_again(&self, tie: Tie) -> laravel::Result<Self> {
         self.as_ref().map(|value| value.seal_again(tie)).transpose()
     }
@@ -144,14 +159,18 @@ impl<C: Stored> Stored for Option<C> {
 /// Decides what an update writes: nothing if the column has this value already, else a ciphertext of its own, because the
 /// value can be a copy of another row's. `sources` reads the columns that it's bound to.
 ///
+/// `is_touched` is whether the update sets the column or one of those. A field that was assigned before it isn't written,
+/// so the model can hold a value here that doesn't fit the row, and that must stay in the model.
+///
 /// A value that the current key and backend didn't encrypt is written again, so that saving it moves it to them.
 #[doc(hidden)]
 pub fn settle<C: Stored>(
     new: &mut C,
     old: &C,
+    is_touched: bool,
     sources: impl FnOnce() -> laravel::Result<Vec<SourceValue>>,
 ) -> laravel::Result<()> {
-    let Some(tie) = new.tie() else {
+    let Some(tie) = new.tie().filter(|_| is_touched) else {
         return Ok(());
     };
     let aad = C::FIELD.aad(&sources()?)?;
@@ -182,6 +201,12 @@ where
             let aad = C::FIELD
                 .aad(&sources(draft)?)
                 .map_err(|error| match error.downcast_ref::<NoSource>() {
+                    Some(source) if sets_untyped(draft, source.other()) => UntypedSource {
+                        model: M::META.name,
+                        column: column.name(),
+                        other: source.other(),
+                    }
+                    .into(),
                     Some(source) => source.in_new_row().into(),
                     None => error,
                 })?;
@@ -189,8 +214,7 @@ where
             let value = value.seal_again(Tie::Ready(aad))?;
             draft.set(column, value);
         }
-        // `get` leaves out a value without a type, but the draft prints the names of all columns that it sets.
-        None if format!("{draft:?}").contains(&format!("{:?}", column.name())) => {
+        None if sets_untyped(draft, column.name()) => {
             return Err(Untyped {
                 model: M::META.name,
                 column: column.name(),
@@ -201,6 +225,25 @@ where
     }
 
     Ok(())
+}
+
+/// Whether a new row has a value for a column that `Draft::get` leaves out, because it has no type. The draft prints the
+/// names of all columns that it sets. Only ask this about a column that `get` finds nothing for.
+pub(crate) fn sets_untyped<M: Model>(draft: &Draft<M>, column: &str) -> bool {
+    format!("{draft:?}").contains(&format!("{column:?}"))
+}
+
+/// A value is bound to a column that a new row gets from such a condition.
+#[derive(Debug, Error)]
+#[error(
+    "`{model}.{column}` is bound to `{other}`, and the value for that comes from an untyped condition such as \
+     `col(\"{other}\").eq(..)`, so it can't be read here. Nothing was saved. Write the condition with the column of the \
+     model, as in `{model}::{other}.eq(..)`"
+)]
+struct UntypedSource {
+    model: &'static str,
+    column: &'static str,
+    other: &'static str,
 }
 
 /// The framework puts what the condition of a `first_or_create` compares into the new row.

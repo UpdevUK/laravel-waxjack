@@ -1,6 +1,6 @@
 //! The code that the derive adds to a model.
 
-use proc_macro2::TokenStream;
+use proc_macro2::{Span, TokenStream};
 use quote::{ToTokens, format_ident, quote, quote_spanned};
 use syn::spanned::Spanned;
 use syn::{DeriveInput, Error, Field, Ident};
@@ -47,6 +47,17 @@ pub(crate) fn model(model: &Model<'_>) -> TokenStream {
             )
         })
         .unzip();
+    let are_touched = model.columns.iter().map(|column| {
+        [column.ident]
+            .into_iter()
+            .chain(sources(column))
+            .map(|field| {
+                let ty = model.type_of(field);
+
+                quote!(::laravel_waxjack::__private::is_changed::<#ty>(&self.#field, changes.old(Self::#field)))
+            })
+            .reduce(|one, other| quote!(#one || #other))
+    });
     let bound = model
         .columns
         .iter()
@@ -113,11 +124,15 @@ pub(crate) fn model(model: &Model<'_>) -> TokenStream {
             }
 
             fn __settle(&mut self, changes: &::laravel::model::Changes<Self>) -> ::laravel::Result<()> {
-                #(::laravel_waxjack::__private::settle(
-                    &mut self.#fields,
-                    changes.old(Self::#fields),
-                    #of_model,
-                )?;)*
+                #(
+                    let is_touched = #are_touched;
+                    ::laravel_waxjack::__private::settle(
+                        &mut self.#fields,
+                        changes.old(Self::#fields),
+                        is_touched,
+                        #of_model,
+                    )?;
+                )*
                 ::std::result::Result::Ok(())
             }
 
@@ -202,6 +217,9 @@ fn column(model: &Model<'_>, column: &Column<'_>) -> TokenStream {
             };
         }
 
+        // The compiler checks the names in this one, even if nothing uses the column.
+        const _: ::laravel_waxjack::engine::Binding = #binding;
+
         #row
     }
 }
@@ -239,15 +257,16 @@ fn binding(model: &Model<'_>, column: &Column<'_>) -> TokenStream {
         })
         .collect();
     let context = binding.form == Form::Context;
+    // An error about the names points to the attribute.
+    let span = binding
+        .columns
+        .first()
+        .map_or_else(Span::call_site, |source| source.column.span());
 
     match binding.form {
         Form::None => quote!(::laravel_waxjack::engine::Binding::None),
-        Form::Context | Form::Fields => quote! {
-            ::laravel_waxjack::engine::Binding::Canonical {
-                columns: &[#(#names),*],
-                literals: &[#(#literal),*],
-                context: #context,
-            }
+        Form::Context | Form::Fields => quote_spanned! {span=>
+            ::laravel_waxjack::__private::canonical(&[#(#names),*], &[#(#literal),*], #context)
         },
         Form::Raw => match &names[..] {
             [name] => quote!(::laravel_waxjack::engine::Binding::Column(#name)),
@@ -279,6 +298,7 @@ fn bound_column(model: &Model<'_>, column: &Column<'_>) -> TokenStream {
             column: #ident::#field.name(),
             is_changed: #is_set,
             is_null: |model| ::laravel_waxjack::__private::is_null(&model.#field),
+            check: |model| ::laravel_waxjack::__private::check(&model.#field),
             is_tied: |model| ::laravel_waxjack::__private::is_tied(&model.#field, || {
                 ::std::result::Result::Ok(::std::vec![#(#values),*])
             }),

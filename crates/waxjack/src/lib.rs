@@ -26,6 +26,22 @@
 //! # }
 //! ```
 //!
+//! **This is a beta.** The API can change, and there has been no outside review of the cryptography.
+//!
+//! # Install
+//!
+//! ```sh
+//! cargo add laravel-waxjack
+//! laravel waxjack:generate-key
+//! ```
+//!
+//! Between the two, register [`WaxjackServiceProvider`]. The key goes into `.env` as `WAXJACK_KEY`. Without it, nothing
+//! that it encrypted can be read again. [`blind_indexes`] makes the table for searches.
+//!
+//! The application chooses its database with a feature of `laravel-rust`. The features of this crate only pass that on.
+//!
+//! # Where things are
+//!
 //! This is the reference. The [guide](https://github.com/UpdevUK/laravel-waxjack/blob/main/docs/guide.md) shows how
 //! to do each thing, and there is a page for those who [come from
 //! PHP](https://github.com/UpdevUK/laravel-waxjack/blob/main/docs/from-php.md).

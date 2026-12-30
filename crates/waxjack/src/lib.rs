@@ -248,8 +248,9 @@ pub use laravel_waxjack_engine as engine;
 /// - `insert`, `upsert` and updates with a query don't know the row, so they need [`Secret::for_row`].
 /// - **An update with a query that changes one of the other columns leaves the encrypted value behind, and then it can't
 ///   be read any more.** The same goes for `increment` on such a column if the model is out of date. Load the models, and
-///   set the column with `update!`.
-/// - If you add, change or remove a binding, the values from before can't be read any more.
+///   set the column with `update!`. If it has happened, `waxjack:encrypt` [can repair it](#values-that-dont-open).
+/// - If you change or remove a binding, the values from before can't be read any more. If you add one, run
+///   `laravel waxjack:encrypt Patient --from-unbound`.
 ///
 /// The binding is one of CipherSweet's, so PHP can read the values if its row is configured in the same way:
 ///
@@ -427,6 +428,7 @@ pub use laravel_waxjack_engine as engine;
 /// | `--rebuild-indexes` | Writes all index rows again. Use it after you have changed a function that an index uses, because nothing in the database shows that |
 /// | `--prune` | Deletes the index rows of indexes that no model has any more, and of rows that are gone |
 /// | `--prune-index=email_index` | Deletes the rows of one such index. With `shared_with_php` it's the only way, because the other indexes can be PHP's |
+/// | `--prune-morph=user` | Deletes the index rows that the model had under another morph name. The command has made new ones under the present name |
 ///
 /// `--prune` knows only the models of this application. If another one has index rows in the same table under the same
 /// morph names, its indexes count as unused. Delete yours with `--prune-index` then.
@@ -443,10 +445,30 @@ pub use laravel_waxjack_engine as engine;
 /// - In PHP the command takes the new key, and you set it afterwards. Here you set it first and keep the old one in
 ///   `WAXJACK_PREVIOUS_KEYS`, so that the application can read every row at any time.
 ///
+/// ## Values that don't open
+///
+/// Some changes keep the right key from opening a value. If you know which change it was, tell the command. It tries this
+/// only for values that don't open as they should, encrypts them as the model says now, and brings their indexes up to
+/// date. It still leaves the others alone.
+///
+/// | What has happened | Option |
+/// |---|---|
+/// | The table was called `users`, and the model hasn't kept that name with `#[waxjack(table = "users")]` | `--from-table=users` |
+/// | A column was encrypted without the binding that it has now | `--from-unbound` |
+/// | A query has set the clinic from `north` to `south`, and other columns are bound to it | `--from-binding=clinic=north` |
+/// | A plain text such as `user:` with 40 or more letters or digits looks like a ciphertext | `--plaintext-prefix=user:` |
+///
+/// The options can be combined, and `--from-binding` and `--plaintext-prefix` can be there several times. `--from-table`
+/// and `--from-binding` are about one model, so name it.
+///
+/// A binding keeps a value from being used in another row. With `--from-unbound` and `--from-binding` the command takes
+/// your word for it that the values are in the right rows, so use them only right after such a change, and not to
+/// silence an error that you can't explain.
+///
 /// # Options of the model
 ///
 /// - `#[waxjack(table = "members")]`: the table's name when its values were encrypted. Keys depend on it, so set
-///   this when you rename the table.
+///   this when you rename the table, or [encrypt the values again](#values-that-dont-open).
 /// - `#[waxjack(blind_indexes = "patient_indexes")]`: the table with the blind indexes, if it isn't
 ///   `blind_indexes`. Models with another type of key need another table.
 /// - `#[waxjack(shared_with_php)]`: PHP writes to the same tables. The index table then has no `source` column, so

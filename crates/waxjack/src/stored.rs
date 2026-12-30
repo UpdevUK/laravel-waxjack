@@ -71,7 +71,7 @@ impl<T: Plaintext, S: ColumnSpec<Value = T>> Stored for Ciphered<T, S> {
     }
 
     fn seal_again(&self, tie: Tie) -> laravel::Result<Self> {
-        Self::seal_with((**self).clone(), tie)
+        self.seal_again(tie)
     }
 
     fn settle(&mut self, old: &Self, aad: Vec<u8>) -> laravel::Result<()> {

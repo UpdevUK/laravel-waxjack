@@ -338,6 +338,10 @@ pub use laravel_waxjack_engine as engine;
 ///   put the column into `WAXJACK_PLAINTEXT_COLUMNS`. Don't move a key from `leaves` to `clear`: it would be read as
 ///   its ciphertext. Copy the documents to a new column instead, also to go from `leaves` to a whole document or back.
 ///
+/// Serde ignores a field that the struct doesn't have, so `update!` with a whole document loses it. Put
+/// `#[serde(deny_unknown_fields)]` on the struct to have such a document refused, or keep the rest of it in a
+/// `#[serde(flatten)]` map. Updates of other columns and `waxjack:encrypt` leave the document as it is.
+///
 /// The database can still see how many elements a list has, which keys are `null`, and about how long a text is.
 ///
 /// A text column holds documents of up to 127 levels. The `json` type of MySQL refuses more than 100 levels, and that of

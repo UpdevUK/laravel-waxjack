@@ -66,6 +66,11 @@ where
         serde_json::from_str(text).ok().map(Json)
     }
 
+    /// The document as it's written, because its type can leave some of it out.
+    fn bytes_of_text(text: &str) -> Option<laravel::Result<Bytes>> {
+        Self::from_text(text).map(|_| Ok(Zeroizing::new(text.as_bytes().to_vec())))
+    }
+
     fn wipe(&mut self) {}
 
     /// As the framework compares its JSON columns. The order of the keys doesn't count, because a `HashMap` has another
@@ -335,6 +340,30 @@ impl JsonMap {
         })?;
 
         Ok((document, is_current))
+    }
+
+    /// What comes of each ciphertext of a stored document. If the document isn't as it should be, some can be missing.
+    pub(crate) fn try_to_open(
+        &self,
+        ring: &KeyRing,
+        place: Place<'_>,
+        aad: &[u8],
+        text: &str,
+    ) -> Vec<Result<(), OpenError>> {
+        let mut tried = Vec::new();
+        let Ok(mut document) = self.read(text) else {
+            return tried;
+        };
+        // A key that isn't listed ends the walk. What was found before it counts.
+        let _ = self.each_leaf(&mut document, &mut |leaf| {
+            if let Some(text) = leaf.value.as_str().filter(|text| ring.is_ciphertext(text)) {
+                tried.push(ring.open_json_leaf(place, JsonPath(&leaf.path), aad, text).map(drop));
+            }
+
+            Ok(())
+        });
+
+        tried
     }
 
     /// Whether the listed keys of a stored document are encrypted.

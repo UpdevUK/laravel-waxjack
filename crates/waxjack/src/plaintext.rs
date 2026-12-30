@@ -43,6 +43,17 @@ pub trait Plaintext: Clone + PartialEq + Send + Sync + 'static + Closed {
     #[doc(hidden)]
     fn from_text(text: &str) -> Option<Self>;
 
+    /// The bytes to encrypt for that text.
+    #[doc(hidden)]
+    fn bytes_of_text(text: &str) -> Option<laravel::Result<Bytes>> {
+        Self::from_text(text).map(|mut value| {
+            let bytes = value.to_bytes();
+            value.wipe();
+
+            bytes
+        })
+    }
+
     /// Whether these decrypted bytes are how PHP writes NULL.
     #[doc(hidden)]
     fn is_null_of_php(_: &[u8]) -> bool {

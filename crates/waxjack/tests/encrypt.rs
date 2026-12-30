@@ -19,6 +19,7 @@ use laravel_waxjack::engine::{
     Backend, Binding, Boring, FipsAlgorithms, JsonKey, JsonPath, KeyRing, Nacl, Place, RootKey, Suite,
 };
 use laravel_waxjack::{Ciphered, KeyType, Sealed, Waxjack, blind_indexes, is_ciphertext, secret};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use support::{IndexRow, KEY, PREVIOUS_KEY, index_rows};
 use tokio::sync::Notify;
@@ -52,6 +53,8 @@ support::on_each_database! {
     a_table_that_php_writes_to_is_pruned_by_name
     values_keep_their_binding
     documents_are_encrypted_leaf_by_leaf
+    a_document_keeps_what_its_type_leaves_out
+    a_document_says_something_about_the_key_only_if_it_opens
     a_null_that_php_encrypted_becomes_null
 }
 
@@ -112,6 +115,31 @@ pub struct Profile {
     pub document: Option<Ciphered<Json<Value>, ProfileDocument>>,
 }
 
+/// Its documents can have more than the type says.
+#[model(hooks)]
+#[derive(Waxjack)]
+pub struct Survey {
+    pub id: i64,
+    pub town: String,
+    #[serde(skip)]
+    #[encrypted(bind = "town")]
+    pub whole: Option<Ciphered<Json<Answers>, SurveyWhole>>,
+    #[serde(skip)]
+    #[encrypted(bind = "town", leaves(ssn, age = int), clear(contact))]
+    pub leaves: Option<Ciphered<Json<Answers>, SurveyLeaves>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Answers {
+    pub ssn: String,
+    pub contact: Phone,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Phone {
+    pub phone: String,
+}
+
 #[model(hooks)]
 #[derive(Waxjack)]
 #[waxjack(shared_with_php, blind_indexes = "php_indexes")]
@@ -141,7 +169,10 @@ thread_local! {
 
 fn application(connection: ConnectionConfig) -> Application {
     let app = support::configure(connection)
-        .with_env("WAXJACK_PLAINTEXT_COLUMNS", "users.email,users.age,users.note")
+        .with_env(
+            "WAXJACK_PLAINTEXT_COLUMNS",
+            "users.email,users.age,users.note,surveys.whole,surveys.leaves",
+        )
         .create();
     APP.set(Some(app.clone()));
 
@@ -1289,6 +1320,182 @@ async fn documents_are_encrypted_leaf_by_leaf() -> laravel::Result<()> {
     Ok(())
 }
 
+async fn create_surveys() -> laravel::Result<()> {
+    db::default_connection()?
+        .schema()
+        .create("surveys", |table| {
+            table.id();
+            table.string("town").default("York");
+            table.text("whole").nullable();
+            table.text("leaves").nullable();
+        })
+        .await
+}
+
+/// The bytes that tie a value to a survey.
+fn survey_aad(column: &str, town: &str) -> Vec<u8> {
+    let binding = Binding::Canonical {
+        columns: &["town"],
+        literals: &[],
+        context: true,
+    };
+    let place = Place {
+        table: "surveys",
+        column,
+    };
+
+    binding.encode(place, &[town]).unwrap()
+}
+
+/// Encrypts the keys of a document that the model of the surveys lists.
+fn seal_survey(ring: &KeyRing, town: &str, mut document: Value) -> Value {
+    let place = Place {
+        table: "surveys",
+        column: "leaves",
+    };
+    let ssn = document["ssn"].as_str().unwrap().to_owned();
+    let path = [JsonKey::Name("ssn")];
+    let aad = survey_aad("leaves", town);
+    document["ssn"] = ring
+        .seal_json_leaf(place, JsonPath(&path), &aad, ssn.as_bytes())
+        .unwrap()
+        .into();
+
+    document
+}
+
+/// The type of a column can be behind its documents, or know only a part of them.
+async fn a_document_keeps_what_its_type_leaves_out() -> laravel::Result<()> {
+    const WHOLE: Place<'static> = Place {
+        table: "surveys",
+        column: "whole",
+    };
+    // The digits and the order stay as they are too.
+    const TEXT: &str = r#"{"ssn": "AB 12", "n": 12345678901234567890123, "contact": {"phone": "1234", "fax": "5678"}}"#;
+    create_surveys().await?;
+    let document = json!({"ssn": "AB 12", "contact": {"phone": "1234", "fax": "5678"}});
+    let old = ring(Arc::new(Boring), PREVIOUS_KEY);
+    let old_whole = old.seal(WHOLE, &survey_aad("whole", "York"), TEXT.as_bytes())?;
+    let old_leaves = seal_survey(&old, "York", document.clone()).to_string();
+    let rows = [(TEXT.to_owned(), document.to_string()), (old_whole, old_leaves)];
+    let is_complete = async |town: &str| {
+        let rows: Vec<(String, String)> = db::table("surveys")
+            .select(["whole", "leaves"])
+            .order_by(col("id"))
+            .get()
+            .await?;
+        assert_eq!(rows.len(), 2);
+        let ring = ring(Arc::new(Nacl), KEY);
+        for (whole, leaves) in rows {
+            let opened = ring.open(WHOLE, &survey_aad("whole", town), &whole)?;
+            assert_eq!(std::str::from_utf8(&opened.bytes)?, TEXT);
+
+            let mut leaves: Value = serde_json::from_str(&leaves)?;
+            let path = [JsonKey::Name("ssn")];
+            let place = Place {
+                column: "leaves",
+                ..WHOLE
+            };
+            let ssn = ring.open_json_leaf(
+                place,
+                JsonPath(&path),
+                &survey_aad("leaves", town),
+                leaves["ssn"].as_str().unwrap(),
+            )?;
+            leaves["ssn"] = std::str::from_utf8(&ssn.bytes)?.into();
+            assert_eq!(leaves, document);
+        }
+        Ok::<_, laravel::Error>(())
+    };
+    let insert = async || {
+        for (whole, leaves) in rows.clone() {
+            db::table("surveys")
+                .insert(values! { whole: whole, leaves: leaves })
+                .await?;
+        }
+        Ok::<_, laravel::Error>(())
+    };
+    // An update of the column that they are bound to encrypts them again.
+    let move_all = async |town: &'static str| {
+        for mut survey in Survey::all().await? {
+            db::transaction(async |_| update!(survey { town: town }).await).await?;
+        }
+        Ok::<_, laravel::Error>(())
+    };
+
+    insert().await?;
+    let text = run("encrypt Survey", 0).await;
+    assert!(
+        text.contains("`Survey`: 2 rows, 2 values encrypted, 2 values moved to the current key\n"),
+        "{text}"
+    );
+    is_complete("York").await?;
+    run("check Survey", 0).await;
+    move_all("Rye").await?;
+    is_complete("Rye").await?;
+
+    // The same without the command.
+    db::table("surveys").delete().await?;
+    insert().await?;
+    move_all("Leeds").await?;
+    is_complete("Leeds").await
+}
+
+async fn a_document_says_something_about_the_key_only_if_it_opens() -> laravel::Result<()> {
+    create_surveys().await?;
+    let whole = |ring: &KeyRing| {
+        let place = Place {
+            table: "surveys",
+            column: "whole",
+        };
+        let document = br#"{"ssn": "AB 12", "contact": {"phone": "1234"}}"#;
+        ring.seal(place, &survey_aad("whole", "York"), document).unwrap()
+    };
+    let stored = async || {
+        let rows: Vec<(Option<String>, Option<String>)> = db::table("surveys")
+            .select(["whole", "leaves"])
+            .order_by(col("id"))
+            .get()
+            .await?;
+        Ok::<_, laravel::Error>(rows)
+    };
+    let document = json!({"ssn": "AB 12", "contact": {"phone": "1234"}});
+
+    // Nothing in these documents was opened to find out what is wrong with them.
+    let foreign = ring(Arc::new(Nacl), &"3".repeat(64));
+    for leaves in ["", "{", "{}", r#"{"ssn": "AB 12"}"#] {
+        db::table("surveys").delete().await?;
+        let row = values! { whole: whole(&foreign), leaves: leaves };
+        db::table("surveys").insert(row).await?;
+        db::table("surveys")
+            .insert(values! { leaves: document.to_string() })
+            .await?;
+        let before = stored().await?;
+        let text = run("encrypt Survey", 1).await;
+        assert!(text.contains("the key is probably wrong"), "{leaves}: {text}");
+        assert_eq!(stored().await?, before);
+    }
+
+    // A key that is new in `leaves` isn't encrypted yet. The rest of the document can be opened, so the key is right.
+    db::table("surveys").delete().await?;
+    let mut sealed = seal_survey(&ring(Arc::new(Nacl), KEY), "York", document);
+    sealed["age"] = 42.into();
+    let mut damaged = sealed.clone();
+    let ssn = sealed["ssn"].as_str().unwrap();
+    damaged["ssn"] = ssn[..ssn.len() - 4].into();
+    for leaves in [&damaged, &sealed] {
+        db::table("surveys")
+            .insert(values! { leaves: leaves.to_string() })
+            .await?;
+    }
+    let text = run("encrypt Survey", 1).await;
+    assert!(
+        text.contains("`Survey`: 2 rows, 1 value encrypted, 1 row left unchanged\n"),
+        "{text}"
+    );
+    Ok(())
+}
+
 /// PHP does that for a boolean column that isn't declared as optional.
 async fn a_null_that_php_encrypted_becomes_null() -> laravel::Result<()> {
     let connection = db::default_connection()?;
@@ -1512,6 +1719,7 @@ async fn all_models_are_encrypted_by_default() -> laravel::Result<()> {
             ("customers", &["email"]),
             ("answers", &["is_smoker", "is_member", "token"]),
             ("visitors", &["note"]),
+            ("surveys", &["town", "whole", "leaves"]),
         ] {
             connection
                 .schema()

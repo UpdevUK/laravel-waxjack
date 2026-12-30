@@ -9,7 +9,7 @@ use thiserror::Error;
 use zeroize::Zeroizing;
 
 use crate::bound::{self, Tie};
-use crate::column::{ColumnName, Field, Form};
+use crate::column::{ColumnName, Field, Form, Recognized};
 use crate::covered::Covered;
 use crate::engine::OpenError;
 use crate::index::{Index, IndexColumn, Input};
@@ -63,9 +63,8 @@ fn find<C: Stored + Send + Sync + 'static>(row: &Row) -> laravel::Result<Found> 
         });
     };
 
-    let index = row.column_names().iter().position(|name| *name == field.column);
-    let aad = field.aad_of(row, index.expect("the column was just read"))?;
-    let (value, form) = field.recognize::<<C::Spec as ColumnSpec>::Value>(text, &aad)?;
+    let aad = aad_of(&field, row)?;
+    let Recognized { value, form, sealed } = field.recognize::<<C::Spec as ColumnSpec>::Value>(text, &aad)?;
     let Some(value) = value else {
         return Ok(Found {
             stored,
@@ -78,13 +77,10 @@ fn find<C: Stored + Send + Sync + 'static>(row: &Row) -> laravel::Result<Found> 
     };
 
     let tie = Tie::in_model(&field, aad.clone());
-    let is_current = form == Form::Current;
-    let value = if is_current {
-        Ciphered::opened(value, text.to_owned(), tie)
-    } else {
-        Ciphered::seal_with(value, tie)?
-    };
-    let new = (!is_current).then(|| Value::Text(Some(Cow::Owned(value.as_ciphertext().to_owned()))));
+    let new = sealed
+        .clone()
+        .map(|ciphertext| Value::Text(Some(Cow::Owned(ciphertext))));
+    let value = Ciphered::opened(value, sealed.unwrap_or_else(|| text.to_owned()), tie);
 
     Ok(Found {
         stored,
@@ -109,29 +105,38 @@ pub(super) enum KeyFits {
     Unknown,
 }
 
-/// Looks at all encrypted columns of a row. One value that can be opened is enough.
+/// Looks at all encrypted columns of a row. One ciphertext that can be opened is enough, whatever is in it.
 pub(super) fn key_fits<M: Waxjack>(row: &Row) -> KeyFits {
     let mut fits = KeyFits::Unknown;
     for column in M::COLUMNS {
-        match (column.find)(row) {
-            Ok(Found { form, .. }) => {
-                if matches!(form, Some(Form::Current | Form::Previous)) {
-                    return KeyFits::Yes;
-                }
-            }
-            Err(error) => {
-                let mut causes = error.chain().filter_map(|cause| cause.downcast_ref());
-                match causes.next() {
-                    // It was opened to find that out.
-                    Some(OpenError::WrongType { .. }) => return KeyFits::Yes,
-                    Some(OpenError::NotAuthentic | OpenError::BackendNotConfigured { .. }) => fits = KeyFits::No,
-                    _ => {}
-                }
+        for opened in try_to_open(&(column.field)(), row).unwrap_or_default() {
+            match opened {
+                Ok(()) => return KeyFits::Yes,
+                Err(OpenError::NotAuthentic | OpenError::BackendNotConfigured { .. }) => fits = KeyFits::No,
+                // The value says nothing about the key.
+                Err(_) => {}
             }
         }
     }
 
     fits
+}
+
+/// What came of each ciphertext that a row has in a column.
+fn try_to_open(field: &Field, row: &Row) -> laravel::Result<Vec<Result<(), OpenError>>> {
+    let stored: Zeroizing<Option<String>> = Zeroizing::new(row.try_get(field.column)?);
+    let Some(text) = stored.as_deref() else {
+        return Ok(Vec::new());
+    };
+
+    field.try_to_open(text, &aad_of(field, row)?)
+}
+
+/// The bytes that tie the value of a column to its row.
+fn aad_of(field: &Field, row: &Row) -> laravel::Result<Vec<u8>> {
+    let index = row.column_names().iter().position(|name| *name == field.column);
+
+    field.aad_of(row, index.expect("the query selects the column"))
 }
 
 /// What a row needs.

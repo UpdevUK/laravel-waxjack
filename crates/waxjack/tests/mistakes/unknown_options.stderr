@@ -4,7 +4,7 @@ error: expected `table = ".."`, `blind_indexes = ".."`, `own_hooks` or `shared_w
 6 | #[waxjack(tabel = "members")]
   |           ^^^^^
 
-error: expected `column = ".."`, `bind = ".."`, `bind(..)`, `aad = ".."` or `literal = ".."`
+error: expected `column = ".."`, `bind = ".."`, `bind(..)`, `aad = ".."`, `literal = ".."`, `leaves(..)`, `clear(..)` or `strict`
   --> tests/mistakes/unknown_options.rs:10:17
    |
 10 |     #[encrypted(colum = "mail")]

@@ -1,7 +1,10 @@
 use std::collections::HashSet;
 use std::sync::{Mutex, PoisonError};
 
+use serde_json::Value;
+
 use crate::column::Field;
+use crate::engine::SealError;
 use crate::index::Bytes;
 use crate::{WaxjackConfig, engine};
 
@@ -20,6 +23,10 @@ pub trait Plaintext: Clone + PartialEq + Send + Sync + 'static + Closed {
     #[doc(hidden)]
     const NAME: &'static str;
 
+    /// Whether this is a JSON document.
+    #[doc(hidden)]
+    const IS_JSON: bool = false;
+
     /// The bytes to encrypt.
     #[doc(hidden)]
     fn to_bytes(&self) -> laravel::Result<Bytes>;
@@ -34,6 +41,17 @@ pub trait Plaintext: Clone + PartialEq + Send + Sync + 'static + Closed {
     /// Overwrites the value in memory, as far as the type allows.
     #[doc(hidden)]
     fn wipe(&mut self);
+
+    /// The document, for a column that encrypts some of its keys.
+    #[doc(hidden)]
+    fn to_document(&self) -> laravel::Result<Value> {
+        Err(SealError::Unrepresentable.into())
+    }
+
+    #[doc(hidden)]
+    fn from_document(_: Value) -> laravel::Result<Self> {
+        Err(engine::OpenError::WrongType { expected: Self::NAME }.into())
+    }
 }
 
 /// Keeps other crates from implementing a trait, so that it can still get more methods.
@@ -161,6 +179,7 @@ mod tests {
                 table: "members",
                 column: "mail",
             },
+            json: None,
             binding: Binding::None,
             sources: &[],
         };

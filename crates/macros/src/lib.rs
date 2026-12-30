@@ -6,6 +6,7 @@ use syn::{DeriveInput, parse_macro_input};
 mod bind;
 mod expand;
 mod index;
+mod leaves;
 mod parse;
 
 /// Makes the encrypted columns of a model work. The documentation is in `laravel-waxjack`.

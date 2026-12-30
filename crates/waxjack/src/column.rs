@@ -7,6 +7,7 @@ use zeroize::Zeroize;
 
 use crate::bound::Tie;
 use crate::engine::{Binding, OpenError, Place};
+use crate::json::{JsonMap, Unencrypted};
 use crate::{Plaintext, key_ring, plaintext};
 
 /// One encrypted column of a model. `#[derive(Waxjack)]` declares a type for each, such as `UserEmail`.
@@ -30,6 +31,8 @@ pub struct Field {
     pub column: &'static str,
     /// The names that the keys depend on. They stay the same when the table or column gets another name.
     pub place: Place<'static>,
+    /// Which keys of a JSON document are encrypted. `None` if the whole value is.
+    pub json: Option<JsonMap>,
     /// What ties its values to their row.
     pub binding: Binding,
     /// The columns of the binding, in the same order.
@@ -132,7 +135,7 @@ pub(crate) struct Opened<T> {
 /// What a row holds for an encrypted column.
 pub(crate) enum Read<T> {
     Ciphertext(String, Tie),
-    /// It isn't encrypted yet, and `WAXJACK_PLAINTEXT_COLUMNS` lists the column.
+    /// It isn't encrypted yet, at least not all of it, and `WAXJACK_PLAINTEXT_COLUMNS` lists the column.
     Plaintext(T, Tie),
 }
 
@@ -206,24 +209,55 @@ impl Field {
     }
 
     fn seal_with<T: Plaintext>(&self, value: &T, aad: &[u8]) -> laravel::Result<String> {
-        Ok(key_ring()?.seal(self.place, aad, &value.to_bytes()?)?)
+        let ring = key_ring()?;
+
+        match &self.json {
+            Some(map) => map.seal(&ring, self.place, aad, value.to_document()?),
+            None => Ok(ring.seal(self.place, aad, &value.to_bytes()?)?),
+        }
     }
 
     /// Reads what a row holds for this column.
     pub(crate) fn read<T: Plaintext>(&self, row: &Row, index: usize) -> laravel::Result<Read<T>> {
         let mut text = self.text(row, index)?;
-        let is_plaintext = !key_ring()?.is_ciphertext(&text) && plaintext::is_allowed(self);
-        let Some(value) = is_plaintext.then(|| T::from_text(&text)).flatten() else {
+        let tie = match self.unencrypted(&text)? {
+            Unencrypted::Everything => Tie::of_plaintext(self, row, index)?,
+            Unencrypted::Something => Tie::of_row(self, row, index)?,
+            Unencrypted::Nothing => return Ok(Read::Ciphertext(text, Tie::of_row(self, row, index)?)),
+        };
+        let value = if self.json.is_some() {
+            self.open(&text, tie.aad())?.value
+        } else if let Some(value) = T::from_text(&text) {
+            value
+        } else {
             return Ok(Read::Ciphertext(text, Tie::of_row(self, row, index)?));
         };
         text.zeroize();
 
-        Ok(Read::Plaintext(value, Tie::of_plaintext(self, row, index)?))
+        Ok(Read::Plaintext(value, tie))
     }
 
     fn text(&self, row: &Row, index: usize) -> laravel::Result<String> {
         String::decode(row, index)
             .with_context(|| format!("can't read {}: an encrypted column must be a text column", self.name()))
+    }
+
+    /// How much of a stored value may be read as plaintext, because `WAXJACK_PLAINTEXT_COLUMNS` lists the column.
+    fn unencrypted(&self, text: &str) -> laravel::Result<Unencrypted> {
+        let ring = key_ring()?;
+        let found = match &self.json {
+            Some(map) => map
+                .unencrypted(&ring, text)
+                .with_context(|| format!("can't read {}", self.name()))?,
+            None if ring.is_ciphertext(text) => Unencrypted::Nothing,
+            None => Unencrypted::Everything,
+        };
+
+        Ok(if found != Unencrypted::Nothing && plaintext::is_allowed(self) {
+            found
+        } else {
+            Unencrypted::Nothing
+        })
     }
 
     pub(crate) fn open<T: Plaintext>(&self, text: &str, aad: &[u8]) -> laravel::Result<Opened<T>> {
@@ -247,7 +281,17 @@ impl Field {
     }
 
     fn open_with<T: Plaintext>(&self, text: &str, aad: &[u8]) -> laravel::Result<Opened<T>> {
-        match key_ring()?.open(self.place, aad, text) {
+        let ring = key_ring()?;
+        if let Some(map) = &self.json {
+            let (document, is_current) = map.open(&ring, self.place, aad, text, || plaintext::is_allowed(self))?;
+
+            return Ok(Opened {
+                value: T::from_document(document)?,
+                is_current,
+            });
+        }
+
+        match ring.open(self.place, aad, text) {
             Ok(opened) => Ok(Opened {
                 value: T::from_bytes(&opened.bytes)?,
                 is_current: opened.current,

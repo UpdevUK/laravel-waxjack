@@ -17,7 +17,7 @@ use crate::{ColumnSpec, Plaintext};
 /// The second parameter is a name of your choice, one for each column. [`derive@crate::Waxjack`] declares it.
 ///
 /// The database column must be a text column, such as `table.text("email")`, whatever the type of the value is. The
-/// ciphertext is longer than the value.
+/// ciphertext is longer than the value. Only a JSON document with some encrypted keys can be in a JSON column.
 ///
 /// A row with a value that can't be decrypted isn't read. The error names the column, and an
 /// [`OpenError`](crate::engine::OpenError) in its chain has the reason. Use [`Sealed`] where the other rows and columns
@@ -404,6 +404,7 @@ mod tests {
                 table: "users",
                 column: "email",
             },
+            json: None,
             binding: Binding::None,
             sources: &[],
         };

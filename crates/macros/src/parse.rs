@@ -12,6 +12,7 @@ use syn::{
 
 use crate::bind::{self, Binding};
 use crate::index::Index;
+use crate::leaves::{self, Keys};
 
 pub(crate) struct Model<'a> {
     pub(crate) ident: &'a Ident,
@@ -48,6 +49,8 @@ pub(crate) struct Column<'a> {
 pub(crate) struct ColumnOptions {
     pub(crate) column: Option<LitStr>,
     pub(crate) binding: Binding,
+    /// The encrypted keys of a JSON column, if not all of it is encrypted.
+    pub(crate) keys: Option<Keys>,
 }
 
 impl<'a> Model<'a> {
@@ -286,19 +289,24 @@ impl ColumnOptions {
     fn parse(attributes: &[Attribute]) -> Result<Self> {
         let mut column = None;
         let mut binding = bind::Options::default();
+        let mut keys = leaves::Options::default();
         each_option(attributes, "encrypted", |meta| {
             if meta.path.is_ident("column") {
                 return set_text(&mut column, &meta);
             }
-            let message =
-                "expected `column = \"..\"`, `bind = \"..\"`, `bind(..)`, `aad = \"..\"` or `literal = \"..\"`";
+            let message = "expected `column = \"..\"`, `bind = \"..\"`, `bind(..)`, `aad = \"..\"`, `literal = \"..\"`, \
+                           `leaves(..)`, `clear(..)` or `strict`";
 
-            binding.read(&meta).unwrap_or_else(|| Err(meta.error(message)))
+            binding
+                .read(&meta)
+                .or_else(|| keys.read(&meta))
+                .unwrap_or_else(|| Err(meta.error(message)))
         })?;
 
         Ok(Self {
             column,
             binding: binding.finish()?,
+            keys: keys.finish()?,
         })
     }
 }

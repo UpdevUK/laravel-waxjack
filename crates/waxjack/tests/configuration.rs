@@ -125,6 +125,24 @@ fn the_settings_come_from_the_environment() {
     assert_eq!(config.retired_prefixes, ["kms1:"]);
 }
 
+/// `docs/from-php.md` says so. Someone who copies them has to see that the key is missing, and not get values with
+/// another one.
+#[test]
+fn the_names_of_the_php_package_have_no_effect() {
+    let app = configure([
+        ("CIPHERSWEET_KEY", KEY),
+        ("CIPHERSWEET_BACKEND", "boring"),
+        ("CIPHERSWEET_PROVIDER", "random"),
+        ("CIPHERSWEET_FILE_PATH", "/run/secrets/key"),
+    ])
+    .create();
+    let config = app.config().section::<WaxjackConfig>();
+
+    assert_eq!((&config.key, &config.file_path), (&None, &None));
+    assert_eq!(config.backend, BackendName::Nacl);
+    assert_eq!(config.provider, ProviderName::String);
+}
+
 #[tokio::test]
 async fn unknown_names_stop_the_application() {
     let cases = [
@@ -155,6 +173,11 @@ async fn without_a_usable_key_the_application_starts_and_reports_it() {
     let cases = [
         (configure([]), "`WAXJACK_KEY` isn't set"),
         (configure([("WAXJACK_KEY", "")]), "`WAXJACK_KEY` isn't set"),
+        // A new key couldn't read what PHP has encrypted.
+        (
+            configure([("CIPHERSWEET_KEY", KEY)]),
+            "don't make a new key: set `WAXJACK_KEY` to the value of `CIPHERSWEET_KEY`",
+        ),
         (configure([("WAXJACK_KEY", "too-short")]), "`WAXJACK_KEY` can't be used"),
     ];
     for (application, expected) in cases {

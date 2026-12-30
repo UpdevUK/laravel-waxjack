@@ -6,8 +6,7 @@ use std::{fmt, mem};
 use laravel::db::{Decode, Nullable, Row, Value};
 
 use crate::bound::{Tie, Unsealed};
-use crate::column::Opened;
-use crate::engine::Plaintext as _;
+use crate::column::{Opened, Read};
 use crate::{ColumnSpec, Plaintext};
 
 /// The value of an encrypted column. It is decrypted when its row is read, and encrypted when it's set.
@@ -25,7 +24,7 @@ use crate::{ColumnSpec, Plaintext};
 /// matter more.
 ///
 /// The value can't be displayed or serialized, so it doesn't get into a page or a log by accident. It is overwritten in
-/// memory when it's dropped. Copies that you make aren't.
+/// memory when it's dropped, unless it's a JSON document. Copies that you make aren't.
 pub struct Ciphered<T: Plaintext, S> {
     value: T,
     ciphertext: String,
@@ -116,18 +115,17 @@ impl<T: Plaintext, S: ColumnSpec<Value = T>> Ciphered<T, S> {
 
 impl<T: Plaintext, S: ColumnSpec<Value = T>> Decode for Ciphered<T, S> {
     fn decode(row: &Row, index: usize) -> laravel::Result<Self> {
-        let mut ciphertext = S::FIELD.text(row, index)?;
-        // It's encrypted here, so that a copy of the value can't bring the plaintext to another row.
-        if let Some(value) = S::FIELD.plaintext(&ciphertext)? {
-            ciphertext.wipe();
-            let mut ciphered = Self::seal_with(value, Tie::of_plaintext(&S::FIELD, row, index)?)?;
-            ciphered.is_current = false;
-            ciphered.is_plaintext = true;
+        match S::FIELD.read(row, index)? {
+            Read::Ciphertext(ciphertext, tie) => Self::open(ciphertext, tie),
+            // It's encrypted here, so that a copy of the value can't bring the plaintext to another row.
+            Read::Plaintext(value, tie) => {
+                let mut ciphered = Self::seal_with(value, tie)?;
+                ciphered.is_current = false;
+                ciphered.is_plaintext = true;
 
-            return Ok(ciphered);
+                Ok(ciphered)
+            }
         }
-
-        Self::open(ciphertext, Tie::of_row(&S::FIELD, row, index)?)
     }
 }
 
@@ -277,21 +275,20 @@ impl<T: Plaintext, S> From<Ciphered<T, S>> for Sealed<T, S> {
 
 impl<T: Plaintext, S: ColumnSpec<Value = T>> Decode for Sealed<T, S> {
     fn decode(row: &Row, index: usize) -> laravel::Result<Self> {
-        let mut ciphertext = S::FIELD.text(row, index)?;
-        // As in `Ciphered`.
-        if let Some(value) = S::FIELD.plaintext(&ciphertext)? {
-            ciphertext.wipe();
-            let mut sealed = Self::seal_with(value, Tie::of_plaintext(&S::FIELD, row, index)?)?;
-            sealed.is_plaintext = true;
+        Ok(match S::FIELD.read(row, index)? {
+            Read::Ciphertext(ciphertext, tie) => Self {
+                ciphertext,
+                is_plaintext: false,
+                tie,
+                column: PhantomData,
+            },
+            // As in `Ciphered`.
+            Read::Plaintext(value, tie) => {
+                let mut sealed = Self::seal_with(value, tie)?;
+                sealed.is_plaintext = true;
 
-            return Ok(sealed);
-        }
-
-        Ok(Self {
-            ciphertext,
-            is_plaintext: false,
-            tie: Tie::of_row(&S::FIELD, row, index)?,
-            column: PhantomData,
+                sealed
+            }
         })
     }
 }
@@ -359,11 +356,10 @@ encrypted_column!(Sealed<T, S>);
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use zeroize::Zeroizing;
-
     use super::*;
     use crate::column::Field;
-    use crate::engine::{self, Binding, OpenError, Place, SealError};
+    use crate::engine::{Binding, Place, SealError};
+    use crate::index::Bytes;
     use crate::plaintext::Closed;
     use crate::support;
 
@@ -373,25 +369,23 @@ mod tests {
 
     static WIPED: AtomicUsize = AtomicUsize::new(0);
 
-    impl engine::Plaintext for Counted {
+    impl Closed for Counted {}
+
+    impl Plaintext for Counted {
         const NAME: &'static str = "value";
 
-        fn to_bytes(&self) -> Result<Zeroizing<Vec<u8>>, SealError> {
-            self.0.then(Zeroizing::default).ok_or(SealError::Unrepresentable)
+        fn to_bytes(&self) -> laravel::Result<Bytes> {
+            Ok(self.0.then(Bytes::default).ok_or(SealError::Unrepresentable)?)
         }
 
-        fn from_bytes(_: &[u8]) -> Result<Self, OpenError> {
+        fn from_bytes(_: &[u8]) -> laravel::Result<Self> {
             Ok(Self(true))
         }
 
         fn wipe(&mut self) {
             WIPED.fetch_add(1, Ordering::Relaxed);
         }
-    }
 
-    impl Closed for Counted {}
-
-    impl Plaintext for Counted {
         fn from_text(_: &str) -> Option<Self> {
             None
         }

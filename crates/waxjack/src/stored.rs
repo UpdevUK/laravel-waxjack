@@ -5,7 +5,6 @@ use zeroize::Zeroizing;
 
 use crate::bound::Tie;
 use crate::column::{Field, NoSource, SourceValue};
-use crate::engine;
 use crate::{Ciphered, ColumnSpec, Plaintext, Sealed};
 
 /// An encrypted column as a model holds it: [`Ciphered`], [`Sealed`], or an `Option` of one.
@@ -43,7 +42,7 @@ impl<T: Plaintext, S: ColumnSpec<Value = T>> Stored for Ciphered<T, S> {
     }
 
     fn plaintext(&self) -> laravel::Result<Option<Zeroizing<Vec<u8>>>> {
-        Ok(Some(engine::Plaintext::to_bytes(&**self)?))
+        Ok(Some((**self).to_bytes()?))
     }
 
     fn is_plaintext(&self) -> bool {

@@ -6,6 +6,7 @@ mod config;
 mod covered;
 mod fill;
 mod index;
+mod json;
 mod keys;
 mod lookup;
 mod model;

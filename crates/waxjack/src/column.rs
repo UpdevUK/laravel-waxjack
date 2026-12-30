@@ -1,8 +1,11 @@
 use std::fmt;
 
+use laravel::ErrorContext;
 use laravel::db::{Decode, Row};
 use thiserror::Error;
+use zeroize::Zeroize;
 
+use crate::bound::Tie;
 use crate::engine::{Binding, OpenError, Place};
 use crate::{Plaintext, key_ring, plaintext};
 
@@ -126,6 +129,13 @@ pub(crate) struct Opened<T> {
     pub(crate) is_current: bool,
 }
 
+/// What a row holds for an encrypted column.
+pub(crate) enum Read<T> {
+    Ciphertext(String, Tie),
+    /// It isn't encrypted yet, and `WAXJACK_PLAINTEXT_COLUMNS` lists the column.
+    Plaintext(T, Tie),
+}
+
 impl Field {
     pub(crate) const fn name(&self) -> ColumnName {
         ColumnName {
@@ -191,50 +201,62 @@ impl Field {
     }
 
     pub(crate) fn seal<T: Plaintext>(&self, value: &T, aad: &[u8]) -> laravel::Result<String> {
+        self.seal_with(value, aad)
+            .with_context(|| format!("can't save {}", self.name()))
+    }
+
+    fn seal_with<T: Plaintext>(&self, value: &T, aad: &[u8]) -> laravel::Result<String> {
         Ok(key_ring()?.seal(self.place, aad, &value.to_bytes()?)?)
     }
 
     /// Reads what a row holds for this column.
-    pub(crate) fn text(&self, row: &Row, index: usize) -> laravel::Result<String> {
-        String::decode(row, index).map_err(|error| {
-            error.context(format!(
-                "can't read {}: an encrypted column must be a text column",
-                self.name()
-            ))
-        })
+    pub(crate) fn read<T: Plaintext>(&self, row: &Row, index: usize) -> laravel::Result<Read<T>> {
+        let mut text = self.text(row, index)?;
+        let is_plaintext = !key_ring()?.is_ciphertext(&text) && plaintext::is_allowed(self);
+        let Some(value) = is_plaintext.then(|| T::from_text(&text)).flatten() else {
+            return Ok(Read::Ciphertext(text, Tie::of_row(self, row, index)?));
+        };
+        text.zeroize();
+
+        Ok(Read::Plaintext(value, Tie::of_plaintext(self, row, index)?))
     }
 
-    /// The value of a column that isn't encrypted yet, if `WAXJACK_PLAINTEXT_COLUMNS` lists it.
-    pub(crate) fn plaintext<T: Plaintext>(&self, text: &str) -> laravel::Result<Option<T>> {
-        let is_plaintext = !key_ring()?.is_ciphertext(text) && plaintext::is_allowed(self);
-
-        Ok(is_plaintext.then(|| T::from_text(text)).flatten())
+    fn text(&self, row: &Row, index: usize) -> laravel::Result<String> {
+        String::decode(row, index)
+            .with_context(|| format!("can't read {}: an encrypted column must be a text column", self.name()))
     }
 
     pub(crate) fn open<T: Plaintext>(&self, text: &str, aad: &[u8]) -> laravel::Result<Opened<T>> {
-        let opened = match key_ring()?.open(self.place, aad, text) {
-            Ok(opened) => T::from_bytes(&opened.bytes).map(|value| Opened {
-                value,
-                is_current: opened.current,
-            }),
-            Err(OpenError::NotCiphertext) if plaintext::is_allowed(self) => {
-                Err(OpenError::WrongType { expected: T::NAME })
-            }
-            Err(error) => Err(error),
-        };
-
-        opened.map_err(|source| {
-            if self.is_row_bound() && source == OpenError::NotAuthentic {
+        self.open_with(text, aad).map_err(|error| {
+            let is_elsewhere = error
+                .chain()
+                .any(|cause| cause.downcast_ref() == Some(&OpenError::NotAuthentic));
+            if self.is_row_bound() && is_elsewhere {
                 Elsewhere {
                     name: self.name(),
                     others: self.sources,
-                    source,
+                    source: OpenError::NotAuthentic,
                 }
                 .into()
+            } else if let Some(source) = error.downcast_ref::<OpenError>() {
+                self.unreadable(source.clone())
             } else {
-                self.unreadable(source)
+                error.context(format!("can't read {}", self.name()))
             }
         })
+    }
+
+    fn open_with<T: Plaintext>(&self, text: &str, aad: &[u8]) -> laravel::Result<Opened<T>> {
+        match key_ring()?.open(self.place, aad, text) {
+            Ok(opened) => Ok(Opened {
+                value: T::from_bytes(&opened.bytes)?,
+                is_current: opened.current,
+            }),
+            Err(OpenError::NotCiphertext) if plaintext::is_allowed(self) => {
+                Err(OpenError::WrongType { expected: T::NAME }.into())
+            }
+            Err(error) => Err(error.into()),
+        }
     }
 
     fn unreadable(&self, source: impl std::error::Error + Send + Sync + 'static) -> laravel::Error {

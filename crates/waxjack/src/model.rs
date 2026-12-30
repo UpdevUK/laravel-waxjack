@@ -89,6 +89,15 @@ impl Registration {
         }
     }
 
+    /// The model of the same table whose column says which tenant a row belongs to, if this one doesn't name it.
+    pub(crate) fn knows_tenant_of_rows(&self, default_connection: &str) -> Option<(&'static str, Source)> {
+        let connection = |model: &Self| model.connection.unwrap_or(default_connection);
+        let is_other = |other: &&Self| self.table == other.table && connection(self) == connection(other);
+        let mut others = inventory::iter::<Self>.into_iter().filter(is_other);
+
+        others.find_map(|other| Some((other.model, other.tenant?)))
+    }
+
     /// Whether the index rows of the two models can't be told apart if they are in the same database. MySQL doesn't tell
     /// `User` from `user`.
     fn names_index_rows_like(&self, other: &Self) -> bool {

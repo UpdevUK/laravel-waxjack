@@ -1,5 +1,7 @@
 //! Values that are bound to other columns of their row, so that they don't open after they are copied to another one.
 
+use std::fmt;
+
 use laravel::ErrorContext;
 use laravel::db::{Connection, Decode, FromRow, Row, Value, col};
 use laravel::model::{Changes, Column, Draft, KeySource, ModelKey};
@@ -189,12 +191,13 @@ pub trait Binds {
     /// The same for a value that somebody has typed. It's `None` if it's no value of this type.
     fn source_of_text(text: &str) -> Option<String>;
 
-    /// Such a value for a query that compares the column with it.
-    fn value_of_text(text: &str) -> Option<Value<'static>>;
+    /// The ways in which a database can hold such a value, for a query that looks for it. There is none if it's no value of
+    /// this type.
+    fn values_of_text(text: &str) -> Vec<Value<'static>>;
 }
 
 macro_rules! binds {
-    ($($type:ty)+) => {$(
+    ($values:ident: $($type:ty)+) => {$(
         impl Binds for $type {
             fn source(&self) -> laravel::Result<SourceValue> {
                 Ok(Some(self.to_string()))
@@ -204,14 +207,27 @@ macro_rules! binds {
                 text.parse::<Self>().ok().map(|value| value.to_string())
             }
 
-            fn value_of_text(text: &str) -> Option<Value<'static>> {
-                Some(text.parse::<Self>().ok()?.into())
+            fn values_of_text(text: &str) -> Vec<Value<'static>> {
+                text.parse::<Self>().map_or_else(|_| Vec::new(), $values)
             }
         }
     )+};
 }
 
-binds!(String i8 i16 i32 i64 u8 u16 u32 u64 usize Date Uuid Ulid);
+binds!(as_it_is: String i8 i16 i32 i64 u8 u16 u32 u64 usize Date);
+binds!(in_either_case: Uuid Ulid);
+
+fn as_it_is(value: impl Into<Value<'static>>) -> Vec<Value<'static>> {
+    vec![value.into()]
+}
+
+/// An id is the same one in capital letters, and the types read both, but a text column tells them apart. PostgreSQL's
+/// `uuid` takes texts too.
+fn in_either_case(id: impl fmt::Display) -> Vec<Value<'static>> {
+    let id = id.to_string();
+
+    vec![id.to_uppercase().into(), id.into()]
+}
 
 impl Binds for bool {
     /// As PHP gets it from MySQL and SQLite.
@@ -232,8 +248,10 @@ impl Binds for bool {
         }
     }
 
-    fn value_of_text(text: &str) -> Option<Value<'static>> {
-        Self::source_of_text(text).map(|value| (value == "1").into())
+    fn values_of_text(text: &str) -> Vec<Value<'static>> {
+        let value = Self::source_of_text(text);
+
+        value.map(|value| (value == "1").into()).into_iter().collect()
     }
 }
 
@@ -246,8 +264,8 @@ impl<C: Binds> Binds for Option<C> {
         C::source_of_text(text)
     }
 
-    fn value_of_text(text: &str) -> Option<Value<'static>> {
-        C::value_of_text(text)
+    fn values_of_text(text: &str) -> Vec<Value<'static>> {
+        C::values_of_text(text)
     }
 }
 
@@ -268,8 +286,8 @@ where
         Some(text.to_owned())
     }
 
-    fn value_of_text(text: &str) -> Option<Value<'static>> {
-        Some(text.to_owned().into())
+    fn values_of_text(text: &str) -> Vec<Value<'static>> {
+        vec![text.to_owned().into()]
     }
 }
 

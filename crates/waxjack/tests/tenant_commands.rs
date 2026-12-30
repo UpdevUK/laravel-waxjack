@@ -10,7 +10,7 @@ use std::time::Duration;
 use laravel::config::database::ConnectionConfig;
 use laravel::db::{self, Driver, Values, col, values};
 use laravel::model::model;
-use laravel::str::Uuid;
+use laravel::str::{Ulid, Uuid};
 use laravel::{Application, Enum};
 use laravel_waxjack::engine::{Boring, KeyRing, RootKey, Suite};
 use laravel_waxjack::{
@@ -72,6 +72,38 @@ things! {
     Owned OwnedText "owner" owner: Uuid;
     Sorted SortedText "kind" kind: Option<Kind>;
     Marked MarkedText "internal" internal: bool;
+}
+
+/// Its tenant is an id in a text column.
+#[model(hooks, table = "parcels")]
+#[derive(Waxjack)]
+#[waxjack(tenant = "sender")]
+pub struct Sent {
+    pub id: i64,
+    pub sender: Ulid,
+    #[serde(skip)]
+    #[blind_index(text_index(fast))]
+    pub text: Ciphered<String, SentText>,
+}
+
+#[model(hooks, table = "parcels")]
+#[derive(Waxjack)]
+#[waxjack(tenant = "receiver")]
+pub struct Received {
+    pub id: i64,
+    pub receiver: Uuid,
+    #[serde(skip)]
+    #[blind_index(text_index(fast))]
+    pub text: Ciphered<String, ReceivedText>,
+}
+
+/// Forgets to say whose the rows are.
+#[model(hooks, table = "patients")]
+#[derive(Waxjack)]
+pub struct Visitor {
+    pub id: i64,
+    #[serde(skip)]
+    pub name: Ciphered<String, VisitorName>,
 }
 
 #[derive(Enum, Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
@@ -192,6 +224,7 @@ on_each_database! {
     old_index_rows_of_other_tenants_are_kept
     a_missing_tenant_column_stops_the_run
     a_tenant_can_have_any_type_that_a_value_can_be_bound_to
+    an_id_in_capital_letters_is_the_same_tenant
     a_row_that_goes_to_another_tenant_meanwhile_is_left_alone
 }
 
@@ -283,7 +316,7 @@ async fn rows_without_a_tenant_are_reported() -> laravel::Result<()> {
     for command in ["encrypt", "check"] {
         let text = run(&format!("{command} Patient --tenant=north"), 1).await;
         assert!(
-            text.contains("`Patient`: left out 2 rows of no tenant, because the column for it is NULL there"),
+            text.contains("`Patient`: left out 2 rows of no tenant, because the column for it is NULL or empty there"),
             "{text}"
         );
         assert!(!text.contains("is encrypted with the current key"), "{text}");
@@ -295,6 +328,12 @@ async fn rows_without_a_tenant_are_reported() -> laravel::Result<()> {
     db::table("patients")
         .filter(col("id").eq(3))
         .update(values! { clinic: "south" })
+        .await?;
+    let text = run("check Patient --tenant=north", 1).await;
+    assert!(text.contains("`Patient`: left out 1 row of no tenant"), "{text}");
+    db::table("patients")
+        .filter(col("id").eq(2))
+        .update(values! { clinic: "" })
         .await?;
     let text = run("check Patient --tenant=north", 1).await;
     assert!(text.contains("`Patient`: left out 1 row of no tenant"), "{text}");
@@ -333,6 +372,16 @@ async fn a_whole_table_can_belong_to_a_tenant() -> laravel::Result<()> {
 
     let text = run("encrypt Letter --tenant=north", 2).await;
     assert!(text.contains("add `--whole-table`"), "{text}");
+    let text = run("encrypt Visitor --tenant=north --whole-table", 2).await;
+    assert!(
+        text.contains("`Patient` says that the column `clinic` of `patients` names the tenant of a row"),
+        "{text}"
+    );
+    assert!(
+        text.contains("put `#[waxjack(tenant = \"clinic\")]` on `Visitor` too"),
+        "{text}"
+    );
+    assert!(stored().await?.iter().all(|(_, _, name)| !name.starts_with("brng:")));
     // A column that says whose the rows are still counts.
     let text = run("encrypt Letter Patient --tenant=north --whole-table", 0).await;
     assert!(
@@ -344,7 +393,15 @@ async fn a_whole_table_can_belong_to_a_tenant() -> laravel::Result<()> {
     assert_eq!(stored().await?[1].2, "Bob");
     run("check Letter --tenant=north --whole-table", 0).await;
     let text = run("check Letter --tenant=south --whole-table", 1).await;
-    assert!(text.contains("no configured key opens any"), "{text}");
+    assert!(
+        text.contains("no configured key of tenant `south` opens any of the encrypted values"),
+        "{text}"
+    );
+    assert!(
+        text.contains("let the `TenantKeyProvider` return the old one as a previous key of this tenant"),
+        "{text}"
+    );
+    assert!(!text.contains("WAXJACK_PREVIOUS_KEYS"), "{text}");
     Ok(())
 }
 
@@ -358,7 +415,10 @@ async fn a_key_of_another_tenant_is_noticed() -> laravel::Result<()> {
     let before = (stored().await?, index_rows().await?);
 
     let text = run("encrypt Patient --tenant=south", 1).await;
-    assert!(text.contains("no configured key opens any"), "{text}");
+    assert!(
+        text.contains("If the rows belong to another tenant, because a query has given them to this one"),
+        "{text}"
+    );
     assert!(text.contains("Nothing was changed."), "{text}");
     assert_eq!((stored().await?, index_rows().await?), before);
 
@@ -396,6 +456,18 @@ async fn a_tenant_is_not_mixed_up_with_one_in_other_case() -> laravel::Result<()
     assert!(rows[0].2.starts_with("brng:"));
     assert_eq!(rows[1].2, "Bob");
     assert_eq!(index_rows().await?.len(), 1);
+
+    // The rows of the first one say nothing about the keys of the second.
+    let others: Vec<_> = (0..60).map(|_| ("north", &*rows[0].2)).collect();
+    let others: Vec<Values> = others
+        .into_iter()
+        .map(|(clinic, name)| values! { clinic: clinic, name: name })
+        .collect();
+    db::table("patients").insert(others).await?;
+    let text = run("encrypt Patient --tenant=North", u8::from(is_same)).await;
+    assert!(!text.contains("Nothing was changed"), "{text}");
+    assert_eq!(readable("North").await.is_ok(), !is_same);
+    assert!(stored().await?[1].2.starts_with("brng:"));
     Ok(())
 }
 
@@ -488,6 +560,66 @@ async fn a_tenant_can_have_any_type_that_a_value_can_be_bound_to() -> laravel::R
     ] {
         let text = run(&format!("encrypt {model} --tenant={tenant}"), 2).await;
         assert!(text.contains(&format!("There it would be `{written}`")), "{text}");
+    }
+    Ok(())
+}
+
+/// PHP or an import can have written them like this, and the models read both spellings.
+async fn an_id_in_capital_letters_is_the_same_tenant() -> laravel::Result<()> {
+    let connection = db::default_connection()?;
+    connection
+        .schema()
+        .create("parcels", |table| {
+            table.id();
+            table.string("sender");
+            table.string("receiver");
+            table.text("text");
+        })
+        .await?;
+    connection
+        .schema()
+        .create("blind_indexes", |table| blind_indexes(table, KeyType::Integer))
+        .await?;
+    let ulid = "01arz3ndektsv4rrffq69g5fav";
+    let uuid = Uuid::from_u128(0xa1).to_string();
+    let rows: Vec<_> = [
+        (ulid.to_owned(), uuid.clone()),
+        (ulid.to_uppercase(), uuid.to_uppercase()),
+        (ulid.replace("01arz", "01brz"), Uuid::from_u128(0xb2).to_string()),
+    ]
+    .map(|(sender, receiver)| values! { sender: sender, receiver: receiver, text: "Hello" })
+    .into();
+
+    for (model, tenant) in [("Sent", ulid), ("Received", &uuid)] {
+        db::table("parcels").delete().await?;
+        db::table("parcels").insert(rows.clone()).await?;
+        db::table("blind_indexes").delete().await?;
+        let ids: Vec<i64> = db::table("parcels").order_by(col("id")).pluck("id").await?;
+        let old: Vec<_> = ids
+            .iter()
+            .map(|id| {
+                values! {
+                    indexable_type: "letter", indexable_id: id, name: "text_index", value: "0123", source: None::<String>,
+                }
+            })
+            .collect();
+        db::table("blind_indexes").insert(old).await?;
+
+        let text = run(&format!("check {model} --tenant={tenant}"), 1).await;
+        assert!(
+            text.contains(&format!("`{model}`: 2 rows, 2 values not encrypted")),
+            "{text}"
+        );
+        let text = run(&format!("encrypt {model} --tenant={tenant} --prune-morph=letter"), 0).await;
+        assert!(
+            text.contains(&format!("`{model}`: 2 rows, 2 values encrypted")),
+            "{text}"
+        );
+        assert!(text.contains("deleted 2 index rows of `letter`"), "{text}");
+        run(&format!("check {model} --tenant={tenant}"), 0).await;
+        let texts: Vec<String> = db::table("parcels").order_by(col("id")).pluck("text").await?;
+        assert!(texts[0].starts_with("brng:") && texts[1].starts_with("brng:"));
+        assert_eq!(texts[2], "Hello");
     }
     Ok(())
 }

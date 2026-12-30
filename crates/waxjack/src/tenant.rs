@@ -4,7 +4,7 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-use laravel::db::{Builder, Connection, FromRow, Row, Value, col};
+use laravel::db::{self, Builder, Condition, Connection, FromRow, Row, Value, col};
 use laravel::model::{Changes, Column, Draft};
 use thiserror::Error;
 
@@ -166,7 +166,7 @@ struct Active {
 /// | `MultiTenantAwareProviderInterface::getTenant` | [`TenantKeyProvider::load`](crate::TenantKeyProvider::load) |
 /// | `setActiveTenant`, for the whole process | `for_tenant`, for one piece of work |
 /// | `getTenantFromRow`, which makes a decrypted row change the active tenant | a scope for each row, as above |
-/// | `injectTenantMetadata`, which can put the tenant into the row | set the column yourself, or in a `creating` hook |
+/// | `injectTenantMetadata`, which can put the tenant into the row | a `creating` hook with [`active_tenant`], or set the column in each `create!` |
 /// | `StaticBlindIndexKeyProviderInterface` | [`KeyRing::with_index_keys_of`] |
 ///
 /// PHP uses the tenant's key with every backend. Only `isMultiTenantSupported()` tells that `nacl` isn't meant for it. Here
@@ -183,6 +183,43 @@ pub async fn for_tenant<T>(
     let ring = keys::load_for_tenant(&tenant).await?;
 
     ACTIVE.scope(Active { tenant, ring }, async { work.await }).await
+}
+
+/// The tenant whose keys are active here, as [`for_tenant`] got it. It's `None` outside such a scope.
+///
+/// A `creating` hook can use it to say whose a new row is, so that no `create!` has to:
+///
+/// ```
+/// use laravel::model::{Changes, Draft, Hooks, model};
+/// use laravel_waxjack::{Ciphered, Waxjack, active_tenant, before_create, before_update};
+///
+/// #[model(hooks)]
+/// #[derive(Waxjack)]
+/// #[waxjack(tenant = "clinic", own_hooks)]
+/// pub struct Patient {
+///     pub id: i64,
+///     pub clinic: String,
+///     #[serde(skip)]
+///     pub name: Ciphered<String, PatientName>,
+/// }
+///
+/// impl Hooks for Patient {
+///     async fn creating(draft: &mut Draft<Self>) -> laravel::Result<()> {
+///         if draft.get(Self::clinic).is_none()
+///             && let Some(clinic) = active_tenant()
+///         {
+///             draft.set(Self::clinic, clinic.to_string());
+///         }
+///         before_create(draft)
+///     }
+///
+///     async fn updating(&mut self, changes: &Changes<Self>) -> laravel::Result<()> {
+///         before_update(self, changes).await
+///     }
+/// }
+/// ```
+pub fn active_tenant() -> Option<Arc<str>> {
+    active().ok()
 }
 
 /// The keys of the active tenant.
@@ -237,23 +274,37 @@ pub(crate) fn column<M: Waxjack>() -> Option<&'static str> {
     M::TENANT.map(|tenant| tenant.source.column)
 }
 
-/// The model's tenant column and the value that it has in the rows of the active tenant.
-pub(crate) fn own_value<M: Waxjack>() -> laravel::Result<Option<(&'static str, Value<'static>)>> {
+/// The model's tenant column and what the rows of the active tenant can have there.
+pub(crate) fn own_values<M: Waxjack>() -> laravel::Result<Option<(&'static str, Vec<Value<'static>>)>> {
     let Some(TenantColumn { source, .. }) = M::TENANT else {
         return Ok(None);
     };
     let tenant = active()?;
-    let value = (source.value)(&tenant)
-        .ok_or_else(|| laravel::Error::msg(format!("no row can have `{tenant}` in the column `{}`", source.column)))?;
+    let values = (source.values)(&tenant);
+    if values.is_empty() {
+        let column = source.column;
+        return Err(laravel::Error::msg(format!(
+            "no row can have `{tenant}` in the column `{column}`"
+        )));
+    }
 
-    Ok(Some((source.column, value)))
+    Ok(Some((source.column, values)))
 }
 
 /// Leaves only the active tenant's rows in a query for the model's table, if a column says whose they are.
 pub(crate) fn own_rows<M: Waxjack>(rows: Builder) -> laravel::Result<Builder> {
-    Ok(match own_value::<M>()? {
-        Some((column, value)) => rows.filter(col(column).eq(value)),
+    Ok(match own_values::<M>()? {
+        Some((column, values)) => rows.filter(col(column).is_in(values)),
         None => rows,
+    })
+}
+
+/// The condition that a row can belong to no tenant, if the model has a column that should say to which.
+pub(crate) fn of_nobody<M: Waxjack>() -> Option<Condition> {
+    M::TENANT.map(|TenantColumn { source, .. }| {
+        let column = col(source.column);
+        // An empty text names no tenant. A column of another type can't have it, and a query mustn't ask it.
+        db::any([column.clone().is_null(), column.is_in((source.values)(""))])
     })
 }
 

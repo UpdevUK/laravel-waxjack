@@ -16,9 +16,10 @@ use thiserror::Error;
 use self::pass::{End, Options, Report};
 use self::prune::Pruned;
 use self::repairs::{Mistake, Repairs};
+use crate::column::Source;
 use crate::engine::{KeyRing, RootKey};
 use crate::model::Registration;
-use crate::{ProviderName, WaxjackConfig, for_tenant, key_ring};
+use crate::{ProviderName, WaxjackConfig, active_tenant, for_tenant, key_ring};
 
 pub use self::row::AnyColumn;
 #[cfg(test)]
@@ -73,8 +74,8 @@ async fn encrypt(
     /// The tenant whose rows are encrypted, if each tenant has keys of its own.
     #[arg(long, value_name = "TENANT")]
     tenant: Option<String>,
-    /// All rows of a table belong to this tenant, also if its model has no column that says so. This is for tenants with a
-    /// database of their own.
+    /// Also take a table whose model has no column that says which tenant a row belongs to. All of its rows get the keys
+    /// of this tenant, so this is for tenants with a database of their own.
     #[arg(long, requires = "tenant")]
     whole_table: bool,
     console: &mut Console,
@@ -168,8 +169,8 @@ async fn check(
     /// The tenant whose rows are checked, if each tenant has keys of its own.
     #[arg(long, value_name = "TENANT")]
     tenant: Option<String>,
-    /// All rows of a table belong to this tenant, also if its model has no column that says so. This is for tenants with a
-    /// database of their own.
+    /// Also take a table whose model has no column that says which tenant a row belongs to. All of its rows get the keys
+    /// of this tenant, so this is for tenants with a database of their own.
     #[arg(long, requires = "tenant")]
     whole_table: bool,
     console: &mut Console,
@@ -295,10 +296,16 @@ impl Scope {
 /// Fails if nothing says which rows of a model belong to the tenant, or if none can.
 fn check_tenant(tenant: &str, model: Model, has_whole_tables: bool) -> Result<(), Misuse> {
     let Some(column) = model.tenant else {
-        return if has_whole_tables {
-            Ok(())
-        } else {
-            Err(Misuse::WhoseRows(model.model))
+        let default_connection = &laravel::config().database.default;
+        return match model.knows_tenant_of_rows(default_connection) {
+            Some((other, Source { column, .. })) => Err(Misuse::NoTenantColumn {
+                model: model.model,
+                table: model.table,
+                other,
+                column,
+            }),
+            None if has_whole_tables => Ok(()),
+            None => Err(Misuse::WhoseRows(model.model)),
         };
     };
     let written = (column.of_text)(tenant);
@@ -346,6 +353,17 @@ enum Misuse {
          `#[waxjack(tenant = \"..\")]`. If all rows do, add `--whole-table`. Otherwise name the models that this is about"
     )]
     WhoseRows(&'static str),
+    #[error(
+        "`{other}` says that the column `{column}` of `{table}` names the tenant of a row, and `{model}` has the same table. \
+         So put `#[waxjack(tenant = \"{column}\")]` on `{model}` too, or rows of other tenants would get the keys of \
+         this one"
+    )]
+    NoTenantColumn {
+        model: &'static str,
+        table: &'static str,
+        other: &'static str,
+        column: &'static str,
+    },
     #[error(
         "no row of `{model}` can belong to `{tenant}`, because its column `{column}` can't have this value{written}"
     )]
@@ -448,6 +466,30 @@ fn check_repairs(repairs: &Repairs, models: &[Model], ring: &KeyRing) -> Result<
     Ok(repairs.check(models[0].model, &fields, &ring.prefixes())?)
 }
 
+/// What to do if no key fits.
+fn wrong_key() -> String {
+    let config = laravel::config();
+    let (whose, add_old_one) = match active_tenant() {
+        Some(tenant) => (
+            format!(" of tenant `{tenant}`"),
+            "let the `TenantKeyProvider` return the old one as a previous key of this tenant. If the rows belong to \
+             another tenant, because a query has given them to this one or because the whole table does, they need the \
+             keys of that one",
+        ),
+        None if config.section::<WaxjackConfig>().provider == ProviderName::Custom => (
+            String::new(),
+            "let the `KeyProvider` return the old one as a previous key",
+        ),
+        None => (String::new(), "add the old one to `WAXJACK_PREVIOUS_KEYS`"),
+    };
+
+    format!(
+        "no configured key{whose} opens any of the encrypted values that were tried, so the key is probably wrong. If it \
+         was replaced, {add_old_one}. If the table had another name, if its values weren't bound to their rows, or if a \
+         query has changed a column that they are bound to, see `waxjack:encrypt --help`"
+    )
+}
+
 /// Whether nothing stands in the way of a run. If something does, it says what.
 async fn is_ready(models: &[Model], repairs: &Repairs, console: &mut Console) -> laravel::Result<bool> {
     let mut is_ready = true;
@@ -455,18 +497,13 @@ async fn is_ready(models: &[Model], repairs: &Repairs, console: &mut Console) ->
         let mut obstacles = model.operations.obstacles().await?;
         // Without the columns there is nothing to try the key on.
         if obstacles.is_empty() && model.operations.has_wrong_key(repairs).await? {
-            obstacles.push(
-                if repairs.has_contexts() {
-                    "no configured key opens any of the encrypted values, also not in the way that the options say. Look \
+            obstacles.push(if repairs.has_contexts() {
+                "no configured key opens any of the encrypted values, also not in the way that the options say. Look \
                      for a mistake in them, and in the keys"
-                } else {
-                    "no configured key opens any of the encrypted values that were tried, so the key is probably wrong. \
-                     If it was replaced, add the old one to `WAXJACK_PREVIOUS_KEYS`. If the table had another name, \
-                     if its values weren't bound to their rows, or if a query has changed a column that they are bound \
-                     to, see `waxjack:encrypt --help`"
-                }
-                .to_owned(),
-            );
+                    .to_owned()
+            } else {
+                wrong_key()
+            });
         }
         for obstacle in obstacles {
             console.error(format!("`{}`: {obstacle}.", model.model));
@@ -539,7 +576,7 @@ async fn run(
         let rows = model.operations.without_tenant().await?;
         if rows > 0 {
             console.warn(format!(
-                "`{}`: left out {} of no tenant, because the column for it is NULL there",
+                "`{}`: left out {} of no tenant, because the column for it is NULL or empty there",
                 model.model,
                 count(rows, "row")
             ));

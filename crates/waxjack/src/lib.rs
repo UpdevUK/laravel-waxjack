@@ -518,7 +518,7 @@ pub use rules::{EncryptedExists, EncryptedUnique};
 pub use schema::{KeyType, add_source, blind_indexes, is_ciphertext, is_ciphertext_of};
 pub use search::{BlindCondition, BlindIndex, Checked, Exact, IndexKind, SearchValue};
 pub use sync::{IntoSync, sync};
-pub use tenant::for_tenant;
+pub use tenant::{active_tenant, for_tenant};
 pub use upkeep::{before_create, before_update};
 pub use value::{Ciphered, Sealed};
 

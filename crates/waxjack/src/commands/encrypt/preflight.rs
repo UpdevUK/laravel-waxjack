@@ -74,7 +74,8 @@ fn holds_text(type_name: &str, is_document: bool) -> bool {
 /// Whether there are encrypted values and no configured key opens any of the first and last ones. Then the run would
 /// encrypt the rest with a wrong key.
 ///
-/// A repair can be right for the rows in between alone. So with one, all rows are looked at before it's refused.
+/// A repair can be right for the rows in between alone. So with one, all rows are looked at before it's refused. The same
+/// goes for rows of the active tenant, if the first and last ones aren't its own.
 pub(super) async fn has_wrong_key<M: Waxjack>(connection: &Connection, repairs: &Repairs) -> laravel::Result<bool> {
     let ring = key_ring()?;
     let prefixes = ring.prefixes();
@@ -97,33 +98,26 @@ pub(super) async fn has_wrong_key<M: Waxjack>(connection: &Connection, repairs: 
         tenant::own_rows::<M>(rows)
     };
 
-    let mut is_any_closed = false;
-    let mut fits = |rows: &[Row]| {
-        rows.iter().any(|row| {
-            let fits = row::key_fits::<M>(row, repairs);
-            is_any_closed |= fits == KeyFits::No;
-            fits == KeyFits::Yes
-        })
-    };
+    let mut seen = Seen::default();
     for order in [key().asc(), key().desc()] {
         let rows = encrypted()?.order_by(order).limit(SAMPLE).into_query().select().await?;
-        if fits(&rows) {
+        if seen.fits::<M>(&rows, repairs) {
             return Ok(false);
         }
         if (rows.len() as u64) < SAMPLE {
             // That was all of them.
-            return Ok(is_any_closed);
+            return Ok(seen.is_any_closed);
         }
     }
 
     let mut last: Option<RowKey<M::Key>> = None;
-    while repairs.has_contexts() {
+    while repairs.has_contexts() || !seen.is_any_own {
         let mut page = encrypted()?.order_by(key().asc()).limit(PAGE);
         if let Some(last) = last.take() {
             page = page.filter(key().gt(last));
         }
         let rows = page.into_query().select().await?;
-        if fits(&rows) {
+        if seen.fits::<M>(&rows, repairs) {
             return Ok(false);
         }
         let Some(end) = rows.last() else {
@@ -132,7 +126,33 @@ pub(super) async fn has_wrong_key<M: Waxjack>(connection: &Connection, repairs: 
         last = Some(RowKey::read(end, M::META.key.name())?);
     }
 
-    Ok(is_any_closed)
+    Ok(seen.is_any_closed)
+}
+
+/// What the rows have said about the key so far.
+#[derive(Default)]
+struct Seen {
+    /// Whether one of them belongs to the active tenant.
+    is_any_own: bool,
+    /// Whether one of these has a value that no key opens.
+    is_any_closed: bool,
+}
+
+impl Seen {
+    /// Whether a key fits one of the rows.
+    fn fits<M: Waxjack>(&mut self, rows: &[Row], repairs: &Repairs) -> bool {
+        rows.iter().any(|row| {
+            // The database can take the name of another tenant for this one's. Such a row says nothing about the key.
+            if tenant::check_row::<M>(row).is_err() {
+                return false;
+            }
+            self.is_any_own = true;
+            let fits = row::key_fits::<M>(row, repairs);
+            self.is_any_closed |= fits == KeyFits::No;
+
+            fits == KeyFits::Yes
+        })
+    }
 }
 
 /// The condition that a value has a prefix, or a leaf of a document.

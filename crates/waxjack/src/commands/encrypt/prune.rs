@@ -95,13 +95,14 @@ pub(super) async fn delete_morph<M: Waxjack>(
     }
 
     let is_unused = || column::<M>("indexable_type").is_not_in(used.iter().map(|&name| name.to_owned()));
-    let own = tenant::own_value::<M>()?;
+    let own = tenant::own_values::<M>()?;
     let rows = || {
         let rows = rows_of::<M>(connection, morph).filter(is_unused());
         let Some((tenant, own)) = &own else {
             return rows;
         };
-        let is_foreign = col(format!("{}.{tenant}", M::META.table)).is_distinct_from(own.clone());
+        let tenant = col(format!("{}.{tenant}", M::META.table));
+        let is_foreign = db::any([tenant.clone().is_null(), tenant.is_not_in(own.clone())]);
 
         rows.filter(!db::exists(row_of_index_row::<M>(connection).filter(is_foreign)))
     };

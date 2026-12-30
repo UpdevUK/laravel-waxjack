@@ -65,8 +65,8 @@ pub struct Source {
     pub(crate) read: fn(&Row, &str) -> laravel::Result<SourceValue>,
     /// See [`Binds::source_of_text`].
     pub(crate) of_text: fn(&str) -> Option<String>,
-    /// See [`Binds::value_of_text`].
-    pub(crate) value: fn(&str) -> Option<db::Value<'static>>,
+    /// See [`Binds::values_of_text`].
+    pub(crate) values: fn(&str) -> Vec<db::Value<'static>>,
 }
 
 impl Source {
@@ -76,7 +76,7 @@ impl Source {
             column,
             read: |row, name| row.try_get::<C>(name)?.source(),
             of_text: C::source_of_text,
-            value: C::value_of_text,
+            values: C::values_of_text,
         }
     }
 }

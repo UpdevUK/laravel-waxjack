@@ -5,8 +5,6 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::pin::Pin;
 
-use laravel::db::col;
-
 use super::pass::{self, Options, Report};
 use super::preflight;
 use super::prune::{self, Pruned};
@@ -111,12 +109,12 @@ impl<M: Waxjack> Table for TableOf<M> {
 
     fn without_tenant(&self) -> Work<'_, u64> {
         Box::pin(async {
-            let Some(column) = tenant::column::<M>() else {
+            let Some(of_nobody) = tenant::of_nobody::<M>() else {
                 return Ok(0);
             };
             let connection = upkeep::connection(M::META.connection)?;
             let rows = connection.table(M::META.table).use_write_connection();
-            rows.filter(col(column).is_null()).count().await
+            rows.filter(of_nobody).count().await
         })
     }
 

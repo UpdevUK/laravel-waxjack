@@ -7,7 +7,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.99"
 license = "MIT"
-repository = "https://github.com/UpdevUK/laravel-waxjack"
+repository = "https://github.com/UpdevUK/waxjack"
 
 [workspace.dependencies]
 # The derive uses hidden parts of the other two, so the three only work in the same version.

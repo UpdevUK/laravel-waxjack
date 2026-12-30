@@ -1,4 +1,4 @@
-//! The encryption and blind indexes of [Waxjack](https://github.com/UpdevUK/laravel-waxjack), without the framework, in
+//! The encryption and blind indexes of [Waxjack](https://github.com/UpdevUK/waxjack), without the framework, in
 //! the formats of [CipherSweet](https://github.com/paragonie/ciphersweet).
 //!
 //! Applications use the `waxjack` crate, which builds on this one.

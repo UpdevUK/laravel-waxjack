@@ -42,9 +42,9 @@
 //!
 //! # Where things are
 //!
-//! This is the reference. The [guide](https://github.com/UpdevUK/laravel-waxjack/blob/main/docs/guide.md) shows how
+//! This is the reference. The [guide](https://github.com/UpdevUK/waxjack/blob/main/docs/guide.md) shows how
 //! to do each thing, and there is a page for those who [come from
-//! PHP](https://github.com/UpdevUK/laravel-waxjack/blob/main/docs/from-php.md).
+//! PHP](https://github.com/UpdevUK/waxjack/blob/main/docs/from-php.md).
 //!
 //! | To | see |
 //! |---|---|

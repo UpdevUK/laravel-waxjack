@@ -38,7 +38,7 @@ laravel waxjack:generate-key
 
 Without the `laravel` program, run `cargo run -- waxjack:generate-key`. That works for every command here. If the command is unknown, the service provider isn't registered.
 
-If PHP has already encrypted your tables, don't make a new key. Set `WAXJACK_KEY` to the one that PHP uses, as in [Move an application](https://github.com/UpdevUK/laravel-waxjack/blob/main/docs/from-php.md#move-an-application).
+If PHP has already encrypted your tables, don't make a new key. Set `WAXJACK_KEY` to the one that PHP uses, as in [Move an application](https://github.com/UpdevUK/waxjack/blob/main/docs/from-php.md#move-an-application).
 
 Encrypted columns are text columns, and `blind_indexes` holds the hashes for searches:
 
@@ -109,8 +109,8 @@ pub async fn remove(customer: Customer) -> laravel::Result<()> {
 
 ## Documentation
 
-- [The guide](https://github.com/UpdevUK/laravel-waxjack/blob/main/docs/guide.md): models, searches, validation, logins, existing tables, new keys, tenants and tests.
-- [Coming from PHP](https://github.com/UpdevUK/laravel-waxjack/blob/main/docs/from-php.md): what the PHP features are called here, how to move an application or share its tables, and every difference.
+- [The guide](https://github.com/UpdevUK/waxjack/blob/main/docs/guide.md): models, searches, validation, logins, existing tables, new keys, tenants and tests.
+- [Coming from PHP](https://github.com/UpdevUK/waxjack/blob/main/docs/from-php.md): what the PHP features are called here, how to move an application or share its tables, and every difference.
 - [The reference](https://docs.rs/waxjack), with all options and their limits.
 
 ## Requirements
@@ -134,8 +134,8 @@ CipherSweet is a library by Paragon Initiative Enterprises, and Spatie makes the
 
 ## Changes and security
 
-What changed is in the [changelog](https://github.com/UpdevUK/laravel-waxjack/blob/main/CHANGELOG.md). How to report a vulnerability is in the [security policy](https://github.com/UpdevUK/laravel-waxjack/blob/main/SECURITY.md).
+What changed is in the [changelog](https://github.com/UpdevUK/waxjack/blob/main/CHANGELOG.md). How to report a vulnerability is in the [security policy](https://github.com/UpdevUK/waxjack/blob/main/SECURITY.md).
 
 ## License
 
-MIT. See [LICENSE.md](https://github.com/UpdevUK/laravel-waxjack/blob/main/LICENSE.md).
+MIT. See [LICENSE.md](https://github.com/UpdevUK/waxjack/blob/main/LICENSE.md).

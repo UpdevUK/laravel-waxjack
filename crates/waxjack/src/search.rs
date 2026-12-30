@@ -1,10 +1,12 @@
 //! Finds the rows of a model by the plain value of an encrypted column.
 
+use std::collections::HashSet;
 use std::fmt;
 use std::marker::PhantomData;
 use std::ops::{BitAnd, BitOr};
 
 use laravel::db::{Builder, Condition, Expr, FromRow, IntoCondition, Row, col};
+use laravel::stream::TryStreamExt;
 
 use crate::covered::Part;
 use crate::engine::{IndexHash, OpenError, Piece};
@@ -36,12 +38,15 @@ use crate::{IntoPlain, Plaintext, Waxjack, key_ring, slow, upkeep};
 /// }
 ///
 /// # async fn search() -> laravel::Result<()> {
-/// // In PHP: `User::whereBlind('email', 'email_index', $email)->orWhereBlind('age', 'age_index', 42)->get()`
-/// let email = User::email_index.matches("Rob@example.com").await?;
+/// // In PHP: `User::whereBlind('email', 'email_index', $email)->first()`
+/// let user = User::email_index.first(User::query(), "rob@example.com").await?;
+///
+/// // As a condition, it can be combined with others. `orWhereBlind` is `|`.
+/// let email = User::email_index.matches("rob@example.com").await?;
 /// let age = User::age_index.matches(42).await?;
 /// let users = User::query().filter(email | age).get().await?;
 ///
-/// // It decrypts what it finds and compares it. An index over several columns takes a value for each of them.
+/// // An index over several columns takes a value for each of them.
 /// let user = User::name_and_town.first(User::query(), ("Lane", "York")).await?;
 /// # Ok(())
 /// # }
@@ -51,21 +56,34 @@ use crate::{IntoPlain, Plaintext, Waxjack, key_ring, slow, upkeep};
 /// NULL can only be searched for in an index over several columns, and there it's written with a type, as in
 /// `("Lane", None::<&str>)`. For a single column, use the condition `User::age.is_null()`.
 ///
-/// Rows that were indexed under a previous key are found too. After a change that the index has missed, such as an
-/// update with a query, a search finds the row neither by its old value nor by its new one until
-/// [`sync()`](crate::sync()) has run.
+/// Rows that were indexed under a previous key are found too.
 ///
-/// # When `matches` doesn't compile
+/// # `first` and `get`, or `matches`
 ///
-/// The database can only compare hashes. `matches` needs an index with 64 bits or more, over encrypted columns alone, in
-/// a table that isn't shared with PHP. Any other index is [`Checked`]: some rows that it finds can have another value.
-/// [`get`](Self::get) and [`first`](Self::first) compare the values themselves, so they are right for every index.
+/// The database can only compare hashes. [`first`](Self::first) and [`get`](Self::get) decrypt the rows that it finds and
+/// compare them, so they are right for every index. They compare the values after the steps of the index: with
+/// `last_four_digits`, two numbers with the same end are equal. For a login or anything else that depends on the whole
+/// value, use an index whose steps keep it, such as `lowercase`.
+///
+/// [`matches`](Self::matches) relies on the hashes. It needs an index with 64 bits or more, over encrypted columns
+/// alone, in a table that isn't shared with PHP, and it doesn't compile for others. Those are [`Checked`]: some rows that
+/// they find can have another value.
+///
+/// # When the index has missed a change
+///
+/// After an update with a query, for example, a search finds the row neither by its old value nor by its new one until
+/// [`sync()`](crate::sync()) has run. An index row says what it was made from, so that an outdated one doesn't count.
+///
+/// Two kinds of index rows can't say that: those that PHP has written, and those from a time when the column held
+/// plaintext. By these, `matches` finds a row by its old value too. Run `sync()` for them before you use `matches` in an
+/// update or a delete. `first` and `get` aren't affected.
 pub struct BlindIndex<M: 'static, V, K> {
     index: &'static Index<M>,
     types: PhantomData<fn() -> (V, K)>,
 }
 
-/// A blind index that only finds rows with the searched value.
+/// A blind index that only finds rows with the searched value, if its [rows are up to
+/// date](BlindIndex#when-the-index-has-missed-a-change).
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct Exact;
@@ -76,9 +94,24 @@ pub struct Exact;
 #[non_exhaustive]
 pub struct Checked;
 
-/// Whether an index is [`Exact`] or [`Checked`].
-#[doc(hidden)]
-pub trait Kind: Closed + 'static {
+/// Whether an index is [`Exact`] or [`Checked`]. A function for any index of a model has it as a bound:
+///
+/// ```
+/// use laravel::db::Builder;
+/// use laravel_waxjack::{BlindIndex, IndexKind, SearchValue, Waxjack};
+///
+/// async fn is_taken<M: Waxjack, V: 'static, K: IndexKind>(
+///     query: Builder<M>,
+///     index: BlindIndex<M, V, K>,
+///     value: impl SearchValue<V>,
+/// ) -> laravel::Result<bool> {
+///     Ok(index.first(query, value).await?.is_some())
+/// }
+/// ```
+///
+/// Only this crate implements it.
+pub trait IndexKind: Closed + 'static {
+    #[doc(hidden)]
     const IS_EXACT: bool;
 }
 
@@ -86,11 +119,11 @@ impl Closed for Exact {}
 
 impl Closed for Checked {}
 
-impl Kind for Exact {
+impl IndexKind for Exact {
     const IS_EXACT: bool = true;
 }
 
-impl Kind for Checked {
+impl IndexKind for Checked {
     const IS_EXACT: bool = false;
 }
 
@@ -98,11 +131,11 @@ impl Kind for Checked {
 #[doc(hidden)]
 #[diagnostic::on_unimplemented(
     message = "this blind index can find rows with other values, so it has no `matches`",
-    label = "use `get(query, value)` or `first(query, value)`, which compare the decrypted values",
+    label = "use `get(query, value)` or `first(query, value)`, which decrypt what they find and compare it",
     note = "it has less than 64 bits, covers a column that isn't encrypted, or is in a table shared with PHP",
     note = "`might_match(value)` is the condition without the comparison"
 )]
-pub trait OnlyFindsMatches: Kind {}
+pub trait OnlyFindsMatches: IndexKind {}
 
 impl OnlyFindsMatches for Exact {}
 
@@ -120,7 +153,7 @@ impl<M, V, K> fmt::Debug for BlindIndex<M, V, K> {
     }
 }
 
-impl<M: Waxjack, V: 'static, K: Kind> BlindIndex<M, V, K> {
+impl<M: Waxjack, V: 'static, K: IndexKind> BlindIndex<M, V, K> {
     /// Only the derive calls it.
     #[doc(hidden)]
     pub const fn new(position: usize) -> Self {
@@ -136,13 +169,17 @@ impl<M: Waxjack, V: 'static, K: Kind> BlindIndex<M, V, K> {
     /// delete. Use [`first`](Self::first) for a login or anything else that depends on the value being right, because
     /// the hashes aren't protected against someone who can write to the database.
     ///
-    /// The model's own connection, or the default one, decides about the SQL dialect. If a query goes to a connection
-    /// with another kind of database, call this inside `db::using_connection`.
+    /// # Another connection
+    ///
+    /// The SQL is for the kind of database that the model's connection has, or the default connection if the model names
+    /// none. A query that goes to another kind of database can fail, and this holds for [`get`](Self::get) and
+    /// [`first`](Self::first) too. If the model names no connection, run them inside `db::using_connection`.
     ///
     /// # Errors
     ///
-    /// If there is no key or the hash can't be computed. Don't turn that into an `Option` with `ok()`: the framework
-    /// takes `None` for a filter that isn't needed, and the query would find every row.
+    /// If there is no key or the hash can't be computed. Don't lose that error on the way to `filter`, because the
+    /// framework takes an empty condition for one that isn't needed, and the query would find every row. It gets lost
+    /// with `ok()`, and also with `db::all(..)` or `db::any(..)` around the result if the `?` is missing.
     pub fn matches(
         self,
         value: impl SearchValue<V>,
@@ -172,11 +209,16 @@ impl<M: Waxjack, V: 'static, K: Kind> BlindIndex<M, V, K> {
 
     /// The rows of a query that have a value. They are decrypted and compared.
     ///
-    /// The query can have filters, an order, a limit and relations to load. The limit counts the rows that match. A row
-    /// that can't be decrypted is reported and left out, while it would make any other query fail.
+    /// The query can have filters, an order, a limit, an offset and relations to load. The limit and the offset count
+    /// the rows that match. A row with a value that can't be decrypted is reported and left out, while it would make any
+    /// other query fail. A model that doesn't fit its table is still an error, such as one with a required column that
+    /// has a NULL.
     ///
-    /// For a [`Checked`] index, this reads all the rows with the same hash first. If the index has few bits, that can be
-    /// a large part of the table.
+    /// For a [`Checked`] index, this reads the rows with the same hash first, until it has enough for the limit. If the
+    /// index has few bits, that can be a large part of the table. If the query locks its rows, all the rows with the same
+    /// hash get locked.
+    ///
+    /// The connection matters as for [`matches`](Self::matches).
     ///
     /// # Errors
     ///
@@ -209,10 +251,12 @@ impl<M: Waxjack, V: 'static, K: Kind> BlindIndex<M, V, K> {
     async fn rows(self, query: Builder<M>, pieces: Vec<Piece>) -> laravel::Result<Vec<M>> {
         let value = self.index.value(pieces.clone());
         let query = query.filter(self.condition(pieces).await?);
+        let page = Page::of(&query)?;
 
-        if K::IS_EXACT {
+        // Nothing would compare the rows that an offset skips.
+        if K::IS_EXACT && page.offset == 0 {
             match query.get().await {
-                Ok(models) if models.iter().all(|model| self.is_match(model, value.as_ref())) => return Ok(models),
+                Ok(models) if self.are_matches(&models, value.as_ref()) => return Ok(models),
                 // Somebody has changed the index table, or a row can't be read.
                 Ok(_) => {}
                 Err(error) if is_unreadable(&error) => {}
@@ -220,67 +264,89 @@ impl<M: Waxjack, V: 'static, K: Kind> BlindIndex<M, V, K> {
             }
         }
 
-        let Some(query) = self.without_others(query, value.as_ref()).await? else {
-            return Ok(Vec::new());
-        };
-        let mut models = query.get().await?;
-        // A row can have changed since.
-        models.retain(|model| self.is_match(model, value.as_ref()));
+        let mut reported = HashSet::new();
+        let mut found = Vec::new();
+        for _ in 0..ATTEMPTS {
+            let keys = self.matching_keys(&query, value.as_ref(), page, &mut reported).await?;
+            let wanted = keys.len().saturating_sub(page.offset);
+            found = match models(&query, &keys, page).await {
+                Ok(models) if models.len() == wanted && self.are_matches(&models, value.as_ref()) => return Ok(models),
+                // A row has changed since. Without another look, one that still matches could be missing for it.
+                Ok(models) => models,
+                Err(error) if is_unreadable(&error) => Vec::new(),
+                Err(error) => return Err(error),
+            };
+        }
+        found.retain(|model| matches!(self.is_match(model, value.as_ref()), Ok(true)));
 
-        Ok(models)
+        Ok(found)
     }
 
-    /// Reads what a query finds without its limit, and leaves out the rows with other values and those that can't be
-    /// read. `None` if no row is left.
-    async fn without_others(self, query: Builder<M>, value: Option<&Bytes>) -> laravel::Result<Option<Builder<M>>> {
+    /// The keys of the rows with a value, in the order of a query and up to the end of its page. The other rows are left
+    /// out, and so are those that can't be read.
+    async fn matching_keys(
+        self,
+        query: &Builder<M>,
+        value: Option<&Bytes>,
+        page: Page,
+        reported: &mut HashSet<M::Key>,
+    ) -> laravel::Result<Vec<M::Key>> {
         let columns = M::META.columns.iter().map(|column| in_table::<M>(column.name));
-        let candidates: Vec<Candidate<M>> = query
+        let mut candidates = query
             .clone()
             .without_limit()
             .without_offset()
             .select_column(M::META.key)
             .select(columns.collect::<Vec<_>>())
-            .get()
-            .await?;
+            .cursor::<Candidate<M>>();
+        let mut keys = Vec::new();
 
-        let (mut matches, mut others) = (Vec::new(), Vec::new());
-        for candidate in candidates {
-            let (key, is_match) = match candidate {
-                Candidate::Read(model) => (M::META.key.get(&model).clone(), self.is_match(&model, value)),
+        while page.end().is_none_or(|end| keys.len() < end) {
+            let Some(candidate) = candidates.try_next().await? else {
+                break;
+            };
+            let (key, error) = match candidate {
+                Candidate::Read(model) => {
+                    let key = M::META.key.get(&model).clone();
+                    match self.is_match(&model, value) {
+                        Ok(true) => {
+                            keys.push(key);
+                            continue;
+                        }
+                        Ok(false) => continue,
+                        // A `Sealed` column is only read here.
+                        Err(error) => (key, error),
+                    }
+                }
                 Candidate::Unreadable { key, error, values } => {
                     let found = values.into_iter().find(|(name, _)| *name == self.index.spec.name);
                     // If another column is the unreadable one, the row can still turn out to have another value.
-                    if !matches!(found, Some((_, Ok(found))) if found.as_ref() != value) {
-                        report::<M>(&key, error);
+                    if matches!(found, Some((_, Ok(found))) if found.as_ref() != value) {
+                        continue;
                     }
 
-                    (key, false)
+                    (key, error)
                 }
             };
-            if is_match { &mut matches } else { &mut others }.push(key);
-        }
-
-        let key = M::META.key.expr();
-        Ok(if matches.is_empty() {
-            None
-        } else if others.is_empty() {
-            Some(query)
-        } else if matches.len() <= others.len() {
-            Some(query.filter(key.is_in(matches)))
-        } else {
-            Some(query.filter(key.is_not_in(others)))
-        })
-    }
-
-    fn is_match(self, model: &M, value: Option<&Bytes>) -> bool {
-        match self.index.value_of(|column| (column.of)(model)) {
-            Ok(found) => found.as_ref() == value,
-            Err(error) => {
-                // A `Sealed` column is only read here.
-                report::<M>(M::META.key.get(model), error);
-                false
+            if !reported.contains(&key) {
+                report::<M>(&key, error);
+                reported.insert(key);
             }
         }
+
+        Ok(keys)
+    }
+
+    fn are_matches(self, models: &[M], value: Option<&Bytes>) -> bool {
+        models
+            .iter()
+            .all(|model| matches!(self.is_match(model, value), Ok(true)))
+    }
+
+    fn is_match(self, model: &M, value: Option<&Bytes>) -> laravel::Result<bool> {
+        let found = self.index.value_of(|column| (column.of)(model))?;
+
+        Ok(found.as_ref() == value)
     }
 
     async fn condition(self, pieces: Vec<Piece>) -> laravel::Result<Condition> {
@@ -311,6 +377,64 @@ impl<M: Waxjack, V: 'static, K: Kind> BlindIndex<M, V, K> {
 
         Ok(lookup.condition(upkeep::connection(M::META.connection)?.driver()))
     }
+}
+
+/// How often a search looks again when rows change under it.
+const ATTEMPTS: usize = 3;
+
+/// How many keys one query names. Each needs a placeholder, and SQLite has 32,766 of them for a query.
+const KEYS: usize = 10_000;
+
+/// Loads the page of a query that has the rows with these keys.
+async fn models<M: Waxjack>(query: &Builder<M>, keys: &[M::Key], page: Page) -> laravel::Result<Vec<M>> {
+    let query = query.clone().without_limit().without_offset();
+    let mut models = Vec::new();
+
+    for start in (page.offset..keys.len()).step_by(KEYS) {
+        let rows = &keys[start..keys.len().min(start + KEYS)];
+        let wanted: HashSet<_> = rows.iter().cloned().collect();
+        // With a join, a row can be there several times, and on the pages before this one too.
+        let earlier = keys[..start].iter().filter(|key| wanted.contains(key)).count();
+        let found = query.clone().filter(M::META.key.expr().is_in(wanted)).get().await?;
+        models.extend(found.into_iter().skip(earlier).take(rows.len()));
+    }
+
+    Ok(models)
+}
+
+/// Which of its rows a query is for.
+#[derive(Clone, Copy)]
+struct Page {
+    offset: usize,
+    limit: Option<usize>,
+}
+
+impl Page {
+    fn of<M>(query: &Builder<M>) -> laravel::Result<Self> {
+        Ok(Self {
+            offset: number_in(query, Builder::offset)?.unwrap_or(0),
+            limit: number_in(query, Builder::limit)?,
+        })
+    }
+
+    fn end(self) -> Option<usize> {
+        self.limit.map(|limit| self.offset.saturating_add(limit))
+    }
+}
+
+/// Reads the limit or the offset of a query from its SQL. The framework has methods to set them, but none to read them.
+fn number_in<M>(query: &Builder<M>, set: fn(Builder<M>, u64) -> Builder<M>) -> laravel::Result<Option<usize>> {
+    // The same query with a number that no other part of it has shows where the number is.
+    const MARK: u64 = 7_318_349_394_477_056;
+    let marked = set(query.clone(), MARK).to_sql()?;
+    let (start, end) = marked
+        .text()
+        .split_once(&MARK.to_string())
+        .ok_or_else(|| laravel::Error::msg("the framework doesn't write limits into the SQL any more"))?;
+    let sql = query.to_sql()?;
+    let number = sql.text().strip_prefix(start).and_then(|rest| rest.strip_suffix(end));
+
+    Ok(number.and_then(|number| number.parse().ok()))
 }
 
 /// A row that a search finds, before its value is compared.
@@ -421,13 +545,14 @@ macro_rules! operators {
 
 operators!(BitOr bitor BitAnd bitand);
 
-/// What a search for a `V` accepts: the plain value, a reference to it, or a `&str` for a `String`. An index over several
-/// columns takes a tuple of these. For a nullable column there it can also be an `Option`.
+/// What a search for a `V` accepts: the plain value, a reference to it, or a `&str` for a `String`. An enum is given by
+/// value. An index over several columns takes a tuple of these. For a nullable column there it can also be an `Option`.
 ///
 /// Only this crate implements it.
 #[diagnostic::on_unimplemented(
     message = "this blind index can't be searched for a `{Self}`",
     label = "expected a value for `{V}`",
+    note = "an index over several columns takes a tuple with a value for each of them",
     note = "a column on its own isn't indexed when it's NULL: find those rows with the column's `is_null()`"
 )]
 pub trait SearchValue<V>: Send {
@@ -435,6 +560,8 @@ pub trait SearchValue<V>: Send {
     fn into_pieces(self) -> laravel::Result<Vec<Piece>>;
 }
 
+// Without the attribute, the error for a value that isn't a tuple is about the types that a column can have.
+#[diagnostic::do_not_recommend]
 impl<T: Plaintext, X: IntoPlain<T> + Send> SearchValue<T> for X {
     fn into_pieces(self) -> laravel::Result<Vec<Piece>> {
         Ok(vec![Piece::Text(self.into_plain().to_bytes()?)])

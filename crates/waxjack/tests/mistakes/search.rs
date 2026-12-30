@@ -6,11 +6,12 @@ use laravel_waxjack::{Ciphered, Waxjack};
 #[derive(Waxjack)]
 #[blind_index(email_and_town(columns(email, town)))]
 #[blind_index(email_and_phone(columns(email, phone)))]
+#[blind_index(email_and_phone_short(columns(email, phone), bits = 32))]
 pub struct User {
     pub id: i64,
     #[serde(skip)]
     #[blind_index(email_index)]
-    #[blind_index(email_short(bits = 32))]
+    #[blind_index(email_short(bits = 63))]
     pub email: Ciphered<String, UserEmail>,
     #[serde(skip)]
     pub phone: Option<Ciphered<String, UserPhone>>,
@@ -31,6 +32,7 @@ pub struct Customer {
 async fn unchecked() -> laravel::Result<()> {
     User::email_short.matches("rob@example.com").await?;
     User::email_and_town.matches(("rob@example.com", "York")).await?;
+    User::email_and_phone_short.matches(("rob@example.com", "01632 960001")).await?;
     Customer::email_index.matches("rob@example.com").await?;
     Ok(())
 }
@@ -59,6 +61,7 @@ async fn other_values() -> laravel::Result<()> {
     User::email_index.matches(None::<&str>).await?;
     User::email_index.matches(("rob@example.com", "01632 960001")).await?;
     User::email_and_phone.matches("rob@example.com").await?;
+    User::email_and_phone.matches(("rob@example.com",)).await?;
     User::email_and_phone.matches((None::<&str>, "01632 960001")).await?;
     Ok(())
 }

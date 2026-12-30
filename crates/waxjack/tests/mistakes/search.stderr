@@ -1,77 +1,8 @@
 error[E0277]: this blind index can find rows with other values, so it has no `matches`
-  --> tests/mistakes/search.rs:32:23
+  --> tests/mistakes/search.rs:33:23
    |
-32 |     User::email_short.matches("rob@example.com").await?;
-   |                       ^^^^^^^ use `get(query, value)` or `first(query, value)`, which compare the decrypted values
-   |
-   = help: the trait `laravel_waxjack::search::OnlyFindsMatches` is not implemented for `Checked`
-   = note: it has less than 64 bits, covers a column that isn't encrypted, or is in a table shared with PHP
-   = note: `might_match(value)` is the condition without the comparison
-help: the trait `laravel_waxjack::search::OnlyFindsMatches` is implemented for `laravel_waxjack::Exact`
-  --> src/search.rs
-   |
-   | impl OnlyFindsMatches for Exact {}
-   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-note: required by a bound in `BlindIndex::<M, V, K>::matches`
-  --> src/search.rs
-   |
-   |     pub fn matches(
-   |            ------- required by a bound in this associated function
-...
-   |         K: OnlyFindsMatches,
-   |            ^^^^^^^^^^^^^^^^ required by this bound in `BlindIndex::<M, V, K>::matches`
-
-error[E0277]: this blind index can find rows with other values, so it has no `matches`
-  --> tests/mistakes/search.rs:32:5
-   |
-32 |     User::email_short.matches("rob@example.com").await?;
-   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ use `get(query, value)` or `first(query, value)`, which compare the decrypted values
-   |
-   = help: the trait `laravel_waxjack::search::OnlyFindsMatches` is not implemented for `Checked`
-   = note: it has less than 64 bits, covers a column that isn't encrypted, or is in a table shared with PHP
-   = note: `might_match(value)` is the condition without the comparison
-help: the trait `laravel_waxjack::search::OnlyFindsMatches` is implemented for `laravel_waxjack::Exact`
-  --> src/search.rs
-   |
-   | impl OnlyFindsMatches for Exact {}
-   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-note: required by a bound in `BlindIndex::<M, V, K>::matches`
-  --> src/search.rs
-   |
-   |     pub fn matches(
-   |            ------- required by a bound in this associated function
-...
-   |         K: OnlyFindsMatches,
-   |            ^^^^^^^^^^^^^^^^ required by this bound in `BlindIndex::<M, V, K>::matches`
-
-error[E0277]: this blind index can find rows with other values, so it has no `matches`
-  --> tests/mistakes/search.rs:32:50
-   |
-32 |     User::email_short.matches("rob@example.com").await?;
-   |                                                  ^^^^^ use `get(query, value)` or `first(query, value)`, which compare the decrypted values
-   |
-   = help: the trait `laravel_waxjack::search::OnlyFindsMatches` is not implemented for `Checked`
-   = note: it has less than 64 bits, covers a column that isn't encrypted, or is in a table shared with PHP
-   = note: `might_match(value)` is the condition without the comparison
-help: the trait `laravel_waxjack::search::OnlyFindsMatches` is implemented for `laravel_waxjack::Exact`
-  --> src/search.rs
-   |
-   | impl OnlyFindsMatches for Exact {}
-   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-note: required by a bound in `BlindIndex::<M, V, K>::matches`
-  --> src/search.rs
-   |
-   |     pub fn matches(
-   |            ------- required by a bound in this associated function
-...
-   |         K: OnlyFindsMatches,
-   |            ^^^^^^^^^^^^^^^^ required by this bound in `BlindIndex::<M, V, K>::matches`
-
-error[E0277]: this blind index can find rows with other values, so it has no `matches`
-  --> tests/mistakes/search.rs:33:26
-   |
-33 |     User::email_and_town.matches(("rob@example.com", "York")).await?;
-   |                          ^^^^^^^ use `get(query, value)` or `first(query, value)`, which compare the decrypted values
+33 |     User::email_short.matches("rob@example.com").await?;
+   |                       ^^^^^^^ use `get(query, value)` or `first(query, value)`, which decrypt what they find and compare it
    |
    = help: the trait `laravel_waxjack::search::OnlyFindsMatches` is not implemented for `Checked`
    = note: it has less than 64 bits, covers a column that isn't encrypted, or is in a table shared with PHP
@@ -93,8 +24,8 @@ note: required by a bound in `BlindIndex::<M, V, K>::matches`
 error[E0277]: this blind index can find rows with other values, so it has no `matches`
   --> tests/mistakes/search.rs:33:5
    |
-33 |     User::email_and_town.matches(("rob@example.com", "York")).await?;
-   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ use `get(query, value)` or `first(query, value)`, which compare the decrypted values
+33 |     User::email_short.matches("rob@example.com").await?;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ use `get(query, value)` or `first(query, value)`, which decrypt what they find and compare it
    |
    = help: the trait `laravel_waxjack::search::OnlyFindsMatches` is not implemented for `Checked`
    = note: it has less than 64 bits, covers a column that isn't encrypted, or is in a table shared with PHP
@@ -114,10 +45,10 @@ note: required by a bound in `BlindIndex::<M, V, K>::matches`
    |            ^^^^^^^^^^^^^^^^ required by this bound in `BlindIndex::<M, V, K>::matches`
 
 error[E0277]: this blind index can find rows with other values, so it has no `matches`
-  --> tests/mistakes/search.rs:33:63
+  --> tests/mistakes/search.rs:33:50
    |
-33 |     User::email_and_town.matches(("rob@example.com", "York")).await?;
-   |                                                               ^^^^^ use `get(query, value)` or `first(query, value)`, which compare the decrypted values
+33 |     User::email_short.matches("rob@example.com").await?;
+   |                                                  ^^^^^ use `get(query, value)` or `first(query, value)`, which decrypt what they find and compare it
    |
    = help: the trait `laravel_waxjack::search::OnlyFindsMatches` is not implemented for `Checked`
    = note: it has less than 64 bits, covers a column that isn't encrypted, or is in a table shared with PHP
@@ -137,10 +68,10 @@ note: required by a bound in `BlindIndex::<M, V, K>::matches`
    |            ^^^^^^^^^^^^^^^^ required by this bound in `BlindIndex::<M, V, K>::matches`
 
 error[E0277]: this blind index can find rows with other values, so it has no `matches`
-  --> tests/mistakes/search.rs:34:27
+  --> tests/mistakes/search.rs:34:26
    |
-34 |     Customer::email_index.matches("rob@example.com").await?;
-   |                           ^^^^^^^ use `get(query, value)` or `first(query, value)`, which compare the decrypted values
+34 |     User::email_and_town.matches(("rob@example.com", "York")).await?;
+   |                          ^^^^^^^ use `get(query, value)` or `first(query, value)`, which decrypt what they find and compare it
    |
    = help: the trait `laravel_waxjack::search::OnlyFindsMatches` is not implemented for `Checked`
    = note: it has less than 64 bits, covers a column that isn't encrypted, or is in a table shared with PHP
@@ -162,8 +93,8 @@ note: required by a bound in `BlindIndex::<M, V, K>::matches`
 error[E0277]: this blind index can find rows with other values, so it has no `matches`
   --> tests/mistakes/search.rs:34:5
    |
-34 |     Customer::email_index.matches("rob@example.com").await?;
-   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ use `get(query, value)` or `first(query, value)`, which compare the decrypted values
+34 |     User::email_and_town.matches(("rob@example.com", "York")).await?;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ use `get(query, value)` or `first(query, value)`, which decrypt what they find and compare it
    |
    = help: the trait `laravel_waxjack::search::OnlyFindsMatches` is not implemented for `Checked`
    = note: it has less than 64 bits, covers a column that isn't encrypted, or is in a table shared with PHP
@@ -183,10 +114,148 @@ note: required by a bound in `BlindIndex::<M, V, K>::matches`
    |            ^^^^^^^^^^^^^^^^ required by this bound in `BlindIndex::<M, V, K>::matches`
 
 error[E0277]: this blind index can find rows with other values, so it has no `matches`
-  --> tests/mistakes/search.rs:34:54
+  --> tests/mistakes/search.rs:34:63
    |
-34 |     Customer::email_index.matches("rob@example.com").await?;
-   |                                                      ^^^^^ use `get(query, value)` or `first(query, value)`, which compare the decrypted values
+34 |     User::email_and_town.matches(("rob@example.com", "York")).await?;
+   |                                                               ^^^^^ use `get(query, value)` or `first(query, value)`, which decrypt what they find and compare it
+   |
+   = help: the trait `laravel_waxjack::search::OnlyFindsMatches` is not implemented for `Checked`
+   = note: it has less than 64 bits, covers a column that isn't encrypted, or is in a table shared with PHP
+   = note: `might_match(value)` is the condition without the comparison
+help: the trait `laravel_waxjack::search::OnlyFindsMatches` is implemented for `laravel_waxjack::Exact`
+  --> src/search.rs
+   |
+   | impl OnlyFindsMatches for Exact {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+note: required by a bound in `BlindIndex::<M, V, K>::matches`
+  --> src/search.rs
+   |
+   |     pub fn matches(
+   |            ------- required by a bound in this associated function
+...
+   |         K: OnlyFindsMatches,
+   |            ^^^^^^^^^^^^^^^^ required by this bound in `BlindIndex::<M, V, K>::matches`
+
+error[E0277]: this blind index can find rows with other values, so it has no `matches`
+  --> tests/mistakes/search.rs:35:33
+   |
+35 |     User::email_and_phone_short.matches(("rob@example.com", "01632 960001")).await?;
+   |                                 ^^^^^^^ use `get(query, value)` or `first(query, value)`, which decrypt what they find and compare it
+   |
+   = help: the trait `laravel_waxjack::search::OnlyFindsMatches` is not implemented for `Checked`
+   = note: it has less than 64 bits, covers a column that isn't encrypted, or is in a table shared with PHP
+   = note: `might_match(value)` is the condition without the comparison
+help: the trait `laravel_waxjack::search::OnlyFindsMatches` is implemented for `laravel_waxjack::Exact`
+  --> src/search.rs
+   |
+   | impl OnlyFindsMatches for Exact {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+note: required by a bound in `BlindIndex::<M, V, K>::matches`
+  --> src/search.rs
+   |
+   |     pub fn matches(
+   |            ------- required by a bound in this associated function
+...
+   |         K: OnlyFindsMatches,
+   |            ^^^^^^^^^^^^^^^^ required by this bound in `BlindIndex::<M, V, K>::matches`
+
+error[E0277]: this blind index can find rows with other values, so it has no `matches`
+  --> tests/mistakes/search.rs:35:5
+   |
+35 |     User::email_and_phone_short.matches(("rob@example.com", "01632 960001")).await?;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ use `get(query, value)` or `first(query, value)`, which decrypt what they find and compare it
+   |
+   = help: the trait `laravel_waxjack::search::OnlyFindsMatches` is not implemented for `Checked`
+   = note: it has less than 64 bits, covers a column that isn't encrypted, or is in a table shared with PHP
+   = note: `might_match(value)` is the condition without the comparison
+help: the trait `laravel_waxjack::search::OnlyFindsMatches` is implemented for `laravel_waxjack::Exact`
+  --> src/search.rs
+   |
+   | impl OnlyFindsMatches for Exact {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+note: required by a bound in `BlindIndex::<M, V, K>::matches`
+  --> src/search.rs
+   |
+   |     pub fn matches(
+   |            ------- required by a bound in this associated function
+...
+   |         K: OnlyFindsMatches,
+   |            ^^^^^^^^^^^^^^^^ required by this bound in `BlindIndex::<M, V, K>::matches`
+
+error[E0277]: this blind index can find rows with other values, so it has no `matches`
+  --> tests/mistakes/search.rs:35:78
+   |
+35 |     User::email_and_phone_short.matches(("rob@example.com", "01632 960001")).await?;
+   |                                                                              ^^^^^ use `get(query, value)` or `first(query, value)`, which decrypt what they find and compare it
+   |
+   = help: the trait `laravel_waxjack::search::OnlyFindsMatches` is not implemented for `Checked`
+   = note: it has less than 64 bits, covers a column that isn't encrypted, or is in a table shared with PHP
+   = note: `might_match(value)` is the condition without the comparison
+help: the trait `laravel_waxjack::search::OnlyFindsMatches` is implemented for `laravel_waxjack::Exact`
+  --> src/search.rs
+   |
+   | impl OnlyFindsMatches for Exact {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+note: required by a bound in `BlindIndex::<M, V, K>::matches`
+  --> src/search.rs
+   |
+   |     pub fn matches(
+   |            ------- required by a bound in this associated function
+...
+   |         K: OnlyFindsMatches,
+   |            ^^^^^^^^^^^^^^^^ required by this bound in `BlindIndex::<M, V, K>::matches`
+
+error[E0277]: this blind index can find rows with other values, so it has no `matches`
+  --> tests/mistakes/search.rs:36:27
+   |
+36 |     Customer::email_index.matches("rob@example.com").await?;
+   |                           ^^^^^^^ use `get(query, value)` or `first(query, value)`, which decrypt what they find and compare it
+   |
+   = help: the trait `laravel_waxjack::search::OnlyFindsMatches` is not implemented for `Checked`
+   = note: it has less than 64 bits, covers a column that isn't encrypted, or is in a table shared with PHP
+   = note: `might_match(value)` is the condition without the comparison
+help: the trait `laravel_waxjack::search::OnlyFindsMatches` is implemented for `laravel_waxjack::Exact`
+  --> src/search.rs
+   |
+   | impl OnlyFindsMatches for Exact {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+note: required by a bound in `BlindIndex::<M, V, K>::matches`
+  --> src/search.rs
+   |
+   |     pub fn matches(
+   |            ------- required by a bound in this associated function
+...
+   |         K: OnlyFindsMatches,
+   |            ^^^^^^^^^^^^^^^^ required by this bound in `BlindIndex::<M, V, K>::matches`
+
+error[E0277]: this blind index can find rows with other values, so it has no `matches`
+  --> tests/mistakes/search.rs:36:5
+   |
+36 |     Customer::email_index.matches("rob@example.com").await?;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ use `get(query, value)` or `first(query, value)`, which decrypt what they find and compare it
+   |
+   = help: the trait `laravel_waxjack::search::OnlyFindsMatches` is not implemented for `Checked`
+   = note: it has less than 64 bits, covers a column that isn't encrypted, or is in a table shared with PHP
+   = note: `might_match(value)` is the condition without the comparison
+help: the trait `laravel_waxjack::search::OnlyFindsMatches` is implemented for `laravel_waxjack::Exact`
+  --> src/search.rs
+   |
+   | impl OnlyFindsMatches for Exact {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+note: required by a bound in `BlindIndex::<M, V, K>::matches`
+  --> src/search.rs
+   |
+   |     pub fn matches(
+   |            ------- required by a bound in this associated function
+...
+   |         K: OnlyFindsMatches,
+   |            ^^^^^^^^^^^^^^^^ required by this bound in `BlindIndex::<M, V, K>::matches`
+
+error[E0277]: this blind index can find rows with other values, so it has no `matches`
+  --> tests/mistakes/search.rs:36:54
+   |
+36 |     Customer::email_index.matches("rob@example.com").await?;
+   |                                                      ^^^^^ use `get(query, value)` or `first(query, value)`, which decrypt what they find and compare it
    |
    = help: the trait `laravel_waxjack::search::OnlyFindsMatches` is not implemented for `Checked`
    = note: it has less than 64 bits, covers a column that isn't encrypted, or is in a table shared with PHP
@@ -206,9 +275,9 @@ note: required by a bound in `BlindIndex::<M, V, K>::matches`
    |            ^^^^^^^^^^^^^^^^ required by this bound in `BlindIndex::<M, V, K>::matches`
 
 error[E0277]: `impl Future<Output = Result<BlindCondition, laravel::Error>> + Send + 'static` can't be a condition
-  --> tests/mistakes/search.rs:40:26
+  --> tests/mistakes/search.rs:42:26
    |
-40 |     User::query().filter(User::email_index.matches(email));
+42 |     User::query().filter(User::email_index.matches(email));
    |                   ------ ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected a condition
    |                   |
    |                   required by a bound introduced by this call
@@ -229,9 +298,9 @@ note: required by a bound in `laravel::db::Builder::<M>::filter`
    |                                             ^^^^^^^^^^^^^ required by this bound in `Builder::<M>::filter`
 
 error[E0277]: `Result<BlindCondition, laravel::Error>` can't be a condition
-  --> tests/mistakes/search.rs:41:26
+  --> tests/mistakes/search.rs:43:26
    |
-41 |     User::query().filter(User::email_index.matches(email).await);
+43 |     User::query().filter(User::email_index.matches(email).await);
    |                   ------ ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected a condition
    |                   |
    |                   required by a bound introduced by this call
@@ -252,34 +321,10 @@ note: required by a bound in `laravel::db::Builder::<M>::filter`
    |                                             ^^^^^^^^^^^^^ required by this bound in `Builder::<M>::filter`
 
 error[E0600]: cannot apply unary operator `!` to type `BlindCondition`
-  --> tests/mistakes/search.rs:49:13
-   |
-49 |     let _ = !is_rob.clone();
-   |             ^^^^^^^^^^^^^^^ cannot apply unary operator `!`
-   |
-note: `BlindCondition` does not implement `Not`
-  --> src/search.rs
-   |
-   | pub struct BlindCondition(Condition);
-   | ^^^^^^^^^^^^^^^^^^^^^^^^^ `BlindCondition` is defined in another crate
-
-error[E0600]: cannot apply unary operator `!` to type `BlindCondition`
-  --> tests/mistakes/search.rs:50:13
-   |
-50 |     let _ = !(is_rob.clone() | is_rob.clone());
-   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ cannot apply unary operator `!`
-   |
-note: `BlindCondition` does not implement `Not`
-  --> src/search.rs
-   |
-   | pub struct BlindCondition(Condition);
-   | ^^^^^^^^^^^^^^^^^^^^^^^^^ `BlindCondition` is defined in another crate
-
-error[E0600]: cannot apply unary operator `!` to type `BlindCondition`
   --> tests/mistakes/search.rs:51:13
    |
-51 |     let _ = !(is_rob.clone() & in_york.clone());
-   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ cannot apply unary operator `!`
+51 |     let _ = !is_rob.clone();
+   |             ^^^^^^^^^^^^^^^ cannot apply unary operator `!`
    |
 note: `BlindCondition` does not implement `Not`
   --> src/search.rs
@@ -290,7 +335,31 @@ note: `BlindCondition` does not implement `Not`
 error[E0600]: cannot apply unary operator `!` to type `BlindCondition`
   --> tests/mistakes/search.rs:52:13
    |
-52 |     let _ = !(in_york | is_rob.clone());
+52 |     let _ = !(is_rob.clone() | is_rob.clone());
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ cannot apply unary operator `!`
+   |
+note: `BlindCondition` does not implement `Not`
+  --> src/search.rs
+   |
+   | pub struct BlindCondition(Condition);
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^ `BlindCondition` is defined in another crate
+
+error[E0600]: cannot apply unary operator `!` to type `BlindCondition`
+  --> tests/mistakes/search.rs:53:13
+   |
+53 |     let _ = !(is_rob.clone() & in_york.clone());
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ cannot apply unary operator `!`
+   |
+note: `BlindCondition` does not implement `Not`
+  --> src/search.rs
+   |
+   | pub struct BlindCondition(Condition);
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^ `BlindCondition` is defined in another crate
+
+error[E0600]: cannot apply unary operator `!` to type `BlindCondition`
+  --> tests/mistakes/search.rs:54:13
+   |
+54 |     let _ = !(in_york | is_rob.clone());
    |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^ cannot apply unary operator `!`
    |
 note: `BlindCondition` does not implement `Not`
@@ -300,9 +369,9 @@ note: `BlindCondition` does not implement `Not`
    | ^^^^^^^^^^^^^^^^^^^^^^^^^ `BlindCondition` is defined in another crate
 
 error[E0277]: the trait bound `Condition: From<BlindCondition>` is not satisfied
-  --> tests/mistakes/search.rs:53:35
+  --> tests/mistakes/search.rs:55:35
    |
-53 |     let _: db::Condition = is_rob.into();
+55 |     let _: db::Condition = is_rob.into();
    |                                   ^^^^ the trait `From<BlindCondition>` is not implemented for `Condition`
    |
 help: `Condition` implements trait `From<T>`
@@ -321,26 +390,26 @@ help: `Condition` implements trait `From<T>`
    = note: required for `BlindCondition` to implement `Into<Condition>`
 
 error[E0277]: this blind index can't be searched for a `{integer}`
-  --> tests/mistakes/search.rs:58:31
+  --> tests/mistakes/search.rs:60:23
    |
-58 |     User::email_index.matches(42).await?;
-   |                       ------- ^^ expected a value for `std::string::String`
+60 |     User::email_index.matches(42).await?;
+   |                       ^^^^^^^ -- `{integer}` doesn't satisfy the trait bound
    |                       |
-   |                       required by a bound introduced by this call
+   |                       expected a value for `std::string::String`
    |
-   = help: the trait `IntoPlain<std::string::String>` is not implemented for `{integer}`
+   = help: the trait `SearchValue<std::string::String>` is not implemented for `{integer}`
+   = note: an index over several columns takes a tuple with a value for each of them
    = note: a column on its own isn't indexed when it's NULL: find those rows with the column's `is_null()`
-   = help: the following other types implement trait `IntoPlain<T>`:
-             `&f64` implements `IntoPlain<f64>`
-             `&f64` implements `IntoPlain<std::option::Option<f64>>`
-             `&i16` implements `IntoPlain<i16>`
-             `&i16` implements `IntoPlain<std::option::Option<i16>>`
-             `&i32` implements `IntoPlain<i32>`
-             `&i32` implements `IntoPlain<std::option::Option<i32>>`
-             `&i64` implements `IntoPlain<i64>`
-             `&i64` implements `IntoPlain<std::option::Option<i64>>`
+   = help: the following other types implement trait `SearchValue<V>`:
+             `(X1,)` implements `SearchValue<(T1,)>`
+             `(X1, X2)` implements `SearchValue<(T1, T2)>`
+             `(X1, X2, X3)` implements `SearchValue<(T1, T2, T3)>`
+             `(X1, X2, X3, X4)` implements `SearchValue<(T1, T2, T3, T4)>`
+             `(X1, X2, X3, X4, X5)` implements `SearchValue<(T1, T2, T3, T4, T5)>`
+             `(X1, X2, X3, X4, X5, X6)` implements `SearchValue<(T1, T2, T3, T4, T5, T6)>`
+             `(X1, X2, X3, X4, X5, X6, X7)` implements `SearchValue<(T1, T2, T3, T4, T5, T6, T7)>`
+             `(X1, X2, X3, X4, X5, X6, X7, X8)` implements `SearchValue<(T1, T2, T3, T4, T5, T6, T7, T8)>`
            and $N others
-   = note: required for `{integer}` to implement `SearchValue<std::string::String>`
 note: required by a bound in `BlindIndex::<M, V, K>::matches`
   --> src/search.rs
    |
@@ -350,24 +419,25 @@ note: required by a bound in `BlindIndex::<M, V, K>::matches`
    |         value: impl SearchValue<V>,
    |                     ^^^^^^^^^^^^^^ required by this bound in `BlindIndex::<M, V, K>::matches`
 
-error[E0277]: a `{integer}` can't be used as a `std::string::String`
-  --> tests/mistakes/search.rs:58:5
+error[E0277]: this blind index can't be searched for a `{integer}`
+  --> tests/mistakes/search.rs:60:5
    |
-58 |     User::email_index.matches(42).await?;
-   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected a value of the column's type, a reference to one, or an `Option` of these if it's nullable
+60 |     User::email_index.matches(42).await?;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected a value for `std::string::String`
    |
-   = help: the trait `IntoPlain<std::string::String>` is not implemented for `{integer}`
-   = help: the following other types implement trait `IntoPlain<T>`:
-             `&f64` implements `IntoPlain<f64>`
-             `&f64` implements `IntoPlain<std::option::Option<f64>>`
-             `&i16` implements `IntoPlain<i16>`
-             `&i16` implements `IntoPlain<std::option::Option<i16>>`
-             `&i32` implements `IntoPlain<i32>`
-             `&i32` implements `IntoPlain<std::option::Option<i32>>`
-             `&i64` implements `IntoPlain<i64>`
-             `&i64` implements `IntoPlain<std::option::Option<i64>>`
+   = help: the trait `SearchValue<std::string::String>` is not implemented for `{integer}`
+   = note: an index over several columns takes a tuple with a value for each of them
+   = note: a column on its own isn't indexed when it's NULL: find those rows with the column's `is_null()`
+   = help: the following other types implement trait `SearchValue<V>`:
+             `(X1,)` implements `SearchValue<(T1,)>`
+             `(X1, X2)` implements `SearchValue<(T1, T2)>`
+             `(X1, X2, X3)` implements `SearchValue<(T1, T2, T3)>`
+             `(X1, X2, X3, X4)` implements `SearchValue<(T1, T2, T3, T4)>`
+             `(X1, X2, X3, X4, X5)` implements `SearchValue<(T1, T2, T3, T4, T5)>`
+             `(X1, X2, X3, X4, X5, X6)` implements `SearchValue<(T1, T2, T3, T4, T5, T6)>`
+             `(X1, X2, X3, X4, X5, X6, X7)` implements `SearchValue<(T1, T2, T3, T4, T5, T6, T7)>`
+             `(X1, X2, X3, X4, X5, X6, X7, X8)` implements `SearchValue<(T1, T2, T3, T4, T5, T6, T7, T8)>`
            and $N others
-   = note: required for `{integer}` to implement `SearchValue<std::string::String>`
 note: required by a bound in `BlindIndex::<M, V, K>::matches`
   --> src/search.rs
    |
@@ -377,24 +447,25 @@ note: required by a bound in `BlindIndex::<M, V, K>::matches`
    |         value: impl SearchValue<V>,
    |                     ^^^^^^^^^^^^^^ required by this bound in `BlindIndex::<M, V, K>::matches`
 
-error[E0277]: a `{integer}` can't be used as a `std::string::String`
-  --> tests/mistakes/search.rs:58:35
+error[E0277]: this blind index can't be searched for a `{integer}`
+  --> tests/mistakes/search.rs:60:35
    |
-58 |     User::email_index.matches(42).await?;
-   |                                   ^^^^^ expected a value of the column's type, a reference to one, or an `Option` of these if it's nullable
+60 |     User::email_index.matches(42).await?;
+   |                                   ^^^^^ expected a value for `std::string::String`
    |
-   = help: the trait `IntoPlain<std::string::String>` is not implemented for `{integer}`
-   = help: the following other types implement trait `IntoPlain<T>`:
-             `&f64` implements `IntoPlain<f64>`
-             `&f64` implements `IntoPlain<std::option::Option<f64>>`
-             `&i16` implements `IntoPlain<i16>`
-             `&i16` implements `IntoPlain<std::option::Option<i16>>`
-             `&i32` implements `IntoPlain<i32>`
-             `&i32` implements `IntoPlain<std::option::Option<i32>>`
-             `&i64` implements `IntoPlain<i64>`
-             `&i64` implements `IntoPlain<std::option::Option<i64>>`
+   = help: the trait `SearchValue<std::string::String>` is not implemented for `{integer}`
+   = note: an index over several columns takes a tuple with a value for each of them
+   = note: a column on its own isn't indexed when it's NULL: find those rows with the column's `is_null()`
+   = help: the following other types implement trait `SearchValue<V>`:
+             `(X1,)` implements `SearchValue<(T1,)>`
+             `(X1, X2)` implements `SearchValue<(T1, T2)>`
+             `(X1, X2, X3)` implements `SearchValue<(T1, T2, T3)>`
+             `(X1, X2, X3, X4)` implements `SearchValue<(T1, T2, T3, T4)>`
+             `(X1, X2, X3, X4, X5)` implements `SearchValue<(T1, T2, T3, T4, T5)>`
+             `(X1, X2, X3, X4, X5, X6)` implements `SearchValue<(T1, T2, T3, T4, T5, T6)>`
+             `(X1, X2, X3, X4, X5, X6, X7)` implements `SearchValue<(T1, T2, T3, T4, T5, T6, T7)>`
+             `(X1, X2, X3, X4, X5, X6, X7, X8)` implements `SearchValue<(T1, T2, T3, T4, T5, T6, T7, T8)>`
            and $N others
-   = note: required for `{integer}` to implement `SearchValue<std::string::String>`
 note: required by a bound in `BlindIndex::<M, V, K>::matches`
   --> src/search.rs
    |
@@ -405,26 +476,26 @@ note: required by a bound in `BlindIndex::<M, V, K>::matches`
    |                     ^^^^^^^^^^^^^^ required by this bound in `BlindIndex::<M, V, K>::matches`
 
 error[E0277]: this blind index can't be searched for a `std::option::Option<&str>`
-  --> tests/mistakes/search.rs:59:31
+  --> tests/mistakes/search.rs:61:23
    |
-59 |     User::email_index.matches(None::<&str>).await?;
-   |                       ------- ^^^^^^^^^^^^ expected a value for `std::string::String`
+61 |     User::email_index.matches(None::<&str>).await?;
+   |                       ^^^^^^^ ------------ `std::option::Option<&str>` doesn't satisfy the trait bound
    |                       |
-   |                       required by a bound introduced by this call
+   |                       expected a value for `std::string::String`
    |
-   = help: the trait `IntoPlain<std::string::String>` is not implemented for `std::option::Option<&str>`
+   = help: the trait `SearchValue<std::string::String>` is not implemented for `std::option::Option<&str>`
+   = note: an index over several columns takes a tuple with a value for each of them
    = note: a column on its own isn't indexed when it's NULL: find those rows with the column's `is_null()`
-help: the following other types implement trait `IntoPlain<T>`
-  --> src/fill.rs
-   |
-   |   impl<T, V: IntoPlain<T>> IntoPlain<Option<T>> for Option<V> {
-   |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `std::option::Option<V>`
-...
-   | / impl<'a, T, V> IntoPlain<Option<T>> for &'a Option<V>
-   | | where
-   | |     &'a V: IntoPlain<T>,
-   | |________________________^ `&std::option::Option<V>`
-   = note: required for `std::option::Option<&str>` to implement `SearchValue<std::string::String>`
+   = help: the following other types implement trait `SearchValue<V>`:
+             `(X1,)` implements `SearchValue<(T1,)>`
+             `(X1, X2)` implements `SearchValue<(T1, T2)>`
+             `(X1, X2, X3)` implements `SearchValue<(T1, T2, T3)>`
+             `(X1, X2, X3, X4)` implements `SearchValue<(T1, T2, T3, T4)>`
+             `(X1, X2, X3, X4, X5)` implements `SearchValue<(T1, T2, T3, T4, T5)>`
+             `(X1, X2, X3, X4, X5, X6)` implements `SearchValue<(T1, T2, T3, T4, T5, T6)>`
+             `(X1, X2, X3, X4, X5, X6, X7)` implements `SearchValue<(T1, T2, T3, T4, T5, T6, T7)>`
+             `(X1, X2, X3, X4, X5, X6, X7, X8)` implements `SearchValue<(T1, T2, T3, T4, T5, T6, T7, T8)>`
+           and $N others
 note: required by a bound in `BlindIndex::<M, V, K>::matches`
   --> src/search.rs
    |
@@ -434,24 +505,25 @@ note: required by a bound in `BlindIndex::<M, V, K>::matches`
    |         value: impl SearchValue<V>,
    |                     ^^^^^^^^^^^^^^ required by this bound in `BlindIndex::<M, V, K>::matches`
 
-error[E0277]: a `std::option::Option<&str>` can't be used as a `std::string::String`
-  --> tests/mistakes/search.rs:59:5
+error[E0277]: this blind index can't be searched for a `std::option::Option<&str>`
+  --> tests/mistakes/search.rs:61:5
    |
-59 |     User::email_index.matches(None::<&str>).await?;
-   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected a value of the column's type, a reference to one, or an `Option` of these if it's nullable
+61 |     User::email_index.matches(None::<&str>).await?;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected a value for `std::string::String`
    |
-   = help: the trait `IntoPlain<std::string::String>` is not implemented for `std::option::Option<&str>`
-help: the following other types implement trait `IntoPlain<T>`
-  --> src/fill.rs
-   |
-   |   impl<T, V: IntoPlain<T>> IntoPlain<Option<T>> for Option<V> {
-   |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `std::option::Option<V>`
-...
-   | / impl<'a, T, V> IntoPlain<Option<T>> for &'a Option<V>
-   | | where
-   | |     &'a V: IntoPlain<T>,
-   | |________________________^ `&std::option::Option<V>`
-   = note: required for `std::option::Option<&str>` to implement `SearchValue<std::string::String>`
+   = help: the trait `SearchValue<std::string::String>` is not implemented for `std::option::Option<&str>`
+   = note: an index over several columns takes a tuple with a value for each of them
+   = note: a column on its own isn't indexed when it's NULL: find those rows with the column's `is_null()`
+   = help: the following other types implement trait `SearchValue<V>`:
+             `(X1,)` implements `SearchValue<(T1,)>`
+             `(X1, X2)` implements `SearchValue<(T1, T2)>`
+             `(X1, X2, X3)` implements `SearchValue<(T1, T2, T3)>`
+             `(X1, X2, X3, X4)` implements `SearchValue<(T1, T2, T3, T4)>`
+             `(X1, X2, X3, X4, X5)` implements `SearchValue<(T1, T2, T3, T4, T5)>`
+             `(X1, X2, X3, X4, X5, X6)` implements `SearchValue<(T1, T2, T3, T4, T5, T6)>`
+             `(X1, X2, X3, X4, X5, X6, X7)` implements `SearchValue<(T1, T2, T3, T4, T5, T6, T7)>`
+             `(X1, X2, X3, X4, X5, X6, X7, X8)` implements `SearchValue<(T1, T2, T3, T4, T5, T6, T7, T8)>`
+           and $N others
 note: required by a bound in `BlindIndex::<M, V, K>::matches`
   --> src/search.rs
    |
@@ -461,24 +533,25 @@ note: required by a bound in `BlindIndex::<M, V, K>::matches`
    |         value: impl SearchValue<V>,
    |                     ^^^^^^^^^^^^^^ required by this bound in `BlindIndex::<M, V, K>::matches`
 
-error[E0277]: a `std::option::Option<&str>` can't be used as a `std::string::String`
-  --> tests/mistakes/search.rs:59:45
+error[E0277]: this blind index can't be searched for a `std::option::Option<&str>`
+  --> tests/mistakes/search.rs:61:45
    |
-59 |     User::email_index.matches(None::<&str>).await?;
-   |                                             ^^^^^ expected a value of the column's type, a reference to one, or an `Option` of these if it's nullable
+61 |     User::email_index.matches(None::<&str>).await?;
+   |                                             ^^^^^ expected a value for `std::string::String`
    |
-   = help: the trait `IntoPlain<std::string::String>` is not implemented for `std::option::Option<&str>`
-help: the following other types implement trait `IntoPlain<T>`
-  --> src/fill.rs
-   |
-   |   impl<T, V: IntoPlain<T>> IntoPlain<Option<T>> for Option<V> {
-   |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `std::option::Option<V>`
-...
-   | / impl<'a, T, V> IntoPlain<Option<T>> for &'a Option<V>
-   | | where
-   | |     &'a V: IntoPlain<T>,
-   | |________________________^ `&std::option::Option<V>`
-   = note: required for `std::option::Option<&str>` to implement `SearchValue<std::string::String>`
+   = help: the trait `SearchValue<std::string::String>` is not implemented for `std::option::Option<&str>`
+   = note: an index over several columns takes a tuple with a value for each of them
+   = note: a column on its own isn't indexed when it's NULL: find those rows with the column's `is_null()`
+   = help: the following other types implement trait `SearchValue<V>`:
+             `(X1,)` implements `SearchValue<(T1,)>`
+             `(X1, X2)` implements `SearchValue<(T1, T2)>`
+             `(X1, X2, X3)` implements `SearchValue<(T1, T2, T3)>`
+             `(X1, X2, X3, X4)` implements `SearchValue<(T1, T2, T3, T4)>`
+             `(X1, X2, X3, X4, X5)` implements `SearchValue<(T1, T2, T3, T4, T5)>`
+             `(X1, X2, X3, X4, X5, X6)` implements `SearchValue<(T1, T2, T3, T4, T5, T6)>`
+             `(X1, X2, X3, X4, X5, X6, X7)` implements `SearchValue<(T1, T2, T3, T4, T5, T6, T7)>`
+             `(X1, X2, X3, X4, X5, X6, X7, X8)` implements `SearchValue<(T1, T2, T3, T4, T5, T6, T7, T8)>`
+           and $N others
 note: required by a bound in `BlindIndex::<M, V, K>::matches`
   --> src/search.rs
    |
@@ -489,142 +562,82 @@ note: required by a bound in `BlindIndex::<M, V, K>::matches`
    |                     ^^^^^^^^^^^^^^ required by this bound in `BlindIndex::<M, V, K>::matches`
 
 error[E0277]: this blind index can't be searched for a `(&str, &str)`
-  --> tests/mistakes/search.rs:60:31
+  --> tests/mistakes/search.rs:62:23
    |
-60 |     User::email_index.matches(("rob@example.com", "01632 960001")).await?;
-   |                       ------- ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected a value for `std::string::String`
+62 |     User::email_index.matches(("rob@example.com", "01632 960001")).await?;
+   |                       ^^^^^^^ ----------------------------------- `(&str, &str)` doesn't satisfy the trait bound
    |                       |
-   |                       required by a bound introduced by this call
+   |                       expected a value for `std::string::String`
    |
-   = help: the trait `IntoPlain<std::string::String>` is not implemented for `(&str, &str)`
+   = help: the trait `SearchValue<std::string::String>` is not implemented for `(&str, &str)`
+   = note: an index over several columns takes a tuple with a value for each of them
    = note: a column on its own isn't indexed when it's NULL: find those rows with the column's `is_null()`
-help: the following other types implement trait `IntoPlain<T>`
-  --> src/fill.rs
-   |
-   |           impl IntoPlain<$plain> for $given {
-   |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-   |           |
-   |           `&std::string::String`
-   |           `&str`
-   |           `Cow<'_, str>`
-   |           `std::string::String`
-...
-   |   plain_values!(String Vec<u8> f64 bool i8 i16 i32 i64 u8 u16 u32);
-   |   ---------------------------------------------------------------- in this macro invocation
-...
-   | / plain_values! {
-   | |     &str => String, |value| value.to_owned();
-   | |     Cow<'_, str> => String, |value| value.into_owned();
-   | |     &[u8] => Vec<u8>, |value| value.to_owned();
-   | | }
-   | |_- in this macro invocation
-   = note: required for `(&str, &str)` to implement `SearchValue<std::string::String>`
-note: required by a bound in `BlindIndex::<M, V, K>::matches`
-  --> src/search.rs
-   |
-   |     pub fn matches(
-   |            ------- required by a bound in this associated function
-   |         self,
-   |         value: impl SearchValue<V>,
-   |                     ^^^^^^^^^^^^^^ required by this bound in `BlindIndex::<M, V, K>::matches`
-   = note: this error originates in the macro `plain_values` (in Nightly builds, run with -Z macro-backtrace for more info)
-
-error[E0277]: a `(&str, &str)` can't be used as a `std::string::String`
-  --> tests/mistakes/search.rs:60:5
-   |
-60 |     User::email_index.matches(("rob@example.com", "01632 960001")).await?;
-   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected a value of the column's type, a reference to one, or an `Option` of these if it's nullable
-   |
-   = help: the trait `IntoPlain<std::string::String>` is not implemented for `(&str, &str)`
-help: the following other types implement trait `IntoPlain<T>`
-  --> src/fill.rs
-   |
-   |           impl IntoPlain<$plain> for $given {
-   |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-   |           |
-   |           `&std::string::String`
-   |           `&str`
-   |           `Cow<'_, str>`
-   |           `std::string::String`
-...
-   |   plain_values!(String Vec<u8> f64 bool i8 i16 i32 i64 u8 u16 u32);
-   |   ---------------------------------------------------------------- in this macro invocation
-...
-   | / plain_values! {
-   | |     &str => String, |value| value.to_owned();
-   | |     Cow<'_, str> => String, |value| value.into_owned();
-   | |     &[u8] => Vec<u8>, |value| value.to_owned();
-   | | }
-   | |_- in this macro invocation
-   = note: required for `(&str, &str)` to implement `SearchValue<std::string::String>`
-note: required by a bound in `BlindIndex::<M, V, K>::matches`
-  --> src/search.rs
-   |
-   |     pub fn matches(
-   |            ------- required by a bound in this associated function
-   |         self,
-   |         value: impl SearchValue<V>,
-   |                     ^^^^^^^^^^^^^^ required by this bound in `BlindIndex::<M, V, K>::matches`
-   = note: this error originates in the macro `plain_values` (in Nightly builds, run with -Z macro-backtrace for more info)
-
-error[E0277]: a `(&str, &str)` can't be used as a `std::string::String`
-  --> tests/mistakes/search.rs:60:68
-   |
-60 |     User::email_index.matches(("rob@example.com", "01632 960001")).await?;
-   |                                                                    ^^^^^ expected a value of the column's type, a reference to one, or an `Option` of these if it's nullable
-   |
-   = help: the trait `IntoPlain<std::string::String>` is not implemented for `(&str, &str)`
-help: the following other types implement trait `IntoPlain<T>`
-  --> src/fill.rs
-   |
-   |           impl IntoPlain<$plain> for $given {
-   |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-   |           |
-   |           `&std::string::String`
-   |           `&str`
-   |           `Cow<'_, str>`
-   |           `std::string::String`
-...
-   |   plain_values!(String Vec<u8> f64 bool i8 i16 i32 i64 u8 u16 u32);
-   |   ---------------------------------------------------------------- in this macro invocation
-...
-   | / plain_values! {
-   | |     &str => String, |value| value.to_owned();
-   | |     Cow<'_, str> => String, |value| value.into_owned();
-   | |     &[u8] => Vec<u8>, |value| value.to_owned();
-   | | }
-   | |_- in this macro invocation
-   = note: required for `(&str, &str)` to implement `SearchValue<std::string::String>`
-note: required by a bound in `BlindIndex::<M, V, K>::matches`
-  --> src/search.rs
-   |
-   |     pub fn matches(
-   |            ------- required by a bound in this associated function
-   |         self,
-   |         value: impl SearchValue<V>,
-   |                     ^^^^^^^^^^^^^^ required by this bound in `BlindIndex::<M, V, K>::matches`
-   = note: this error originates in the macro `plain_values` (in Nightly builds, run with -Z macro-backtrace for more info)
-
-error[E0277]: an encrypted column can't hold a `(std::string::String, std::option::Option<std::string::String>)`
-  --> tests/mistakes/search.rs:61:35
-   |
-61 |     User::email_and_phone.matches("rob@example.com").await?;
-   |                           ------- ^^^^^^^^^^^^^^^^^ expected `String`, `Vec<u8>`, `f64`, `bool`, `i8` to `i64` or `u8` to `u32`
-   |                           |
-   |                           required by a bound introduced by this call
-   |
-   = help: the trait `laravel_waxjack::Plaintext` is not implemented for `(std::string::String, std::option::Option<std::string::String>)`
-   = help: the following other types implement trait `laravel_waxjack::Plaintext`:
-             Vec<u8>
-             bool
-             f64
-             i16
-             i32
-             i64
-             i8
-             std::string::String
+   = help: the following other types implement trait `SearchValue<V>`:
+             `(X1,)` implements `SearchValue<(T1,)>`
+             `(X1, X2)` implements `SearchValue<(T1, T2)>`
+             `(X1, X2, X3)` implements `SearchValue<(T1, T2, T3)>`
+             `(X1, X2, X3, X4)` implements `SearchValue<(T1, T2, T3, T4)>`
+             `(X1, X2, X3, X4, X5)` implements `SearchValue<(T1, T2, T3, T4, T5)>`
+             `(X1, X2, X3, X4, X5, X6)` implements `SearchValue<(T1, T2, T3, T4, T5, T6)>`
+             `(X1, X2, X3, X4, X5, X6, X7)` implements `SearchValue<(T1, T2, T3, T4, T5, T6, T7)>`
+             `(X1, X2, X3, X4, X5, X6, X7, X8)` implements `SearchValue<(T1, T2, T3, T4, T5, T6, T7, T8)>`
            and $N others
-   = note: required for `&str` to implement `SearchValue<(std::string::String, std::option::Option<std::string::String>)>`
+note: required by a bound in `BlindIndex::<M, V, K>::matches`
+  --> src/search.rs
+   |
+   |     pub fn matches(
+   |            ------- required by a bound in this associated function
+   |         self,
+   |         value: impl SearchValue<V>,
+   |                     ^^^^^^^^^^^^^^ required by this bound in `BlindIndex::<M, V, K>::matches`
+
+error[E0277]: this blind index can't be searched for a `(&str, &str)`
+  --> tests/mistakes/search.rs:62:5
+   |
+62 |     User::email_index.matches(("rob@example.com", "01632 960001")).await?;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected a value for `std::string::String`
+   |
+   = help: the trait `SearchValue<std::string::String>` is not implemented for `(&str, &str)`
+   = note: an index over several columns takes a tuple with a value for each of them
+   = note: a column on its own isn't indexed when it's NULL: find those rows with the column's `is_null()`
+   = help: the following other types implement trait `SearchValue<V>`:
+             `(X1,)` implements `SearchValue<(T1,)>`
+             `(X1, X2)` implements `SearchValue<(T1, T2)>`
+             `(X1, X2, X3)` implements `SearchValue<(T1, T2, T3)>`
+             `(X1, X2, X3, X4)` implements `SearchValue<(T1, T2, T3, T4)>`
+             `(X1, X2, X3, X4, X5)` implements `SearchValue<(T1, T2, T3, T4, T5)>`
+             `(X1, X2, X3, X4, X5, X6)` implements `SearchValue<(T1, T2, T3, T4, T5, T6)>`
+             `(X1, X2, X3, X4, X5, X6, X7)` implements `SearchValue<(T1, T2, T3, T4, T5, T6, T7)>`
+             `(X1, X2, X3, X4, X5, X6, X7, X8)` implements `SearchValue<(T1, T2, T3, T4, T5, T6, T7, T8)>`
+           and $N others
+note: required by a bound in `BlindIndex::<M, V, K>::matches`
+  --> src/search.rs
+   |
+   |     pub fn matches(
+   |            ------- required by a bound in this associated function
+   |         self,
+   |         value: impl SearchValue<V>,
+   |                     ^^^^^^^^^^^^^^ required by this bound in `BlindIndex::<M, V, K>::matches`
+
+error[E0277]: this blind index can't be searched for a `(&str, &str)`
+  --> tests/mistakes/search.rs:62:68
+   |
+62 |     User::email_index.matches(("rob@example.com", "01632 960001")).await?;
+   |                                                                    ^^^^^ expected a value for `std::string::String`
+   |
+   = help: the trait `SearchValue<std::string::String>` is not implemented for `(&str, &str)`
+   = note: an index over several columns takes a tuple with a value for each of them
+   = note: a column on its own isn't indexed when it's NULL: find those rows with the column's `is_null()`
+   = help: the following other types implement trait `SearchValue<V>`:
+             `(X1,)` implements `SearchValue<(T1,)>`
+             `(X1, X2)` implements `SearchValue<(T1, T2)>`
+             `(X1, X2, X3)` implements `SearchValue<(T1, T2, T3)>`
+             `(X1, X2, X3, X4)` implements `SearchValue<(T1, T2, T3, T4)>`
+             `(X1, X2, X3, X4, X5)` implements `SearchValue<(T1, T2, T3, T4, T5)>`
+             `(X1, X2, X3, X4, X5, X6)` implements `SearchValue<(T1, T2, T3, T4, T5, T6)>`
+             `(X1, X2, X3, X4, X5, X6, X7)` implements `SearchValue<(T1, T2, T3, T4, T5, T6, T7)>`
+             `(X1, X2, X3, X4, X5, X6, X7, X8)` implements `SearchValue<(T1, T2, T3, T4, T5, T6, T7, T8)>`
+           and $N others
 note: required by a bound in `BlindIndex::<M, V, K>::matches`
   --> src/search.rs
    |
@@ -635,59 +648,26 @@ note: required by a bound in `BlindIndex::<M, V, K>::matches`
    |                     ^^^^^^^^^^^^^^ required by this bound in `BlindIndex::<M, V, K>::matches`
 
 error[E0277]: this blind index can't be searched for a `&str`
-  --> tests/mistakes/search.rs:61:35
+  --> tests/mistakes/search.rs:63:27
    |
-61 |     User::email_and_phone.matches("rob@example.com").await?;
-   |                           ------- ^^^^^^^^^^^^^^^^^ expected a value for `(std::string::String, std::option::Option<std::string::String>)`
+63 |     User::email_and_phone.matches("rob@example.com").await?;
+   |                           ^^^^^^^ ----------------- `&'static str` doesn't satisfy the trait bound
    |                           |
-   |                           required by a bound introduced by this call
+   |                           expected a value for `(std::string::String, std::option::Option<std::string::String>)`
    |
-   = help: the trait `IntoPlain<(std::string::String, std::option::Option<std::string::String>)>` is not implemented for `&str`
+   = help: the trait `SearchValue<(std::string::String, std::option::Option<std::string::String>)>` is not implemented for `&str`
+   = note: an index over several columns takes a tuple with a value for each of them
    = note: a column on its own isn't indexed when it's NULL: find those rows with the column's `is_null()`
-help: `&str` implements trait `IntoPlain<T>`
-  --> src/fill.rs
-   |
-   |           impl IntoPlain<$plain> for $given {
-   |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `IntoPlain<std::string::String>`
-...
-   |           impl IntoPlain<Option<$plain>> for $given {
-   |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `IntoPlain<std::option::Option<std::string::String>>`
-...
-   | / plain_values! {
-   | |     &str => String, |value| value.to_owned();
-   | |     Cow<'_, str> => String, |value| value.into_owned();
-   | |     &[u8] => Vec<u8>, |value| value.to_owned();
-   | | }
-   | |_- in this macro invocation
-   = note: required for `&str` to implement `SearchValue<(std::string::String, std::option::Option<std::string::String>)>`
-note: required by a bound in `BlindIndex::<M, V, K>::matches`
-  --> src/search.rs
-   |
-   |     pub fn matches(
-   |            ------- required by a bound in this associated function
-   |         self,
-   |         value: impl SearchValue<V>,
-   |                     ^^^^^^^^^^^^^^ required by this bound in `BlindIndex::<M, V, K>::matches`
-   = note: this error originates in the macro `plain_values` (in Nightly builds, run with -Z macro-backtrace for more info)
-
-error[E0277]: an encrypted column can't hold a `(std::string::String, std::option::Option<std::string::String>)`
-  --> tests/mistakes/search.rs:61:5
-   |
-61 |     User::email_and_phone.matches("rob@example.com").await?;
-   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected `String`, `Vec<u8>`, `f64`, `bool`, `i8` to `i64` or `u8` to `u32`
-   |
-   = help: the trait `laravel_waxjack::Plaintext` is not implemented for `(std::string::String, std::option::Option<std::string::String>)`
-   = help: the following other types implement trait `laravel_waxjack::Plaintext`:
-             Vec<u8>
-             bool
-             f64
-             i16
-             i32
-             i64
-             i8
-             std::string::String
+   = help: the following other types implement trait `SearchValue<V>`:
+             `(X1,)` implements `SearchValue<(T1,)>`
+             `(X1, X2)` implements `SearchValue<(T1, T2)>`
+             `(X1, X2, X3)` implements `SearchValue<(T1, T2, T3)>`
+             `(X1, X2, X3, X4)` implements `SearchValue<(T1, T2, T3, T4)>`
+             `(X1, X2, X3, X4, X5)` implements `SearchValue<(T1, T2, T3, T4, T5)>`
+             `(X1, X2, X3, X4, X5, X6)` implements `SearchValue<(T1, T2, T3, T4, T5, T6)>`
+             `(X1, X2, X3, X4, X5, X6, X7)` implements `SearchValue<(T1, T2, T3, T4, T5, T6, T7)>`
+             `(X1, X2, X3, X4, X5, X6, X7, X8)` implements `SearchValue<(T1, T2, T3, T4, T5, T6, T7, T8)>`
            and $N others
-   = note: required for `&str` to implement `SearchValue<(std::string::String, std::option::Option<std::string::String>)>`
 note: required by a bound in `BlindIndex::<M, V, K>::matches`
   --> src/search.rs
    |
@@ -697,57 +677,25 @@ note: required by a bound in `BlindIndex::<M, V, K>::matches`
    |         value: impl SearchValue<V>,
    |                     ^^^^^^^^^^^^^^ required by this bound in `BlindIndex::<M, V, K>::matches`
 
-error[E0277]: a `&str` can't be used as a `(std::string::String, std::option::Option<std::string::String>)`
-  --> tests/mistakes/search.rs:61:5
+error[E0277]: this blind index can't be searched for a `&str`
+  --> tests/mistakes/search.rs:63:5
    |
-61 |     User::email_and_phone.matches("rob@example.com").await?;
-   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected a value of the column's type, a reference to one, or an `Option` of these if it's nullable
+63 |     User::email_and_phone.matches("rob@example.com").await?;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected a value for `(std::string::String, std::option::Option<std::string::String>)`
    |
-   = help: the trait `IntoPlain<(std::string::String, std::option::Option<std::string::String>)>` is not implemented for `&str`
-help: `&str` implements trait `IntoPlain<T>`
-  --> src/fill.rs
-   |
-   |           impl IntoPlain<$plain> for $given {
-   |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `IntoPlain<std::string::String>`
-...
-   |           impl IntoPlain<Option<$plain>> for $given {
-   |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `IntoPlain<std::option::Option<std::string::String>>`
-...
-   | / plain_values! {
-   | |     &str => String, |value| value.to_owned();
-   | |     Cow<'_, str> => String, |value| value.into_owned();
-   | |     &[u8] => Vec<u8>, |value| value.to_owned();
-   | | }
-   | |_- in this macro invocation
-   = note: required for `&str` to implement `SearchValue<(std::string::String, std::option::Option<std::string::String>)>`
-note: required by a bound in `BlindIndex::<M, V, K>::matches`
-  --> src/search.rs
-   |
-   |     pub fn matches(
-   |            ------- required by a bound in this associated function
-   |         self,
-   |         value: impl SearchValue<V>,
-   |                     ^^^^^^^^^^^^^^ required by this bound in `BlindIndex::<M, V, K>::matches`
-   = note: this error originates in the macro `plain_values` (in Nightly builds, run with -Z macro-backtrace for more info)
-
-error[E0277]: an encrypted column can't hold a `(std::string::String, std::option::Option<std::string::String>)`
-  --> tests/mistakes/search.rs:61:54
-   |
-61 |     User::email_and_phone.matches("rob@example.com").await?;
-   |                                                      ^^^^^ expected `String`, `Vec<u8>`, `f64`, `bool`, `i8` to `i64` or `u8` to `u32`
-   |
-   = help: the trait `laravel_waxjack::Plaintext` is not implemented for `(std::string::String, std::option::Option<std::string::String>)`
-   = help: the following other types implement trait `laravel_waxjack::Plaintext`:
-             Vec<u8>
-             bool
-             f64
-             i16
-             i32
-             i64
-             i8
-             std::string::String
+   = help: the trait `SearchValue<(std::string::String, std::option::Option<std::string::String>)>` is not implemented for `&str`
+   = note: an index over several columns takes a tuple with a value for each of them
+   = note: a column on its own isn't indexed when it's NULL: find those rows with the column's `is_null()`
+   = help: the following other types implement trait `SearchValue<V>`:
+             `(X1,)` implements `SearchValue<(T1,)>`
+             `(X1, X2)` implements `SearchValue<(T1, T2)>`
+             `(X1, X2, X3)` implements `SearchValue<(T1, T2, T3)>`
+             `(X1, X2, X3, X4)` implements `SearchValue<(T1, T2, T3, T4)>`
+             `(X1, X2, X3, X4, X5)` implements `SearchValue<(T1, T2, T3, T4, T5)>`
+             `(X1, X2, X3, X4, X5, X6)` implements `SearchValue<(T1, T2, T3, T4, T5, T6)>`
+             `(X1, X2, X3, X4, X5, X6, X7)` implements `SearchValue<(T1, T2, T3, T4, T5, T6, T7)>`
+             `(X1, X2, X3, X4, X5, X6, X7, X8)` implements `SearchValue<(T1, T2, T3, T4, T5, T6, T7, T8)>`
            and $N others
-   = note: required for `&str` to implement `SearchValue<(std::string::String, std::option::Option<std::string::String>)>`
 note: required by a bound in `BlindIndex::<M, V, K>::matches`
   --> src/search.rs
    |
@@ -757,29 +705,25 @@ note: required by a bound in `BlindIndex::<M, V, K>::matches`
    |         value: impl SearchValue<V>,
    |                     ^^^^^^^^^^^^^^ required by this bound in `BlindIndex::<M, V, K>::matches`
 
-error[E0277]: a `&str` can't be used as a `(std::string::String, std::option::Option<std::string::String>)`
-  --> tests/mistakes/search.rs:61:54
+error[E0277]: this blind index can't be searched for a `&str`
+  --> tests/mistakes/search.rs:63:54
    |
-61 |     User::email_and_phone.matches("rob@example.com").await?;
-   |                                                      ^^^^^ expected a value of the column's type, a reference to one, or an `Option` of these if it's nullable
+63 |     User::email_and_phone.matches("rob@example.com").await?;
+   |                                                      ^^^^^ expected a value for `(std::string::String, std::option::Option<std::string::String>)`
    |
-   = help: the trait `IntoPlain<(std::string::String, std::option::Option<std::string::String>)>` is not implemented for `&str`
-help: `&str` implements trait `IntoPlain<T>`
-  --> src/fill.rs
-   |
-   |           impl IntoPlain<$plain> for $given {
-   |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `IntoPlain<std::string::String>`
-...
-   |           impl IntoPlain<Option<$plain>> for $given {
-   |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `IntoPlain<std::option::Option<std::string::String>>`
-...
-   | / plain_values! {
-   | |     &str => String, |value| value.to_owned();
-   | |     Cow<'_, str> => String, |value| value.into_owned();
-   | |     &[u8] => Vec<u8>, |value| value.to_owned();
-   | | }
-   | |_- in this macro invocation
-   = note: required for `&str` to implement `SearchValue<(std::string::String, std::option::Option<std::string::String>)>`
+   = help: the trait `SearchValue<(std::string::String, std::option::Option<std::string::String>)>` is not implemented for `&str`
+   = note: an index over several columns takes a tuple with a value for each of them
+   = note: a column on its own isn't indexed when it's NULL: find those rows with the column's `is_null()`
+   = help: the following other types implement trait `SearchValue<V>`:
+             `(X1,)` implements `SearchValue<(T1,)>`
+             `(X1, X2)` implements `SearchValue<(T1, T2)>`
+             `(X1, X2, X3)` implements `SearchValue<(T1, T2, T3)>`
+             `(X1, X2, X3, X4)` implements `SearchValue<(T1, T2, T3, T4)>`
+             `(X1, X2, X3, X4, X5)` implements `SearchValue<(T1, T2, T3, T4, T5)>`
+             `(X1, X2, X3, X4, X5, X6)` implements `SearchValue<(T1, T2, T3, T4, T5, T6)>`
+             `(X1, X2, X3, X4, X5, X6, X7)` implements `SearchValue<(T1, T2, T3, T4, T5, T6, T7)>`
+             `(X1, X2, X3, X4, X5, X6, X7, X8)` implements `SearchValue<(T1, T2, T3, T4, T5, T6, T7, T8)>`
+           and $N others
 note: required by a bound in `BlindIndex::<M, V, K>::matches`
   --> src/search.rs
    |
@@ -788,17 +732,103 @@ note: required by a bound in `BlindIndex::<M, V, K>::matches`
    |         self,
    |         value: impl SearchValue<V>,
    |                     ^^^^^^^^^^^^^^ required by this bound in `BlindIndex::<M, V, K>::matches`
-   = note: this error originates in the macro `plain_values` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: this blind index can't be searched for a `(&str,)`
+  --> tests/mistakes/search.rs:64:27
+   |
+64 |     User::email_and_phone.matches(("rob@example.com",)).await?;
+   |                           ^^^^^^^ -------------------- `(&str,)` doesn't satisfy the trait bound
+   |                           |
+   |                           expected a value for `(std::string::String, std::option::Option<std::string::String>)`
+   |
+   = help: the trait `SearchValue<(std::string::String, std::option::Option<std::string::String>)>` is not implemented for `(&str,)`
+   = note: an index over several columns takes a tuple with a value for each of them
+   = note: a column on its own isn't indexed when it's NULL: find those rows with the column's `is_null()`
+   = help: the following other types implement trait `SearchValue<V>`:
+             `(X1,)` implements `SearchValue<(T1,)>`
+             `(X1, X2)` implements `SearchValue<(T1, T2)>`
+             `(X1, X2, X3)` implements `SearchValue<(T1, T2, T3)>`
+             `(X1, X2, X3, X4)` implements `SearchValue<(T1, T2, T3, T4)>`
+             `(X1, X2, X3, X4, X5)` implements `SearchValue<(T1, T2, T3, T4, T5)>`
+             `(X1, X2, X3, X4, X5, X6)` implements `SearchValue<(T1, T2, T3, T4, T5, T6)>`
+             `(X1, X2, X3, X4, X5, X6, X7)` implements `SearchValue<(T1, T2, T3, T4, T5, T6, T7)>`
+             `(X1, X2, X3, X4, X5, X6, X7, X8)` implements `SearchValue<(T1, T2, T3, T4, T5, T6, T7, T8)>`
+           and $N others
+note: required by a bound in `BlindIndex::<M, V, K>::matches`
+  --> src/search.rs
+   |
+   |     pub fn matches(
+   |            ------- required by a bound in this associated function
+   |         self,
+   |         value: impl SearchValue<V>,
+   |                     ^^^^^^^^^^^^^^ required by this bound in `BlindIndex::<M, V, K>::matches`
+
+error[E0277]: this blind index can't be searched for a `(&str,)`
+  --> tests/mistakes/search.rs:64:5
+   |
+64 |     User::email_and_phone.matches(("rob@example.com",)).await?;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected a value for `(std::string::String, std::option::Option<std::string::String>)`
+   |
+   = help: the trait `SearchValue<(std::string::String, std::option::Option<std::string::String>)>` is not implemented for `(&str,)`
+   = note: an index over several columns takes a tuple with a value for each of them
+   = note: a column on its own isn't indexed when it's NULL: find those rows with the column's `is_null()`
+   = help: the following other types implement trait `SearchValue<V>`:
+             `(X1,)` implements `SearchValue<(T1,)>`
+             `(X1, X2)` implements `SearchValue<(T1, T2)>`
+             `(X1, X2, X3)` implements `SearchValue<(T1, T2, T3)>`
+             `(X1, X2, X3, X4)` implements `SearchValue<(T1, T2, T3, T4)>`
+             `(X1, X2, X3, X4, X5)` implements `SearchValue<(T1, T2, T3, T4, T5)>`
+             `(X1, X2, X3, X4, X5, X6)` implements `SearchValue<(T1, T2, T3, T4, T5, T6)>`
+             `(X1, X2, X3, X4, X5, X6, X7)` implements `SearchValue<(T1, T2, T3, T4, T5, T6, T7)>`
+             `(X1, X2, X3, X4, X5, X6, X7, X8)` implements `SearchValue<(T1, T2, T3, T4, T5, T6, T7, T8)>`
+           and $N others
+note: required by a bound in `BlindIndex::<M, V, K>::matches`
+  --> src/search.rs
+   |
+   |     pub fn matches(
+   |            ------- required by a bound in this associated function
+   |         self,
+   |         value: impl SearchValue<V>,
+   |                     ^^^^^^^^^^^^^^ required by this bound in `BlindIndex::<M, V, K>::matches`
+
+error[E0277]: this blind index can't be searched for a `(&str,)`
+  --> tests/mistakes/search.rs:64:57
+   |
+64 |     User::email_and_phone.matches(("rob@example.com",)).await?;
+   |                                                         ^^^^^ expected a value for `(std::string::String, std::option::Option<std::string::String>)`
+   |
+   = help: the trait `SearchValue<(std::string::String, std::option::Option<std::string::String>)>` is not implemented for `(&str,)`
+   = note: an index over several columns takes a tuple with a value for each of them
+   = note: a column on its own isn't indexed when it's NULL: find those rows with the column's `is_null()`
+   = help: the following other types implement trait `SearchValue<V>`:
+             `(X1,)` implements `SearchValue<(T1,)>`
+             `(X1, X2)` implements `SearchValue<(T1, T2)>`
+             `(X1, X2, X3)` implements `SearchValue<(T1, T2, T3)>`
+             `(X1, X2, X3, X4)` implements `SearchValue<(T1, T2, T3, T4)>`
+             `(X1, X2, X3, X4, X5)` implements `SearchValue<(T1, T2, T3, T4, T5)>`
+             `(X1, X2, X3, X4, X5, X6)` implements `SearchValue<(T1, T2, T3, T4, T5, T6)>`
+             `(X1, X2, X3, X4, X5, X6, X7)` implements `SearchValue<(T1, T2, T3, T4, T5, T6, T7)>`
+             `(X1, X2, X3, X4, X5, X6, X7, X8)` implements `SearchValue<(T1, T2, T3, T4, T5, T6, T7, T8)>`
+           and $N others
+note: required by a bound in `BlindIndex::<M, V, K>::matches`
+  --> src/search.rs
+   |
+   |     pub fn matches(
+   |            ------- required by a bound in this associated function
+   |         self,
+   |         value: impl SearchValue<V>,
+   |                     ^^^^^^^^^^^^^^ required by this bound in `BlindIndex::<M, V, K>::matches`
 
 error[E0277]: this blind index can't be searched for a `(std::option::Option<&str>, &str)`
-  --> tests/mistakes/search.rs:62:35
+  --> tests/mistakes/search.rs:65:35
    |
-62 |     User::email_and_phone.matches((None::<&str>, "01632 960001")).await?;
+65 |     User::email_and_phone.matches((None::<&str>, "01632 960001")).await?;
    |                           ------- ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected a value for `(std::string::String, std::option::Option<std::string::String>)`
    |                           |
    |                           required by a bound introduced by this call
    |
    = help: the trait `SearchValue<(std::string::String, std::option::Option<std::string::String>)>` is not implemented for `(std::option::Option<&str>, &str)`
+   = note: an index over several columns takes a tuple with a value for each of them
    = note: a column on its own isn't indexed when it's NULL: find those rows with the column's `is_null()`
    = help: the following other types implement trait `SearchValue<V>`:
              `(X1,)` implements `SearchValue<(T1,)>`
@@ -820,12 +850,13 @@ note: required by a bound in `BlindIndex::<M, V, K>::matches`
    |                     ^^^^^^^^^^^^^^ required by this bound in `BlindIndex::<M, V, K>::matches`
 
 error[E0277]: this blind index can't be searched for a `(std::option::Option<&str>, &str)`
-  --> tests/mistakes/search.rs:62:5
+  --> tests/mistakes/search.rs:65:5
    |
-62 |     User::email_and_phone.matches((None::<&str>, "01632 960001")).await?;
+65 |     User::email_and_phone.matches((None::<&str>, "01632 960001")).await?;
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected a value for `(std::string::String, std::option::Option<std::string::String>)`
    |
    = help: the trait `SearchValue<(std::string::String, std::option::Option<std::string::String>)>` is not implemented for `(std::option::Option<&str>, &str)`
+   = note: an index over several columns takes a tuple with a value for each of them
    = note: a column on its own isn't indexed when it's NULL: find those rows with the column's `is_null()`
    = help: the following other types implement trait `SearchValue<V>`:
              `(X1,)` implements `SearchValue<(T1,)>`
@@ -847,12 +878,13 @@ note: required by a bound in `BlindIndex::<M, V, K>::matches`
    |                     ^^^^^^^^^^^^^^ required by this bound in `BlindIndex::<M, V, K>::matches`
 
 error[E0277]: this blind index can't be searched for a `(std::option::Option<&str>, &str)`
-  --> tests/mistakes/search.rs:62:67
+  --> tests/mistakes/search.rs:65:67
    |
-62 |     User::email_and_phone.matches((None::<&str>, "01632 960001")).await?;
+65 |     User::email_and_phone.matches((None::<&str>, "01632 960001")).await?;
    |                                                                   ^^^^^ expected a value for `(std::string::String, std::option::Option<std::string::String>)`
    |
    = help: the trait `SearchValue<(std::string::String, std::option::Option<std::string::String>)>` is not implemented for `(std::option::Option<&str>, &str)`
+   = note: an index over several columns takes a tuple with a value for each of them
    = note: a column on its own isn't indexed when it's NULL: find those rows with the column's `is_null()`
    = help: the following other types implement trait `SearchValue<V>`:
              `(X1,)` implements `SearchValue<(T1,)>`

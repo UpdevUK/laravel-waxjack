@@ -208,7 +208,7 @@ pub use model::Waxjack;
 pub use plaintext::Plaintext;
 pub use provider::WaxjackServiceProvider;
 pub use schema::{KeyType, add_source, blind_indexes, is_ciphertext, is_ciphertext_of};
-pub use search::{BlindCondition, BlindIndex, Checked, Exact, SearchValue};
+pub use search::{BlindCondition, BlindIndex, Checked, Exact, IndexKind, SearchValue};
 pub use sync::{IntoSync, sync};
 pub use upkeep::{before_create, before_update};
 pub use value::{Ciphered, Sealed};

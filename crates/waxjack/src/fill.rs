@@ -73,8 +73,9 @@ impl<V> fmt::Debug for Secret<V> {
     }
 }
 
-/// A value that [`secret`] and a search accept for a column that holds a `T`: a `T`, a reference to one, a `&str` or `Cow<str>` for a
-/// `String`, or a `&[u8]` for a `Vec<u8>`. For a nullable column, `T` is an `Option` and the value can be one too.
+/// A value that [`secret`] and a search accept for a column that holds a `T`: a `T`, a reference to one unless it's an
+/// enum, a `&str` or `Cow<str>` for a `String`, or a `&[u8]` for a `Vec<u8>`. For a nullable column, `T` is an `Option`
+/// and the value can be one too.
 ///
 /// Only this crate implements it.
 #[diagnostic::on_unimplemented(

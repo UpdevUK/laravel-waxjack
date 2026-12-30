@@ -9,14 +9,14 @@ use std::sync::{Arc, Mutex};
 use laravel::config::database::ConnectionConfig;
 use laravel::db::{self, AssertSqlSafe, Builder, Driver, Row, col, values};
 use laravel::model::{HasMany, create, model, update};
-use laravel::str::Ulid;
+use laravel::str::{Ulid, Uuid};
 use laravel::time::civil::Date;
 use laravel::{Application, Enum};
 use laravel_waxjack::engine::{
     Boring, COMPOUND_INDEXES, IndexHash, IndexSpec, KeyRing, Piece, Place, RootKey, Suite, compound_input,
 };
 use laravel_waxjack::{
-    BlindCondition, Ciphered, IndexedEnum, KeyType, Sealed, Waxjack, blind_indexes, key_ring, secret,
+    BlindCondition, Ciphered, IndexedEnum, KeyType, Sealed, Waxjack, blind_indexes, key_ring, secret, sync,
 };
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
@@ -29,14 +29,22 @@ support::on_each_database! { with crate::app;
     an_index_over_dates_and_enums_takes_them_as_they_are
     a_short_index_is_checked_row_by_row
     a_limit_counts_the_rows_that_match
+    a_page_counts_only_the_rows_that_match
+    a_join_can_repeat_a_row
+    a_search_can_find_more_rows_than_a_query_can_name
     rows_from_php_and_from_a_previous_key_are_found
     an_outdated_index_row_finds_nothing
+    an_index_row_from_php_can_be_outdated
     a_row_that_cannot_be_read_is_reported_and_left_out
+    a_row_that_does_not_fit_the_model_is_an_error
     a_changed_index_table_does_not_fool_first
     a_row_that_changes_during_a_search_is_left_out
+    first_looks_again_when_its_row_changes
+    a_row_that_keeps_changing_is_never_returned_with_another_value
     a_table_shared_with_php_has_no_source
     text_keys_work_too
     a_query_on_another_connection_searches_there
+    a_model_with_a_connection_searches_there
     a_search_reads_only_the_rows_with_its_hash
 }
 
@@ -85,6 +93,7 @@ pub struct Note {
 #[model(hooks)]
 #[derive(Waxjack)]
 #[blind_index(guest_day_and_kind(columns(guest, day, kind, second_kind), fast))]
+#[blind_index(guest_and_keys(columns(guest, next_day, room, token), fast))]
 pub struct Visit {
     pub id: i64,
     #[serde(skip)]
@@ -92,6 +101,9 @@ pub struct Visit {
     pub day: Date,
     pub kind: Kind,
     pub second_kind: Option<Kind>,
+    pub next_day: Option<Date>,
+    pub room: Option<Uuid>,
+    pub token: Option<Ulid>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Enum)]
@@ -123,6 +135,16 @@ pub struct Device {
     #[blind_index(serial_index(fast))]
     #[blind_index(serial_short(bits = 8, fast))]
     pub serial: Ciphered<String, DeviceSerial>,
+}
+
+/// A table in another database.
+#[model(hooks, connection = "archive")]
+#[derive(Waxjack)]
+pub struct Record {
+    pub id: i64,
+    #[serde(skip)]
+    #[blind_index(name_index(fast))]
+    pub name: Ciphered<String, RecordName>,
 }
 
 /// The errors that the application under test reported. Each test has an application, and a thread, of its own.
@@ -398,6 +420,9 @@ async fn an_index_over_dates_and_enums_takes_them_as_they_are() -> laravel::Resu
             table.date("day");
             table.string("kind");
             table.string("second_kind").nullable();
+            table.date("next_day").nullable();
+            table.uuid("room").nullable();
+            table.ulid("token").nullable();
         })
         .await?;
     let day: Date = "1980-05-01".parse()?;
@@ -429,6 +454,34 @@ async fn an_index_over_dates_and_enums_takes_them_as_they_are() -> laravel::Resu
         .first(Visit::query(), ("Ann", day.tomorrow()?, Kind::CheckUp, None::<Kind>))
         .await?;
     assert!(next_day.is_none());
+
+    // In columns that can be NULL, by value and as a reference.
+    let (room, token): (Uuid, Ulid) = (Uuid::from_u128(7), "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse()?);
+    let full = create!(Visit {
+        guest: "Zoe",
+        day: day,
+        kind: Kind::CheckUp,
+        next_day: day,
+        room: room,
+        token: token
+    })
+    .await?
+    .id;
+    let index = Visit::guest_and_keys;
+    let found = [
+        index.first(Visit::query(), ("Zoe", day, room, token)).await?,
+        index.first(Visit::query(), ("Zoe", &day, &room, &token)).await?,
+        index
+            .first(Visit::query(), ("Zoe", Some(day), &Some(room), Some(&token)))
+            .await?,
+    ];
+    assert_eq!(found.map(|visit| visit.unwrap().id), [full; 3]);
+    let nothing = (None::<Date>, None::<Uuid>, None::<Ulid>);
+    let without = index.get(Visit::query(), ("Ann", nothing.0, nothing.1, nothing.2));
+    assert_eq!(without.await?.len(), 2);
+    let other_room = Uuid::from_u128(8);
+    let found = index.first(Visit::query(), ("Zoe", day, other_room, token));
+    assert!(found.await?.is_none());
     Ok(())
 }
 
@@ -513,6 +566,176 @@ async fn a_limit_counts_the_rows_that_match() -> laravel::Result<()> {
     // `first` takes one row, whatever the limit of the query was.
     let first = User::email_index.first(User::query().order_by(User::id).limit(3), "rob@example.com");
     assert_eq!(first.await?.unwrap().id, matches[0]);
+    Ok(())
+}
+
+/// Changes the end of a stored value. The start stays, so the index row still counts as current.
+async fn damage(id: i64, column: &'static str) -> laravel::Result<()> {
+    let row = db::table("users").filter(col("id").eq(id));
+    let text: String = row.clone().value(column).await?.unwrap();
+    let (start, end) = text.split_at(text.len() - 4);
+    let end = if end == "AAAA" { "BBBB" } else { "AAAA" };
+    row.update(laravel::db::Values::new().set(column, format!("{start}{end}")))
+        .await?;
+    Ok(())
+}
+
+fn ids_of(users: &[User]) -> Vec<i64> {
+    users.iter().map(|user| user.id).collect()
+}
+
+async fn a_page_counts_only_the_rows_that_match() -> laravel::Result<()> {
+    create_tables().await?;
+    let names = lookalikes(3)?;
+    let mut matches = Vec::new();
+    for number in 0..5 {
+        if let Some(name) = names.get(number) {
+            create_user("other@example.com", name).await?;
+        }
+        matches.push(create_user("rob@example.com", "Rob").await?.id);
+    }
+    // The first of them can't be read, so every page starts one row later.
+    for column in ["mail", "first"] {
+        damage(matches[0], column).await?;
+    }
+
+    for (page, wanted) in [(1, &matches[1..3]), (2, &matches[3..5]), (3, &matches[5..])] {
+        let query = || User::query().order_by(User::id).for_page(page, 2);
+        let long = User::email_index.get(query(), "rob@example.com").await?;
+        assert_eq!(ids_of(&long), wanted, "page {page}");
+        let short = User::first_short.get(query(), "Rob").await?;
+        assert_eq!(ids_of(&short), wanted, "page {page}");
+    }
+    // An offset alone, and one with a lock behind it.
+    let query = || User::query().order_by(User::id.desc()).offset(2);
+    let rest = [matches[2], matches[1]];
+    let long = User::email_index.get(query(), "rob@example.com").await?;
+    assert_eq!(ids_of(&long), rest);
+    let short = User::first_short.get(query().lock_for_update(), "Rob").await?;
+    assert_eq!(ids_of(&short), rest);
+    let third = User::email_index.first(query(), "rob@example.com").await?;
+    assert_eq!(third.unwrap().id, matches[2]);
+    // One in a subquery belongs to that, and not to the search.
+    let second = db::table("letters").order_by(col("id")).limit(1).offset(1);
+    db::default_connection()?
+        .schema()
+        .create("letters", |table| {
+            table.id();
+        })
+        .await?;
+    let query = || User::query().order_by(User::id).filter(!db::exists(second.clone()));
+    let found = User::email_index.get(query(), "rob@example.com").await?;
+    assert_eq!(ids_of(&found), matches[1..]);
+    let found = User::first_short.get(query().limit(2), "Rob").await?;
+    assert_eq!(ids_of(&found), matches[1..3]);
+    Ok(())
+}
+
+async fn a_join_can_repeat_a_row() -> laravel::Result<()> {
+    REPORTS.scope(Reports::default(), repeated_rows()).await
+}
+
+async fn repeated_rows() -> laravel::Result<()> {
+    create_tables().await?;
+    // It has a column with the same name as the encrypted one.
+    db::default_connection()?
+        .schema()
+        .create("letters", |table| {
+            table.id();
+            table.big_integer("user_id");
+            table.text("mail");
+        })
+        .await?;
+    let mut users = Vec::new();
+    for _ in 0..3 {
+        let user = create_user("rob@example.com", "Rob").await?.id;
+        for mail in ["one", "two", "three"] {
+            db::table("letters")
+                .insert(values! { user_id: user, mail: mail })
+                .await?;
+        }
+        users.push(user);
+    }
+    let [broken, one, two] = users[..] else {
+        panic!("there are three")
+    };
+    let letters = || {
+        let query = User::query().join("letters", col("letters.user_id").eq(User::id));
+        query.order_by(User::id).order_by(col("letters.id"))
+    };
+
+    let condition = User::email_index.matches("rob@example.com").await?;
+    assert_eq!(letters().filter(condition).count().await?, 9);
+    damage(broken, "mail").await?;
+    damage(broken, "first").await?;
+    assert_eq!(reports(), NO_REPORTS);
+    let all = [one, one, one, two, two, two];
+    let found = User::email_index.get(letters(), "rob@example.com").await?;
+    assert_eq!(ids_of(&found), all);
+    assert_eq!(reports().len(), 1);
+    let found = User::first_short.get(letters(), "Rob").await?;
+    assert_eq!(ids_of(&found), all);
+    assert_eq!(reports().len(), 1);
+    for (page, wanted) in all.chunks(2).enumerate() {
+        let query = letters().for_page(page as u64 + 1, 2);
+        let found = User::first_short.get(query, "Rob").await?;
+        assert_eq!(ids_of(&found), wanted, "page {page}");
+    }
+    Ok(())
+}
+
+/// SQLite takes 32,766 placeholders in a query.
+async fn a_search_can_find_more_rows_than_a_query_can_name() -> laravel::Result<()> {
+    const ROWS: i64 = 36_000;
+    let is_match = |id: &i64| id % 12 != 0;
+    create_tables().await?;
+    let other = lookalikes(1)?.remove(0);
+    let ring = key_ring()?;
+    let seal = |column, text: &str| ring.seal(Place { table: "users", column }, b"", text.as_bytes());
+    let (mail, first, other) = (
+        seal("mail", "rob@example.com")?,
+        seal("first", "Rob")?,
+        seal("first", &other)?,
+    );
+    create_user("rob@example.com", "Rob").await?;
+    let made = support::index_rows().await?;
+    let hash = &made.iter().find(|row| row.name == "first_short").unwrap().value;
+
+    // The first row is there already.
+    for start in (1..ROWS).step_by(500) {
+        let ids = start.max(2)..start + 500;
+        let users = ids.clone().map(|id| {
+            let first = if is_match(&id) { &first } else { &other };
+            values! { id: id, mail: mail.clone(), first: first.clone(), floor: 0 }
+        });
+        db::table("users").insert(users.collect::<Vec<_>>()).await?;
+        // Without a source, as PHP writes them.
+        let index = ids.map(|id| {
+            values! { indexable_type: "user", indexable_id: id, name: "first_short", value: hash.clone() }
+        });
+        db::table("blind_indexes").insert(index.collect::<Vec<_>>()).await?;
+    }
+    analyze().await?;
+
+    let query = || User::query().order_by(User::id);
+    let found = ids_of(&User::first_short.get(query(), "Rob").await?);
+    assert_eq!(found.len(), 33_000);
+    assert!(found.into_iter().eq((1..=ROWS).filter(is_match)));
+    let last = User::first_short.first(query().offset(32_999), "Rob").await?;
+    assert_eq!(last.unwrap().id, ROWS - 1);
+    Ok(())
+}
+
+/// Tells the database how many rows there are. It would do that by itself, but later.
+async fn analyze() -> laravel::Result<()> {
+    let connection = db::default_connection()?;
+    let tables = match connection.driver() {
+        Driver::Sqlite | Driver::Postgres => &["analyze users", "analyze blind_indexes"],
+        _ => &["analyze table users", "analyze table blind_indexes"],
+    };
+    for sql in tables {
+        connection.query(*sql).statement().await?;
+    }
     Ok(())
 }
 
@@ -625,26 +848,45 @@ async fn an_outdated_index_row_finds_nothing() -> laravel::Result<()> {
     Ok(())
 }
 
+/// PHP doesn't say what it made an index row from. Until `sync`, only the value itself can tell that it has changed.
+async fn an_index_row_from_php_can_be_outdated() -> laravel::Result<()> {
+    create_tables().await?;
+    let id = create_user("rob@example.com", "Rob").await?.id;
+    db::table("blind_indexes")
+        .update(values! { source: None::<String> })
+        .await?;
+    update!(User::query().filter(User::id.eq(id)) { email: "ann@example.com" }).await?;
+    let search = async |email: &'static str| {
+        let matches = matching(User::email_index.matches(email).await?).await?;
+        let found = User::email_index.get(User::query(), email).await?;
+        Ok::<_, laravel::Error>((matches, ids_of(&found)))
+    };
+
+    assert_eq!(search("rob@example.com").await?, (vec![id], vec![]));
+    assert_eq!(search("ann@example.com").await?, (vec![], vec![]));
+    sync(User::query()).await?;
+    assert_eq!(search("rob@example.com").await?, (vec![], vec![]));
+    assert_eq!(search("ann@example.com").await?, (vec![id], vec![id]));
+    Ok(())
+}
+
+/// What was reported since the last time.
+fn reports() -> Vec<String> {
+    REPORTS.with(|reports| std::mem::take(&mut *reports.0.lock().unwrap()))
+}
+
+const NO_REPORTS: [String; 0] = [];
+
 async fn a_row_that_cannot_be_read_is_reported_and_left_out() -> laravel::Result<()> {
     REPORTS.scope(Reports::default(), unreadable_rows()).await
 }
 
 async fn unreadable_rows() -> laravel::Result<()> {
-    let reports = || REPORTS.with(|reports| std::mem::take(&mut *reports.0.lock().unwrap()));
     create_tables().await?;
     let broken = create_user("rob@example.com", "Rob").await?.id;
     let other_broken = create_user("rob@example.com", "Rob").await?.id;
     let lookalike = create_user("rob@example.com", &lookalikes(1)?[0]).await?.id;
     let good = create_user("rob@example.com", "Rob").await?.id;
-    let damage = async |id: i64, column: &'static str| {
-        let row = db::table("users").filter(col("id").eq(id));
-        let text: String = row.clone().value(column).await?.unwrap();
-        // The start stays, so the index row still counts as current.
-        let (start, end) = text.split_at(text.len() - 4);
-        let end = if end == "AAAA" { "BBBB" } else { "AAAA" };
-        row.update(laravel::db::Values::new().set(column, format!("{start}{end}")))
-            .await
-    };
 
     // The column of one index, and then another column of the same row.
     damage(broken, "mail").await?;
@@ -652,10 +894,7 @@ async fn unreadable_rows() -> laravel::Result<()> {
     let users = User::email_index
         .get(User::query().order_by(User::id), "rob@example.com")
         .await?;
-    assert_eq!(
-        users.iter().map(|user| user.id).collect::<Vec<_>>(),
-        [other_broken, lookalike, good]
-    );
+    assert_eq!(ids_of(&users), [other_broken, lookalike, good]);
     let reported = reports();
     assert_eq!(reported.len(), 1, "{reported:?}");
     assert!(
@@ -688,7 +927,9 @@ async fn unreadable_rows() -> laravel::Result<()> {
     assert!(User::last_index.first(User::query(), "Lee").await?.is_some());
     damage(user.id, "last").await?;
     assert!(User::last_index.first(User::query(), "Lee").await?.is_none());
-    assert!(!reports().is_empty());
+    let reported = reports();
+    assert_eq!(reported.len(), 1, "{reported:?}");
+    assert!(reported[0].contains("User.last"), "{reported:?}");
 
     // Any other error is an error.
     let broken_query = User::query().filter(col("no_such_column").eq(1));
@@ -699,6 +940,32 @@ async fn unreadable_rows() -> laravel::Result<()> {
             .is_err()
     );
     assert!(User::first_short.get(broken_query, "Rob").await.is_err());
+    Ok(())
+}
+
+/// This isn't damage. Every query for the row fails, and the model is what has to change.
+async fn a_row_that_does_not_fit_the_model_is_an_error() -> laravel::Result<()> {
+    REPORTS.scope(Reports::default(), required_column_with_null()).await
+}
+
+async fn required_column_with_null() -> laravel::Result<()> {
+    create_tables().await?;
+    db::default_connection()?
+        .schema()
+        .alter("users", |table| {
+            table.text("first").nullable().change();
+        })
+        .await?;
+    let id = create_user("rob@example.com", "Rob").await?.id;
+    update!(User::query().filter(User::id.eq(id)) { last: secret("Lane") }).await?;
+    sync(User::query()).await?;
+    db::table("users").update(values! { first: None::<String> }).await?;
+
+    assert!(User::query().get().await.is_err());
+    assert!(User::email_index.get(User::query(), "rob@example.com").await.is_err());
+    let offset = User::query().order_by(User::id).offset(1);
+    assert!(User::email_index.get(offset, "rob@example.com").await.is_err());
+    assert_eq!(reports(), NO_REPORTS);
     Ok(())
 }
 
@@ -791,6 +1058,76 @@ async fn a_row_that_changes_during_a_search_is_left_out() -> laravel::Result<()>
     Ok(())
 }
 
+/// Another row matches the whole time, and has to be found.
+async fn first_looks_again_when_its_row_changes() -> laravel::Result<()> {
+    create_customers().await?;
+
+    // The index row stays when a query changes the row, and not when it's deleted.
+    for (wait, is_deleted) in (0..8).flat_map(|wait| [(wait, false), (wait, true)]) {
+        let first = create!(Customer {
+            email: "rob@example.com"
+        })
+        .await?
+        .id;
+        let second = create!(Customer {
+            email: "rob@example.com"
+        })
+        .await?
+        .id;
+
+        let change = async {
+            for _ in 0..wait {
+                db::table("customers").count().await?;
+            }
+            if is_deleted {
+                return Customer::find(first).await?.unwrap().delete().await;
+            }
+            update!(Customer::query().filter(Customer::id.eq(first)) { email: "zoe@example.com" }).await?;
+            Ok(())
+        };
+        let query = Customer::query().order_by(Customer::id);
+        let (found, change) = tokio::join!(Customer::email_index.first(query, "rob@example.com"), change);
+        change?;
+        let found = found?.unwrap_or_else(|| panic!("nothing found after {wait} queries"));
+        assert!([first, second].contains(&found.id));
+        assert_eq!(found.email.as_str(), "rob@example.com", "after {wait} queries");
+        db::table("customers").delete().await?;
+        db::table("php_indexes").delete().await?;
+    }
+    Ok(())
+}
+
+async fn a_row_that_keeps_changing_is_never_returned_with_another_value() -> laravel::Result<()> {
+    create_customers().await?;
+    let id = create!(Customer {
+        email: "rob@example.com"
+    })
+    .await?
+    .id;
+    let changes = async {
+        loop {
+            for email in ["zoe@example.com", "rob@example.com"] {
+                update!(Customer::query().filter(Customer::id.eq(id)) { email: email }).await?;
+            }
+        }
+        #[allow(unreachable_code, reason = "it gives the block its type")]
+        Ok::<(), laravel::Error>(())
+    };
+    let searches = async {
+        for _ in 0..200 {
+            for customer in Customer::email_index.get(Customer::query(), "rob@example.com").await? {
+                assert_eq!(customer.email.as_str(), "rob@example.com");
+            }
+        }
+        Ok(())
+    };
+
+    tokio::select! {
+        result = changes => result,
+        result = searches => result,
+    }
+}
+
 async fn a_table_shared_with_php_has_no_source() -> laravel::Result<()> {
     create_customers().await?;
     let mut rob = create!(Customer {
@@ -873,6 +1210,42 @@ async fn a_query_on_another_connection_searches_there() -> laravel::Result<()> {
     db::using_connection("archive", search).await
 }
 
+async fn a_model_with_a_connection_searches_there() -> laravel::Result<()> {
+    db::manager().add_connection("archive", support::sqlite());
+    let archive = db::connection("archive")?;
+    archive
+        .schema()
+        .create("records", |table| {
+            table.id();
+            table.text("name");
+        })
+        .await?;
+    create_tables_on("archive").await?;
+    let rob = create!(Record { name: "Rob" }).await?.id;
+    let ann = create!(Record { name: "Rob" }).await?.id;
+    update!(Record::query().filter(Record::id.eq(ann)) { name: "Ann" }).await?;
+
+    let condition = Record::name_index.matches("Rob").await?;
+    // The SQL is for SQLite, whatever the default connection is.
+    let query = Record::query().filter(condition);
+    assert!(!query.to_sql()?.text().contains("hex("), "{}", query.to_sql()?.text());
+    assert_eq!(query.pluck(Record::id).await?, [rob]);
+    let found = Record::name_index.first(Record::query(), "Rob").await?.unwrap();
+    assert_eq!(found.id, rob);
+
+    // If a condition for MySQL gets to SQLite after all, it doesn't find outdated rows there.
+    let changed = db::using_connection("archive", async {
+        let id = create_user("rob@example.com", "Rob").await?.id;
+        update!(User::query().filter(User::id.eq(id)) { email: "ann@example.com" }).await?;
+        Ok::<_, laravel::Error>(id)
+    })
+    .await?;
+    let condition = User::email_index.matches("rob@example.com").await?;
+    let found = ids(User::query().connection("archive").filter(condition)).await?;
+    assert_eq!(found, NONE, "{changed} has changed");
+    Ok(())
+}
+
 async fn a_search_reads_only_the_rows_with_its_hash() -> laravel::Result<()> {
     create_tables().await?;
     let connection = db::default_connection()?;
@@ -888,13 +1261,7 @@ async fn a_search_reads_only_the_rows_with_its_hash() -> laravel::Result<()> {
         });
         db::table("blind_indexes").insert(index.collect::<Vec<_>>()).await?;
     }
-    let tables = match connection.driver() {
-        Driver::Sqlite | Driver::Postgres => &["analyze users", "analyze blind_indexes"],
-        _ => &["analyze table users", "analyze table blind_indexes"],
-    };
-    for sql in tables {
-        connection.query(*sql).statement().await?;
-    }
+    analyze().await?;
 
     let condition = User::email_index.matches("rob@example.com").await?;
     let sql = User::query().filter(condition).to_sql()?;
@@ -956,4 +1323,14 @@ fn a_search_can_move_to_another_thread() {
 #[test]
 fn an_index_does_not_print_its_search() {
     assert_eq!(format!("{:?}", User::email_index), "BlindIndex(email_index)");
+}
+
+#[tokio::test]
+async fn a_condition_does_not_print_its_hashes() -> laravel::Result<()> {
+    let print = async || {
+        let condition = User::email_index.matches("rob@example.com").await?;
+        assert_eq!(format!("{condition:?}"), "BlindCondition(..)");
+        Ok(())
+    };
+    app(support::sqlite()).scope(print).await
 }

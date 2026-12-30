@@ -128,37 +128,47 @@ pub(crate) fn listen<M: Waxjack>(events: &mut Dispatcher) {
 
 async fn created<M: Waxjack>(event: Event<Created<M>>) -> laravel::Result<()> {
     let model = &event.model;
-    let key = M::META.key.get(model);
     let connection = connection_of(model)?;
+    let row = connection
+        .table(M::META.table)
+        .filter(col(M::META.key.name()).eq(M::META.key.get(model).clone()));
     if let Some(column) = first_column::<M>()
         && transaction::is_required()
         && !connection.in_transaction()
     {
         // There is no rollback that could do this.
-        connection
-            .table(M::META.table)
-            .filter(col(M::META.key.name()).eq(key.clone()))
-            .delete()
+        row.delete()
             .await
             .context(NoTransaction::after_create::<M>(column, &connection))?;
 
         return Err(NoTransaction::undone_create::<M>(column, &connection).into());
     }
 
+    let result = index_new(model, &connection).await;
+    // If the application handles the error inside the transaction, no rollback deletes the row. PostgreSQL refuses to do it
+    // after a failed query, but then it doesn't commit the transaction either.
+    if result.is_err() && row.delete().await.is_err() && !connection.in_transaction() {
+        return result.context("the new row was saved, and it couldn't be deleted again");
+    }
+    result
+}
+
+/// Checks a new row and writes its index rows.
+async fn index_new<M: Waxjack>(model: &M, connection: &Connection) -> laravel::Result<()> {
     tenant::check_created(model)?;
     bound::check_new(model)?;
 
     // Values that are NULL have no index rows, and a new row can't have old ones. To look for them would make creates
     // that run at the same time fail when the isolation level is `serializable`.
     let inputs = M::INDEXES.iter().map(|index| index.input(|column| (column.of)(model)));
-    let Entries { rows, .. } = Entries::of::<M>(key, hash(inputs.collect::<laravel::Result<_>>()?).await?);
-    write::<M>(&connection, rows).await
+    let entries = hash(inputs.collect::<laravel::Result<_>>()?).await?;
+    write::<M>(connection, Entries::of::<M>(M::META.key.get(model), entries).rows).await
 }
 
 async fn updated<M: Waxjack>(event: Event<Updated<M>>) -> laravel::Result<()> {
     let model = &event.model;
     let connection = connection_of(model)?;
-    tenant::check_update(model, &event.changes, When::After)?;
+    tenant::check_update(model, &event.changes, When::Updated)?;
     bound::check_ties(model, &event.changes)?;
 
     let is_changed = |index: &&Index<M>| event.changes.columns().any(|column| index.covers(column));

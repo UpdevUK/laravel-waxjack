@@ -48,6 +48,7 @@ support::on_each_database! { with crate::app;
     the_words_are_those_of_the_framework
     a_transformed_field_is_checked_as_it_will_be_stored
     a_unique_index_can_enforce_it
+    a_handled_error_leaves_no_duplicate
 }
 
 #[model(hooks)]
@@ -1082,9 +1083,10 @@ async fn a_transformed_field_is_checked_as_it_will_be_stored() -> laravel::Resul
     Ok(())
 }
 
-async fn a_unique_index_can_enforce_it() -> laravel::Result<()> {
+/// Creates the tables with an index that refuses equal addresses, if the database has such indexes.
+async fn create_unique_tables() -> laravel::Result<bool> {
     if !matches!(db::default_connection()?.driver(), Driver::Sqlite | Driver::Postgres) {
-        return Ok(());
+        return Ok(false);
     }
     create_tables().await?;
     db::query!(
@@ -1093,6 +1095,14 @@ async fn a_unique_index_can_enforce_it() -> laravel::Result<()> {
     )
     .statement()
     .await?;
+
+    Ok(true)
+}
+
+async fn a_unique_index_can_enforce_it() -> laravel::Result<()> {
+    if !create_unique_tables().await? {
+        return Ok(());
+    }
 
     let mut rob = create_user("rob@example.com").await?;
     let save = db::transaction(async |_| create_user("Rob@example.com").await);
@@ -1114,5 +1124,43 @@ async fn a_unique_index_can_enforce_it() -> laravel::Result<()> {
     create_user("rob@example.com").await?;
     ann.delete().await?;
     create_user("ann@example.com").await?;
+    Ok(())
+}
+
+/// The row is written before its index row, so an application that goes on after the error must not commit it.
+async fn a_handled_error_leaves_no_duplicate() -> laravel::Result<()> {
+    if !create_unique_tables().await? {
+        return Ok(());
+    }
+    create_user("rob@example.com").await?;
+    let mut ann = create_user("ann@example.com").await?;
+    let find = async |email| User::email_index.first(User::query(), email).await;
+
+    // SQLite commits what is left of the transaction. PostgreSQL refuses to.
+    let _ = db::transaction(async |_| {
+        let error = create_user("rob@example.com").await.unwrap_err();
+        assert!(db::is_unique_violation(&error), "{error:#}");
+        Ok(())
+    })
+    .await;
+    assert_eq!(User::query().count().await?, 2);
+
+    // As the documentation has it, with a transaction for the one write. It works inside another one too.
+    db::transaction(async |_| {
+        let created = db::transaction(async |_| create_user("rob@example.com").await).await;
+        assert!(db::is_unique_violation(&created.unwrap_err()));
+        let updated = db::transaction(async |_| {
+            laravel::model::update!(ann {
+                email: "rob@example.com"
+            })
+            .await
+        });
+        assert!(db::is_unique_violation(&updated.await.unwrap_err()));
+        Ok(())
+    })
+    .await?;
+    assert_eq!(User::query().count().await?, 2);
+    assert_eq!(find("ann@example.com").await?.unwrap().id, ann.id);
+    assert_ne!(find("rob@example.com").await?.unwrap().id, ann.id);
     Ok(())
 }

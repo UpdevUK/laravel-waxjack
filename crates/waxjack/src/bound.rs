@@ -577,8 +577,7 @@ pub(crate) fn check_new<M: Waxjack>(model: &M) -> laravel::Result<()> {
 #[derive(Debug, Error)]
 #[error(
     "`{model}.{column}` is bound to other columns of its row, and the new row has other values there than those that it \
-     was sealed for. If `{model}` has a `creating` hook, `before_create(draft)` has to be its last step. The row can't be \
-     read any more unless this create is rolled back"
+     was sealed for. If `{model}` has a `creating` hook, `before_create(draft)` has to be its last step"
 )]
 struct SealedTooEarly {
     model: &'static str,

@@ -6,11 +6,12 @@ mod support;
 
 use std::cell::RefCell;
 use std::sync::Arc;
+use std::time::Duration;
 
 use laravel::Application;
-use laravel::config::database::ConnectionConfig;
+use laravel::config::database::{ConnectionConfig, Endpoint};
 use laravel::console::Signal;
-use laravel::db::{self, Connection, Driver, FromRow, Json, Values, col, values};
+use laravel::db::{self, AssertSqlSafe, Connection, Driver, FromRow, Json, Values, col, values};
 use laravel::model::{create, model, update};
 use laravel::str::Ulid;
 use laravel::testing::MakesConsoleRequests;
@@ -20,6 +21,7 @@ use laravel_waxjack::engine::{
 use laravel_waxjack::{Ciphered, KeyType, Sealed, Waxjack, blind_indexes, is_ciphertext, secret};
 use serde_json::{Value, json};
 use support::{IndexRow, KEY, PREVIOUS_KEY, index_rows};
+use tokio::sync::Notify;
 
 support::on_each_database! {
     with crate::application;
@@ -27,17 +29,26 @@ support::on_each_database! {
     a_check_finds_the_same_and_changes_nothing
     a_new_column_and_a_new_index_are_filled
     a_wrong_key_changes_nothing
+    damaged_values_say_nothing_about_the_key
     a_column_that_is_not_text_stops_the_run
     missing_tables_and_columns_stop_the_run
     a_bad_row_is_left_alone_and_the_others_are_done
     a_row_and_its_index_rows_are_written_together
     a_run_stops_when_the_database_refuses_everything
+    a_run_goes_on_when_the_database_refuses_some_rows
     a_stopped_run_can_be_repeated
+    a_run_can_start_with_the_highest_key
     edits_during_a_run_are_not_lost
+    changes_that_are_not_committed_yet_are_waited_for
+    a_plain_value_is_bound_to_what_its_row_has_in_the_end
+    a_deadlock_is_no_problem
+    edits_during_a_check_are_no_problem
     two_runs_do_not_disturb_each_other
     outdated_index_rows_are_found
     indexes_are_rebuilt_on_demand
+    index_rows_of_other_models_are_not_looked_at
     unused_index_rows_are_pruned
+    a_model_without_an_index_prunes_nothing_of_another
     a_table_that_php_writes_to_is_pruned_by_name
     values_keep_their_binding
     documents_are_encrypted_leaf_by_leaf
@@ -68,6 +79,15 @@ pub struct Contact {
     #[serde(skip)]
     #[blind_index(note_index(fast))]
     pub note: Option<Ciphered<String, ContactNote>>,
+}
+
+/// Its index rows would have the name of the users, but it has no index.
+#[model(morph = "user", hooks)]
+#[derive(Waxjack)]
+pub struct Visitor {
+    pub id: i64,
+    #[serde(skip)]
+    pub note: Option<Sealed<String, VisitorNote>>,
 }
 
 /// Its values are bound to their rows.
@@ -162,6 +182,21 @@ async fn create_users(connection: &Connection) -> laravel::Result<()> {
     connection
         .schema()
         .create("blind_indexes", |table| blind_indexes(table, KeyType::Integer))
+        .await
+}
+
+async fn create_patients(connection: &Connection) -> laravel::Result<()> {
+    connection
+        .schema()
+        .create("patients", |table| {
+            table.ulid("id").primary();
+            table.string("clinic").nullable();
+            table.text("record");
+        })
+        .await?;
+    connection
+        .schema()
+        .create("patient_indexes", |table| blind_indexes(table, KeyType::Ulid))
         .await
 }
 
@@ -413,6 +448,35 @@ async fn a_wrong_key_changes_nothing() -> laravel::Result<()> {
     Ok(())
 }
 
+async fn damaged_values_say_nothing_about_the_key() -> laravel::Result<()> {
+    create_users(&db::default_connection()?).await?;
+    let foreign = ring(Arc::new(Nacl), &"3".repeat(64));
+    let fips = ring(Arc::new(FipsAlgorithms), KEY);
+    let age = |ring: &KeyRing, value: &[u8]| Some(seal_with(ring, "users", "age", value));
+    for (ages, is_wrong) in [
+        ([Some("nacl:AAAA".to_owned()), None], false),
+        // The first one isn't an integer. That can be seen only with the right key.
+        (
+            [
+                age(&ring(Arc::new(Nacl), KEY), b"old"),
+                age(&foreign, &41_i64.to_le_bytes()),
+            ],
+            false,
+        ),
+        ([age(&fips, &41_i64.to_le_bytes()), None], true),
+    ] {
+        db::table("users").delete().await?;
+        for age in ages {
+            let row = values! { email: "rob@example.com", age: age };
+            db::table("users").insert(row).await?;
+        }
+        let text = run("encrypt User", 1).await;
+        assert_eq!(text.contains("the key is probably wrong"), is_wrong, "{text}");
+        assert_eq!(text.contains("Nothing was changed"), is_wrong, "{text}");
+    }
+    Ok(())
+}
+
 async fn a_column_that_is_not_text_stops_the_run() -> laravel::Result<()> {
     let connection = db::default_connection()?;
     create_users(&connection).await?;
@@ -592,6 +656,44 @@ async fn a_run_stops_when_the_database_refuses_everything() -> laravel::Result<(
     Ok(())
 }
 
+async fn a_run_goes_on_when_the_database_refuses_some_rows() -> laravel::Result<()> {
+    let connection = db::default_connection()?;
+    create_users(&connection).await?;
+    connection
+        .schema()
+        .alter("users", |table| {
+            table.check("email_is_plain", !is_ciphertext("email") | col("town").eq("Rye"))
+        })
+        .await?;
+    for id in 1..=50 {
+        let town = if id % 2 == 0 { "Rye" } else { "York" };
+        let row = values! { town: town, email: format!("{id}@example.com") };
+        db::table("users").insert(row).await?;
+    }
+
+    let text = run("encrypt User", 1).await;
+    let summary = "`User`: 50 rows, 25 values encrypted, 50 index rows written, 25 rows left unchanged\n";
+    assert!(text.contains(summary), "{text}");
+    Ok(())
+}
+
+async fn a_run_can_start_with_the_highest_key() -> laravel::Result<()> {
+    create_users(&db::default_connection()?).await?;
+    for id in 1..=230 {
+        let email = format!("{id}@example.com");
+        db::table("users").insert(values! { email: email }).await?;
+    }
+
+    run_until("encrypt User --desc", 130, Some(Signal::Interrupt)).await;
+    let users = raw_users().await?;
+    assert_eq!(opened("users", "email", &users[229].email), b"230@example.com");
+    assert_eq!(users[228].email, "229@example.com");
+    let text = run("encrypt User --desc", 0).await;
+    assert!(text.contains("`User`: 230 rows, 229 values encrypted"), "{text}");
+    run("check User", 0).await;
+    Ok(())
+}
+
 async fn a_stopped_run_can_be_repeated() -> laravel::Result<()> {
     create_users(&db::default_connection()?).await?;
     for id in 1..=3 {
@@ -677,6 +779,142 @@ async fn edits_during_a_run_are_not_lost() -> laravel::Result<()> {
     run("encrypt User", 0).await;
     assert_eq!(index_rows().await?, indexes);
     Ok(())
+}
+
+/// Runs a command while a transaction holds its changes back. The command reads the old values, and has to notice the
+/// new ones when it gets to the rows.
+async fn run_during(
+    changes: impl AsyncFn() -> laravel::Result<()> + Clone + Send,
+    command: &str,
+    exit_code: u8,
+) -> laravel::Result<String> {
+    let is_changed = Notify::new();
+    let transaction = db::transaction(async |_| {
+        changes().await?;
+        is_changed.notify_one();
+        // Time for the command to get to them.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        Ok(())
+    });
+    let command = async {
+        is_changed.notified().await;
+        run(command, exit_code).await
+    };
+    let (transaction, text) = tokio::join!(transaction, command);
+    transaction?;
+
+    Ok(text)
+}
+
+async fn changes_that_are_not_committed_yet_are_waited_for() -> laravel::Result<()> {
+    create_users(&db::default_connection()?).await?;
+    for id in 1..=4 {
+        let row = values! { email: format!("{id}@example.com"), age: id.to_string() };
+        db::table("users").insert(row).await?;
+    }
+    run("encrypt User", 0).await;
+    assert_eq!(index_names(3).await?, ["age_index", "email_index", "town_and_email"]);
+    db::table("users").update(values! { email: "old@example.com" }).await?;
+
+    let user = |id: i64| db::table("users").filter(col("id").eq(id));
+    let changes = async || {
+        user(1).update(values! { email: "new@example.com" }).await?;
+        user(2).update(values! { email: "nacl:AAAA" }).await?;
+        user(3).update(values! { age: None::<String> }).await?;
+        user(4).update(values! { town: "Rye" }).await?;
+        Ok(())
+    };
+    let text = run_during(changes, "encrypt User", 1).await?;
+
+    let users = raw_users().await?;
+    assert_eq!(opened("users", "email", &users[0].email), b"new@example.com");
+    assert_eq!(users[1].email, "nacl:AAAA", "{text}");
+    assert_eq!(opened("users", "email", &users[2].email), b"old@example.com");
+    assert_eq!(users[2].age, None);
+    assert_eq!(index_names(3).await?, ["email_index", "town_and_email"]);
+    // The index over the town is right too.
+    user(2).delete().await?;
+    run("check User", 0).await;
+    Ok(())
+}
+
+async fn a_plain_value_is_bound_to_what_its_row_has_in_the_end() -> laravel::Result<()> {
+    create_patients(&db::default_connection()?).await?;
+    let id = laravel::str::ulid();
+    let row = values! { id: id.to_string(), clinic: "north", record: "a record" };
+    db::table("patients").insert(row).await?;
+
+    let changes = async || {
+        db::table("patients").update(values! { clinic: "south" }).await?;
+        Ok(())
+    };
+    run_during(changes, "encrypt Patient", 0).await?;
+    let patient = Patient::find(id).await?.unwrap();
+    assert_eq!(patient.clinic.as_deref(), Some("south"));
+    assert_eq!(*patient.record, "a record");
+    Ok(())
+}
+
+/// The application locks the index rows first, and the command locks the row first.
+async fn a_deadlock_is_no_problem() -> laravel::Result<()> {
+    create_users(&db::default_connection()?).await?;
+    db::table("users").insert(values! { email: "rob@example.com" }).await?;
+    run("encrypt User", 0).await;
+    db::table("users").update(values! { email: "new@example.com" }).await?;
+
+    let is_locked = Notify::new();
+    let application = db::transaction_with_attempts(5, async |_| {
+        db::table("blind_indexes").update(values! { value: "wrong" }).await?;
+        is_locked.notify_one();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        db::table("users").update(values! { town: "Rye" }).await?;
+        Ok(())
+    });
+    let command = async {
+        is_locked.notified().await;
+        run("encrypt User", 0).await
+    };
+    let (application, _) = tokio::join!(application, command);
+    application?;
+
+    let user = &raw_users().await?[0];
+    assert_eq!(user.town, "Rye");
+    assert_eq!(opened("users", "email", &user.email), b"new@example.com");
+    run("check User", 0).await;
+    let rows = index_rows().await?;
+    run("encrypt User --rebuild-indexes", 0).await;
+    assert_eq!(index_rows().await?, rows);
+    Ok(())
+}
+
+/// A check reads a row and its index rows one after the other, and somebody can save the row in between.
+async fn edits_during_a_check_are_no_problem() -> laravel::Result<()> {
+    create_users(&db::default_connection()?).await?;
+    let count = 60;
+    for id in 1..=count {
+        let email = format!("{id}@example.com");
+        db::table("users").insert(values! { email: email }).await?;
+    }
+    run("encrypt User", 0).await;
+
+    let edits = async {
+        for id in 1..=count {
+            db::transaction_with_attempts(10, async |_| {
+                let mut user = User::find(id).await?.unwrap();
+                let email = format!("new-{id}@example.com");
+                update!(user { email: email }).await
+            })
+            .await?;
+        }
+        Ok::<_, laravel::Error>(())
+    };
+    let checks = async {
+        for _ in 0..5 {
+            run("check User", 0).await;
+        }
+    };
+    let (edited, ()) = tokio::join!(edits, checks);
+    edited
 }
 
 async fn two_runs_do_not_disturb_each_other() -> laravel::Result<()> {
@@ -770,6 +1008,39 @@ fn index_row(morph: &str, id: i64, name: &str) -> Values {
     values! { indexable_type: morph, indexable_id: id, name: name, value: "hash" }
 }
 
+async fn index_rows_of_other_models_are_not_looked_at() -> laravel::Result<()> {
+    let right = create_current_users().await?;
+    // The same rows, but they belong to another model.
+    db::table("blind_indexes")
+        .update(values! { indexable_type: "member" })
+        .await?;
+
+    let text = run("check User", 1).await;
+    let missing = format!("{} index rows missing", right.len());
+    assert!(text.contains(&missing), "{text}");
+    run("encrypt User", 0).await;
+    let rows = index_rows().await?.into_iter();
+    let rows: Vec<_> = rows.filter(|row| row.indexable_type == "user").collect();
+    assert_eq!(rows, right);
+    Ok(())
+}
+
+async fn a_model_without_an_index_prunes_nothing_of_another() -> laravel::Result<()> {
+    let right = create_current_users().await?;
+    let connection = db::default_connection()?;
+    connection
+        .schema()
+        .create("visitors", |table| {
+            table.id();
+            table.text("note").nullable();
+        })
+        .await?;
+
+    run("encrypt Visitor --prune", 0).await;
+    assert_eq!(index_rows().await?, right);
+    Ok(())
+}
+
 async fn unused_index_rows_are_pruned() -> laravel::Result<()> {
     let right = create_current_users().await?;
     let kept = [
@@ -797,9 +1068,12 @@ async fn unused_index_rows_are_pruned() -> laravel::Result<()> {
     );
     run("encrypt User", 0).await;
     assert_eq!(everything().await?, before);
-    let text = run("encrypt User --prune-index note_index", 2).await;
-    assert!(text.contains("`User` has a blind index `note_index`"), "{text}");
-    assert_eq!(everything().await?, before);
+    // MySQL doesn't tell the two names apart.
+    for name in ["note_index", "NOTE_INDEX"] {
+        let text = run(&format!("encrypt User --prune-index {name}"), 2).await;
+        assert!(text.contains(&format!("`User` has a blind index `{name}`")), "{text}");
+        assert_eq!(everything().await?, before);
+    }
 
     let text = run("encrypt User --prune", 0).await;
     assert!(
@@ -862,6 +1136,9 @@ async fn a_table_that_php_writes_to_is_pruned_by_name() -> laravel::Result<()> {
     let others = [(1, "php_index"), (2, "php_index"), (77, "email_index")];
     let others = others.map(|(id, name)| index_row("customer", id, name));
     db::table("php_indexes").insert(others.to_vec()).await?;
+    let text = run("encrypt Customer --prune-index=old_index", 0).await;
+    assert!(!text.contains("deleted"), "{text}");
+    assert_eq!(rows().await?.len(), 4);
     let text = run("encrypt Customer --prune", 0).await;
     // The second one belongs to a row that is gone.
     assert!(
@@ -884,18 +1161,7 @@ async fn values_keep_their_binding() -> laravel::Result<()> {
         table: "patients",
         column: "record",
     };
-    let connection = db::default_connection()?;
-    let schema = || connection.schema();
-    schema()
-        .create("patients", |table| {
-            table.ulid("id").primary();
-            table.string("clinic").nullable();
-            table.text("record");
-        })
-        .await?;
-    schema()
-        .create("patient_indexes", |table| blind_indexes(table, KeyType::Ulid))
-        .await?;
+    create_patients(&db::default_connection()?).await?;
     let binding = Binding::Canonical {
         columns: &["id", "clinic"],
         literals: &[],
@@ -949,7 +1215,7 @@ async fn values_keep_their_binding() -> laravel::Result<()> {
     assert_eq!(found.count().await?, 2);
 
     // MySQL takes both for the same key.
-    if connection.driver() == Driver::MySql {
+    if db::default_connection()?.driver() == Driver::MySql {
         let id = ids[0].to_string();
         db::table("patient_indexes")
             .filter(col("indexable_id").eq(id.clone()))
@@ -1142,8 +1408,13 @@ async fn models_are_found_by_name_and_by_table() -> laravel::Result<()> {
     on_sqlite(async || {
         create_users(&db::default_connection()?).await?;
         for name in ["User", "Contact", "User Contact User"] {
-            run(&format!("encrypt {name}"), 0).await;
-            run(&format!("check {name}"), 0).await;
+            for command in ["encrypt", "check"] {
+                let text = run(&format!("{command} {name}"), 0).await;
+                assert_eq!(
+                    text.matches("`User`: 0 rows").count(),
+                    name.matches("User").count().min(1)
+                );
+            }
         }
 
         for command in ["encrypt", "check"] {
@@ -1159,6 +1430,52 @@ async fn models_are_found_by_name_and_by_table() -> laravel::Result<()> {
         Ok(())
     })
     .await
+}
+
+/// A replica can miss what was written a moment ago.
+#[tokio::test]
+async fn a_read_replica_is_not_trusted() -> laravel::Result<()> {
+    let directory = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("encrypt-replica");
+    if directory.exists() {
+        std::fs::remove_dir_all(&directory)?;
+    }
+    std::fs::create_dir_all(&directory)?;
+    let [writer, replica] = ["writer", "replica"].map(|name| format!("sqlite://{}/{name}.db", directory.display()));
+    std::fs::write(directory.join("writer.db"), "")?;
+    let mut connection = ConnectionConfig::new(writer);
+    connection.read = Some(Endpoint::new(replica));
+    connection.sticky = false;
+
+    application(connection)
+        .scope(async || {
+            let connection = db::default_connection()?;
+            create_users(&connection).await?;
+            let copy = format!("vacuum into '{}/replica.db'", directory.display());
+            connection.query(AssertSqlSafe(copy)).statement().await?;
+            db::table("users").insert(values! { email: "rob@example.com" }).await?;
+            db::table("blind_indexes")
+                .insert(index_row("user", 77, "email_index"))
+                .await?;
+            assert_eq!(raw_users().await?, []);
+
+            run("check User", 1).await;
+            let text = run("encrypt User --prune", 0).await;
+            assert!(
+                text.contains("`User`: 1 row, 1 value encrypted, 2 index rows written\n"),
+                "{text}"
+            );
+            assert!(text.contains("deleted index rows: 1 of deleted rows"), "{text}");
+            let text = run("encrypt User", 0).await;
+            assert!(text.contains("`User`: 1 row, nothing to do\n"), "{text}");
+
+            let foreign = ring(Arc::new(Nacl), &"3".repeat(64));
+            let email = seal_with(&foreign, "users", "email", b"rob@example.com");
+            db::table("users").update(values! { email: email }).await?;
+            let text = run("encrypt User", 1).await;
+            assert!(text.contains("the key is probably wrong"), "{text}");
+            Ok(())
+        })
+        .await
 }
 
 #[tokio::test]
@@ -1194,6 +1511,7 @@ async fn all_models_are_encrypted_by_default() -> laravel::Result<()> {
             ("profiles", &["document"]),
             ("customers", &["email"]),
             ("answers", &["is_smoker", "is_member", "token"]),
+            ("visitors", &["note"]),
         ] {
             connection
                 .schema()

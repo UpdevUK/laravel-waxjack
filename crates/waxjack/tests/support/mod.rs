@@ -22,18 +22,22 @@ use laravel_waxjack::WaxjackServiceProvider;
 /// tests are ignored by default, so that `cargo test` works without a server. The tests create and drop databases
 /// whose names start with `waxjack_test_`.
 ///
-/// `with crate::function;` before the tests names the function that makes the application, if it isn't [`app`].
+/// `with crate::function;` before the tests names the function that makes the application, if it isn't [`app`]. An
+/// attribute after it, such as `#[ignore = ".."]`, is for the tests on SQLite.
 macro_rules! on_each_database {
     ($($test:ident)*) => {
         $crate::support::on_each_database!(with $crate::support::app; $($test)*);
     };
+    (with $app:path; #[$attribute:meta] $($test:ident)*) => {
+        $crate::support::on_each_database!(@all $app; [#[$attribute]] $($test)*);
+    };
     (with $app:path; $($test:ident)*) => {
+        $crate::support::on_each_database!(@all $app; [] $($test)*);
+    };
+    (@all $app:path; $attributes:tt $($test:ident)*) => {
         mod sqlite {
             $(
-                #[tokio::test]
-                async fn $test() -> laravel::Result<()> {
-                    $app($crate::support::sqlite()).scope(super::$test).await
-                }
+                $crate::support::on_each_database!(@sqlite $app; $attributes $test);
             )*
         }
 
@@ -43,6 +47,13 @@ macro_rules! on_each_database {
             @server mysql "database-mysql" "LARAVEL_TEST_MYSQL_URL" "requires a MySQL server" $app; $($test)*);
         $crate::support::on_each_database!(
             @server mariadb "database-mysql" "LARAVEL_TEST_MARIADB_URL" "requires a MariaDB server" $app; $($test)*);
+    };
+    (@sqlite $app:path; [$($attribute:tt)*] $test:ident) => {
+        #[tokio::test]
+        $($attribute)*
+        async fn $test() -> laravel::Result<()> {
+            $app($crate::support::sqlite()).scope(super::$test).await
+        }
     };
     (@server $module:ident $feature:literal $variable:literal $reason:literal $app:path; $($test:ident)*) => {
         #[cfg(feature = $feature)]

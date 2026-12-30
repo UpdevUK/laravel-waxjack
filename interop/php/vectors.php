@@ -357,4 +357,5 @@ foreach ($backends as $name => $backend) {
     ];
 }
 
-file_put_contents($argv[1], json_encode($vectors, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR) . "\n");
+file_put_contents($argv[1], json_encode($vectors, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR) . "\n")
+    ?: throw new RuntimeException("can't write {$argv[1]}");

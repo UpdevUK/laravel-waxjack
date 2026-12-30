@@ -77,6 +77,10 @@ name = "own_hooks"
 required-features = ["database-sqlite"]
 
 [[test]]
+name = "php"
+required-features = ["database-sqlite"]
+
+[[test]]
 name = "plaintext"
 required-features = ["database-sqlite"]
 

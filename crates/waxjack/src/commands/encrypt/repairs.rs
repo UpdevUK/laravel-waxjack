@@ -151,15 +151,21 @@ impl Repairs {
     }
 
     /// Every combination of the values that the columns of a binding have and had. The first one has the present values.
+    ///
+    /// An old value counts as it was typed, because the column can have had another type, and as the model would write it.
     fn sources(&self, field: &Field, present: &[SourceValue]) -> Vec<Vec<SourceValue>> {
         let mut combinations = vec![present.to_vec()];
         for (position, source) in field.sources.iter().enumerate() {
             let old = self.sources.iter().filter(|(column, _)| column == source.column);
-            let old: Vec<_> = old.map(|(_, value)| value).collect();
+            let old = old.flat_map(|(_, value)| {
+                let written = (source.of_text)(value).filter(|written| written != value);
+                iter::once(value.clone()).chain(written)
+            });
+            let old: Vec<_> = old.collect();
             for combination in combinations.clone() {
                 for value in &old {
                     let mut other = combination.clone();
-                    other[position] = Some((*value).clone());
+                    other[position] = Some(value.clone());
                     combinations.push(other);
                 }
             }

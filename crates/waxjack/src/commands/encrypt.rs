@@ -63,7 +63,7 @@ async fn encrypt(
     #[arg(long)]
     from_unbound: bool,
     /// A value that a column had when others were bound to it, such as `clinic=north`. They are bound to its present
-    /// value.
+    /// value. Can be given several times.
     #[arg(long, value_name = "COLUMN=VALUE")]
     from_binding: Vec<String>,
     /// Plaintext can start with this, such as `user:`, although it looks like the prefix of a ciphertext.

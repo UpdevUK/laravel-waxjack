@@ -10,6 +10,8 @@ use laravel::Application;
 use laravel::config::database::ConnectionConfig;
 use laravel::db::{self, Connection, Json, Values, col, values};
 use laravel::model::{create, model};
+use laravel::str::Uuid;
+use laravel::time::civil::Date;
 use laravel_waxjack::engine::{Backend, Binding, Boring, JsonKey, JsonPath, KeyRing, Nacl, Place, RootKey, Suite};
 use laravel_waxjack::{Ciphered, KeyType, Waxjack, blind_indexes, secret};
 use serde_json::{Value, json};
@@ -23,6 +25,7 @@ support::on_each_database! {
     values_are_bound_to_the_rows_that_they_are_in
     values_are_bound_to_what_a_query_has_set
     every_value_that_a_column_had_can_be_named
+    old_values_can_be_written_in_different_ways
     a_repair_can_be_for_the_rows_in_the_middle
     a_plaintext_prefix_is_no_mark_of_a_ciphertext
     index_rows_of_an_old_morph_name_are_pruned
@@ -59,6 +62,18 @@ pub struct Patient {
     #[serde(skip)]
     #[encrypted(aad = "context")]
     pub note: Option<Ciphered<String, PatientNote>>,
+}
+
+#[model(hooks)]
+#[derive(Waxjack)]
+pub struct Visit {
+    pub id: i64,
+    pub is_open: bool,
+    pub day: Option<Date>,
+    pub owner: Uuid,
+    #[serde(skip)]
+    #[encrypted(bind(is_open, day, owner))]
+    pub note: Ciphered<String, VisitNote>,
 }
 
 fn application(connection: ConnectionConfig) -> Application {
@@ -425,6 +440,67 @@ async fn every_value_that_a_column_had_can_be_named() -> laravel::Result<()> {
     );
     db::table("patients").filter(col("id").gt(4)).delete().await?;
     run("check Patient", 0).await;
+    Ok(())
+}
+
+/// The values of a binding are those that PHP writes, and nobody types a boolean like that.
+async fn old_values_can_be_written_in_different_ways() -> laravel::Result<()> {
+    const OWNER: &str = "550e8400-e29b-41d4-a716-446655440000";
+
+    db::default_connection()?
+        .schema()
+        .create("visits", |table| {
+            table.id();
+            table.boolean("is_open");
+            table.date("day").nullable();
+            table.uuid("owner");
+            table.text("note");
+        })
+        .await?;
+    let place = Place {
+        table: "visits",
+        column: "note",
+    };
+    let binding = Binding::Canonical {
+        columns: &["is_open", "day", "owner"],
+        literals: &[],
+        context: true,
+    };
+    let upper_case = OWNER.to_uppercase();
+    for (id, is_open, owner) in [
+        (1, "1", OWNER),
+        (2, "0", OWNER),
+        // PHP has stored this one in upper case, and `is_open` was a text column.
+        (3, "open", &upper_case),
+    ] {
+        let aad = binding.encode(place, &[is_open, "2026-01-05", owner]).unwrap();
+        let note = current().seal(place, &aad, b"calm").unwrap();
+        db::table("visits")
+            .insert(values! {
+                id: id,
+                is_open: id == 2,
+                day: "2026-02-01".parse::<Date>().unwrap(),
+                owner: Uuid::nil(),
+                note: note,
+            })
+            .await?;
+    }
+
+    let options = format!("--from-binding=day=2026-01-05 --from-binding=owner={OWNER}");
+    let text = run(&format!("encrypt Visit {options}"), 1).await;
+    assert!(text.contains("not in the way that the options say"), "{text}");
+    for (id, day, is_open) in [
+        (1, "2026-01-05", "true"),
+        (2, "20260105", "F"),
+        (3, "2026-01-05", "open"),
+    ] {
+        let day = format!("--from-binding=day={day}");
+        let options = format!("{day} --from-binding=owner={upper_case} --from-binding=is_open={is_open}");
+        let text = run(&format!("encrypt Visit {options}"), u8::from(id < 3)).await;
+        assert!(text.contains("`Visit`: 3 rows, 1 value repaired"), "{text}");
+        assert_eq!(*Visit::find(id).await?.unwrap().note, "calm");
+    }
+    run("check Visit", 0).await;
     Ok(())
 }
 

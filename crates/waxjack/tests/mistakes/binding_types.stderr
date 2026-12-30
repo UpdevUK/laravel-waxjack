@@ -124,11 +124,11 @@ error[E0277]: an encrypted column can't be bound to a `f64`
              u8
              usize
    = note: required for `f64` to implement `laravel_waxjack::bound::Binds`
-note: required by a bound in `laravel_waxjack::__private::source`
-  --> src/bound.rs
+note: required by a bound in `laravel_waxjack::__private::Source::of`
+  --> src/column.rs
    |
-   | pub fn source(column: &impl Binds) -> laravel::Result<SourceValue> {
-   |                             ^^^^^ required by this bound in `source`
+   |     pub const fn of<C: Binds + Decode>(column: &'static str) -> Self {
+   |                        ^^^^^ required by this bound in `Source::of`
 
 error[E0277]: an encrypted column can't be bound to a `f64`
   --> tests/mistakes/binding_types.rs:7:10

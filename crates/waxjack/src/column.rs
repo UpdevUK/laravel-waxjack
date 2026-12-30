@@ -6,7 +6,7 @@ use serde_json::Value;
 use thiserror::Error;
 use zeroize::Zeroize;
 
-use crate::bound::Tie;
+use crate::bound::{Binds, Tie};
 use crate::engine::{Binding, OpenError, Place};
 use crate::index::Bytes;
 use crate::json::{ClosedKey, JsonMap, Unencrypted};
@@ -60,9 +60,22 @@ impl fmt::Display for ColumnName {
 #[doc(hidden)]
 #[derive(Debug, Clone, Copy)]
 pub struct Source {
-    pub column: &'static str,
+    pub(crate) column: &'static str,
     /// Reads the column of a row, under the name that it has there.
-    pub read: fn(&Row, &str) -> laravel::Result<SourceValue>,
+    pub(crate) read: fn(&Row, &str) -> laravel::Result<SourceValue>,
+    /// See [`Binds::source_of_text`].
+    pub(crate) of_text: fn(&str) -> Option<String>,
+}
+
+impl Source {
+    /// Describes a column with values of this type.
+    pub const fn of<C: Binds + Decode>(column: &'static str) -> Self {
+        Self {
+            column,
+            read: |row, name| row.try_get::<C>(name)?.source(),
+            of_text: C::source_of_text,
+        }
+    }
 }
 
 /// The value of such a column as text. It's `None` if the column is NULL, or if nothing sets it.

@@ -141,7 +141,7 @@ To delete rows with a query, or the parent of rows that a foreign key deletes, d
 
 If two models have the same table, a save or a delete through one leaves the blind indexes of the other as they are. After a save, the other finds the row neither by the old value nor by the new one, and its `EncryptedUnique` takes the new one for free. After a delete, its hashes stay. So give both the same `morph` name and the same `#[blind_index(..)]` lines, and they share their index rows.
 
-Polymorphic relations store the `morph` name too. If a model of an application with data gets another one, change it in their type columns in a migration, and delete the index rows under the old name with `laravel waxjack:encrypt Member --prune-morph=member`.
+Polymorphic relations store the `morph` name too. If a model of an application with data gets another one, change it in their type columns in a migration. If you have made a unique index on `blind_indexes` for `EncryptedUnique`, its condition has the old name too, so make it anew in the same migration. Right after the deployment, run `laravel waxjack:encrypt Member --prune-morph=member`. It writes the index rows under the new name and deletes those under the old one. Until then, searches and `EncryptedUnique` miss the rows that are only indexed under the old name.
 
 If the two can't have one name, for example because a `#[morph]` enum lists both, call `sync` with the other model after each save, in the same transaction. Before a delete, read the other model too, and pass it to `sync` afterwards.
 

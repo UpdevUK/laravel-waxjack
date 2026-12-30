@@ -186,8 +186,8 @@ pub use laravel_waxjack_engine as engine;
 /// Two models can have the same table. A save or a delete through one of them only changes its own index rows. They are
 /// those of the other one too if both have the same morph name and declare the same indexes, as in
 /// `#[model(table = "users", morph = "user", hooks)]`. The morph name is also what polymorphic relations store, so change
-/// it there too if a model gets another one. `waxjack:encrypt` deletes the index rows under the old name with
-/// `--prune-morph`.
+/// it there too if a model gets another one. Then run `waxjack:encrypt` with `--prune-morph`. It makes the index rows
+/// under the new name and deletes the old ones, and until then a search can miss rows.
 ///
 /// A create, an update of an indexed value and a delete must be inside a transaction:
 ///

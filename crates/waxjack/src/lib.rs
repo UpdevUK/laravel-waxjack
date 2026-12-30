@@ -415,6 +415,8 @@ pub use laravel_waxjack_engine as engine;
 /// |---|---|
 /// | `--desc` | Starts with the highest key |
 /// | `--rebuild-indexes` | Writes all index rows again. Use it after you have changed a function that an index uses, because nothing in the database shows that |
+/// | `--prune` | Deletes the index rows of indexes that no model has any more, and of rows that are gone |
+/// | `--prune-index=email_index` | Deletes the rows of one such index. With `shared_with_php` it's the only way, because the other indexes can be PHP's |
 ///
 /// `laravel waxjack:check User` tells what the command would do, and changes nothing. It succeeds only if nothing is
 /// left to do. Run it before you remove a previous key, and before you add a check constraint with [`is_ciphertext`].

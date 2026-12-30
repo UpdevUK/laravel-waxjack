@@ -2,6 +2,7 @@
 
 mod pass;
 mod preflight;
+mod prune;
 mod row;
 mod table;
 
@@ -11,6 +12,7 @@ use laravel::console::{Console, command};
 use thiserror::Error;
 
 use self::pass::{End, Options, Report};
+use self::prune::Pruned;
 use crate::engine::RootKey;
 use crate::key_ring;
 use crate::model::Registration;
@@ -42,12 +44,25 @@ async fn encrypt(
     /// uses.
     #[arg(long)]
     rebuild_indexes: bool,
+    /// Delete the rows of indexes that no model has any more, and of rows that are gone.
+    #[arg(long)]
+    prune: bool,
+    /// Delete the rows of this index, for a model that shares its index table with a PHP application.
+    #[arg(long, value_name = "INDEX")]
+    prune_index: Vec<String>,
     console: &mut Console,
 ) -> laravel::Result<u8> {
     let models = match select(&models) {
         Ok(models) => models,
         Err(misuse) => return Ok(misuse.report(console)),
     };
+    let prunes = Prunes {
+        unused: prune,
+        indexes: prune_index,
+    };
+    if let Err(misuse) = prunes.check(&models) {
+        return Ok(misuse.report(console));
+    }
     // Every model, before the first one is changed.
     if !is_ready(&models, console).await? {
         console.error("Nothing was changed.");
@@ -64,6 +79,7 @@ async fn encrypt(
         Outcome::Clean => true,
         Outcome::Unreadable => false,
     };
+    prunes.run(&models, console).await?;
 
     if is_clean {
         console.success("Everything is encrypted with the current key.");
@@ -93,6 +109,22 @@ async fn check(
     }
 
     let outcome = run(&models, Options::default(), console).await?;
+    for model in &models {
+        let unused = unused(model).await?;
+        if !unused.is_empty() {
+            console.info(format!(
+                "`{}` has index rows that no model of this application uses: {unused}. `waxjack:encrypt` deletes them \
+                 with `--prune`{}.",
+                model.model,
+                if model.is_shared_with_php {
+                    " and `--prune-index`"
+                } else {
+                    ""
+                }
+            ));
+        }
+    }
+
     Ok(match outcome {
         Outcome::Clean => {
             let key = key_ring()?.current().key().id();
@@ -124,6 +156,8 @@ enum Misuse {
     Ambiguous(String, Names),
     #[error("no model of the application has encrypted columns")]
     NoModels,
+    #[error("`{0}` has a blind index `{1}`, so its rows are in use")]
+    IndexInUse(&'static str, String),
 }
 
 impl Misuse {
@@ -302,4 +336,69 @@ impl fmt::Display for Summary<'_> {
 
 fn count(number: u64, noun: &str) -> String {
     format!("{number} {noun}{}", if number == 1 { "" } else { "s" })
+}
+
+/// The index rows of a model that nothing uses.
+async fn unused(model: Model) -> laravel::Result<Pruned> {
+    match model.index_names(&laravel::config().database.default) {
+        Some(names) => model.operations.unused(&names).await,
+        None => Ok(Pruned::default()),
+    }
+}
+
+/// Which index rows to delete.
+struct Prunes {
+    /// Whether to delete all that nothing uses.
+    unused: bool,
+    indexes: Vec<String>,
+}
+
+impl Prunes {
+    fn check(&self, models: &[Model]) -> Result<(), Misuse> {
+        for model in models {
+            let used = model
+                .index_names(&laravel::config().database.default)
+                .unwrap_or_default();
+            // MySQL doesn't tell `email` from `Email`.
+            let is_used = |name: &&String| used.iter().any(|used| used.eq_ignore_ascii_case(name));
+            if let Some(name) = self.indexes.iter().find(is_used) {
+                return Err(Misuse::IndexInUse(model.model, name.clone()));
+            }
+        }
+
+        Ok(())
+    }
+
+    async fn run(&self, models: &[Model], console: &mut Console) -> laravel::Result<()> {
+        if !self.unused && self.indexes.is_empty() {
+            return Ok(());
+        }
+        for model in models {
+            let mut found = unused(model).await?;
+            let is_named = |name: &String| self.indexes.contains(name);
+            if !self.unused {
+                found.orphans = 0;
+            }
+            if model.is_shared_with_php || !self.unused {
+                found.indexes.retain(|(name, _)| is_named(name));
+            }
+
+            let pruned = model.operations.prune(&found).await?;
+            if !pruned.is_empty() {
+                console.info(format!("`{}`: deleted index rows: {pruned}.", model.model));
+            }
+            if model.is_shared_with_php && self.unused {
+                let kept = unused(model).await?;
+                if !kept.is_empty() {
+                    console.warn(format!(
+                        "`{}` shares its index table with a PHP application, which can have indexes of its own. These \
+                         index rows were kept: {kept}. `--prune-index` deletes those of one index.",
+                        model.model
+                    ));
+                }
+            }
+        }
+
+        Ok(())
+    }
 }

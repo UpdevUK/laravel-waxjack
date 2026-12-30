@@ -55,6 +55,7 @@ pub struct Registration {
     morph: &'static str,
     index_table: &'static str,
     is_indexed: bool,
+    pub(crate) is_shared_with_php: bool,
     listen: fn(&mut Dispatcher),
     pub(crate) operations: &'static dyn Table,
 }
@@ -69,22 +70,43 @@ impl Registration {
             morph: M::META.morph,
             index_table: M::INDEX_TABLE,
             is_indexed: !M::INDEXES.is_empty(),
+            is_shared_with_php: M::SHARED_WITH_PHP,
             listen: upkeep::listen::<M>,
             operations: const { &TableOf::<M>::new() },
         }
     }
 
-    /// Whether the index rows of the two models can't be told apart, although they belong to different tables. The rows
-    /// are on the model's own connection. MySQL doesn't tell `User` from `user`.
-    fn collides_with(&self, other: &Self, default_connection: &str) -> bool {
+    /// Whether the index rows of the two models can't be told apart. The rows are on the model's own connection. MySQL
+    /// doesn't tell `User` from `user`.
+    fn shares_index_rows_with(&self, other: &Self, default_connection: &str) -> bool {
         let connection = |model: &Self| model.connection.unwrap_or(default_connection);
 
-        self.is_indexed
-            && other.is_indexed
-            && connection(self) == connection(other)
+        connection(self) == connection(other)
             && self.index_table == other.index_table
             && self.morph.eq_ignore_ascii_case(other.morph)
+    }
+
+    /// Whether they share them although the rows belong to different tables.
+    fn collides_with(&self, other: &Self, default_connection: &str) -> bool {
+        self.is_indexed
+            && other.is_indexed
+            && self.shares_index_rows_with(other, default_connection)
             && self.table != other.table
+    }
+
+    /// The names of the blind indexes that the model's index rows can belong to, also those of other models of its table.
+    /// It's `None` if the rows belong to a model of another table, because this one has no blind index.
+    pub(crate) fn index_names(&self, default_connection: &str) -> Option<Vec<&'static str>> {
+        let others = || {
+            inventory::iter::<Self>
+                .into_iter()
+                .filter(|other| self.shares_index_rows_with(other, default_connection))
+        };
+        if !self.is_indexed && others().any(|other| other.table != self.table) {
+            return None;
+        }
+
+        Some(others().flat_map(|other| other.operations.indexes()).collect())
     }
 }
 
@@ -162,6 +184,7 @@ mod tests {
         morph: "user",
         index_table: "blind_indexes",
         is_indexed: true,
+        is_shared_with_php: false,
         listen: |_| {},
         operations: &Nothing,
     };

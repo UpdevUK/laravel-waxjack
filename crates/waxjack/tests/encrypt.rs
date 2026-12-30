@@ -10,7 +10,7 @@ use std::sync::Arc;
 use laravel::Application;
 use laravel::config::database::ConnectionConfig;
 use laravel::console::Signal;
-use laravel::db::{self, Connection, Driver, FromRow, Json, col, values};
+use laravel::db::{self, Connection, Driver, FromRow, Json, Values, col, values};
 use laravel::model::{create, model, update};
 use laravel::str::Ulid;
 use laravel::testing::MakesConsoleRequests;
@@ -37,6 +37,8 @@ support::on_each_database! {
     two_runs_do_not_disturb_each_other
     outdated_index_rows_are_found
     indexes_are_rebuilt_on_demand
+    unused_index_rows_are_pruned
+    a_table_that_php_writes_to_is_pruned_by_name
     values_keep_their_binding
     documents_are_encrypted_leaf_by_leaf
     a_null_that_php_encrypted_becomes_null
@@ -761,6 +763,119 @@ async fn indexes_are_rebuilt_on_demand() -> laravel::Result<()> {
     let text = run("encrypt User --rebuild-indexes", 0).await;
     assert!(text.contains("`User`: 2 rows, 6 index rows written\n"), "{text}");
     assert_eq!(everything().await?, (before.0, right));
+    Ok(())
+}
+
+fn index_row(morph: &str, id: i64, name: &str) -> Values {
+    values! { indexable_type: morph, indexable_id: id, name: name, value: "hash" }
+}
+
+async fn unused_index_rows_are_pruned() -> laravel::Result<()> {
+    let right = create_current_users().await?;
+    let kept = [
+        // Another model of the table has this one.
+        ("user", 1, "note_index"),
+        // PHP's name for the model, and another model.
+        ("App\\Models\\User", 1, "old_index"),
+        ("App\\Models\\User", 999, "email_index"),
+        ("member", 999, "old_index"),
+    ];
+    let mut rows: Vec<_> = kept
+        .iter()
+        .map(|(morph, id, name)| index_row(morph, *id, name))
+        .collect();
+    rows.extend([1, 2].map(|id| index_row("user", id, "old_index")));
+    // More than are deleted at once.
+    rows.extend((1001..=1700).map(|id| index_row("user", id, "email_index")));
+    db::table("blind_indexes").insert(rows).await?;
+    let before = everything().await?;
+
+    let text = run("check User", 0).await;
+    assert!(
+        text.contains("uses: 2 of the index `old_index`, 700 of deleted rows. `waxjack:encrypt` deletes"),
+        "{text}"
+    );
+    run("encrypt User", 0).await;
+    assert_eq!(everything().await?, before);
+    let text = run("encrypt User --prune-index note_index", 2).await;
+    assert!(text.contains("`User` has a blind index `note_index`"), "{text}");
+    assert_eq!(everything().await?, before);
+
+    let text = run("encrypt User --prune", 0).await;
+    assert!(
+        text.contains("`User`: deleted index rows: 2 of the index `old_index`, 700 of deleted rows."),
+        "{text}"
+    );
+    let is_kept = |row: &IndexRow| {
+        let row = (&*row.indexable_type, row.indexable_id, &*row.name);
+        kept.contains(&row)
+    };
+    let (kept, others): (Vec<_>, Vec<_>) = index_rows().await?.into_iter().partition(is_kept);
+    assert_eq!(kept.len(), 4);
+    assert_eq!(others, right);
+    let text = run("encrypt User --prune", 0).await;
+    assert!(!text.contains("deleted"), "{text}");
+    Ok(())
+}
+
+async fn a_table_that_php_writes_to_is_pruned_by_name() -> laravel::Result<()> {
+    let connection = db::default_connection()?;
+    let schema = || connection.schema();
+    schema()
+        .create("customers", |table| {
+            table.id();
+            table.text("email");
+        })
+        .await?;
+    schema()
+        .create("php_indexes", |table| blind_indexes(table, KeyType::Integer))
+        .await?;
+    schema()
+        .alter("php_indexes", |table| {
+            table.drop_column("source");
+        })
+        .await?;
+    db::table("customers")
+        .insert(values! { email: "rob@example.com" })
+        .await?;
+    run("encrypt Customer", 0).await;
+    let rows = async || {
+        let rows: Vec<(String, i64, String)> = db::table("php_indexes")
+            .select(["name", "indexable_id", "value"])
+            .order_by(col("name"))
+            .get()
+            .await?;
+        Ok::<_, laravel::Error>(rows)
+    };
+    let right = rows().await?;
+    assert_eq!(right.len(), 1);
+
+    // Only the hash can tell that it's wrong, and that it's right.
+    db::table("php_indexes").update(values! { value: "wrong" }).await?;
+    run("check Customer", 1).await;
+    run("encrypt Customer", 0).await;
+    assert_eq!(rows().await?, right);
+    let text = run("encrypt Customer", 0).await;
+    assert!(text.contains("`Customer`: 1 row, nothing to do\n"), "{text}");
+    run("check Customer", 0).await;
+
+    let others = [(1, "php_index"), (2, "php_index"), (77, "email_index")];
+    let others = others.map(|(id, name)| index_row("customer", id, name));
+    db::table("php_indexes").insert(others.to_vec()).await?;
+    let text = run("encrypt Customer --prune", 0).await;
+    // The second one belongs to a row that is gone.
+    assert!(
+        text.contains("`Customer`: deleted index rows: 2 of deleted rows."),
+        "{text}"
+    );
+    assert!(text.contains("were kept: 1 of the index `php_index`"), "{text}");
+    assert_eq!(rows().await?.len(), 2);
+    let text = run("encrypt Customer --prune-index=php_index", 0).await;
+    assert!(
+        text.contains("`Customer`: deleted index rows: 1 of the index `php_index`."),
+        "{text}"
+    );
+    assert_eq!(rows().await?, right);
     Ok(())
 }
 

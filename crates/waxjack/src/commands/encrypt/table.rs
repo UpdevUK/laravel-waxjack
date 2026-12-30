@@ -6,12 +6,16 @@ use std::pin::Pin;
 
 use super::pass::{self, Options, Report};
 use super::preflight;
+use super::prune::{self, Pruned};
 use crate::{Waxjack, upkeep};
 
 type Work<'a, T> = Pin<Box<dyn Future<Output = laravel::Result<T>> + Send + 'a>>;
 
 /// The table of a model.
 pub(crate) trait Table: fmt::Debug + Sync {
+    /// The names of the model's blind indexes.
+    fn indexes(&self) -> Vec<&'static str>;
+
     /// See [`preflight::obstacles`].
     fn obstacles(&self) -> Work<'_, Vec<String>>;
 
@@ -22,6 +26,12 @@ pub(crate) trait Table: fmt::Debug + Sync {
 
     /// See [`pass::run`].
     fn run<'a>(&'a self, options: Options, goes_on: &'a mut (dyn FnMut() -> bool + Send)) -> Work<'a, Report>;
+
+    /// See [`prune::find`].
+    fn unused<'a>(&'a self, used: &'a [&'a str]) -> Work<'a, Pruned>;
+
+    /// See [`prune::delete`].
+    fn prune<'a>(&'a self, found: &'a Pruned) -> Work<'a, Pruned>;
 }
 
 pub(crate) struct TableOf<M>(PhantomData<fn() -> M>);
@@ -39,6 +49,10 @@ impl<M: Waxjack> fmt::Debug for TableOf<M> {
 }
 
 impl<M: Waxjack> Table for TableOf<M> {
+    fn indexes(&self) -> Vec<&'static str> {
+        M::INDEXES.iter().map(|index| index.spec.name).collect()
+    }
+
     fn obstacles(&self) -> Work<'_, Vec<String>> {
         Box::pin(async { preflight::obstacles::<M>(&upkeep::connection(M::META.connection)?).await })
     }
@@ -57,6 +71,14 @@ impl<M: Waxjack> Table for TableOf<M> {
     fn run<'a>(&'a self, options: Options, goes_on: &'a mut (dyn FnMut() -> bool + Send)) -> Work<'a, Report> {
         Box::pin(async move { pass::run::<M>(&upkeep::connection(M::META.connection)?, options, goes_on).await })
     }
+
+    fn unused<'a>(&'a self, used: &'a [&'a str]) -> Work<'a, Pruned> {
+        Box::pin(async { prune::find::<M>(&upkeep::connection(M::META.connection)?, used).await })
+    }
+
+    fn prune<'a>(&'a self, found: &'a Pruned) -> Work<'a, Pruned> {
+        Box::pin(async { prune::delete::<M>(&upkeep::connection(M::META.connection)?, found).await })
+    }
 }
 
 /// Stands for the table of a model that is never looked at.
@@ -66,6 +88,10 @@ pub(crate) struct Nothing;
 
 #[cfg(test)]
 impl Table for Nothing {
+    fn indexes(&self) -> Vec<&'static str> {
+        Vec::new()
+    }
+
     fn obstacles(&self) -> Work<'_, Vec<String>> {
         unreachable!()
     }
@@ -79,6 +105,14 @@ impl Table for Nothing {
     }
 
     fn run<'a>(&'a self, _: Options, _: &'a mut (dyn FnMut() -> bool + Send)) -> Work<'a, Report> {
+        unreachable!()
+    }
+
+    fn unused<'a>(&'a self, _: &'a [&'a str]) -> Work<'a, Pruned> {
+        unreachable!()
+    }
+
+    fn prune<'a>(&'a self, _: &'a Pruned) -> Work<'a, Pruned> {
         unreachable!()
     }
 }

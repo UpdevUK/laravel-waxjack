@@ -400,6 +400,8 @@ fn changed_key<M: Waxjack>(model: &M, changes: &Changes<M>) -> Option<&'static s
 }
 
 /// The connection that a model was read from. Its writes go there too.
+///
+/// The framework hides this method from its documentation, so a new version of it can break this.
 pub(crate) fn connection_of<M: Waxjack>(model: &M) -> laravel::Result<Connection> {
     connection(model.__connection().name().or(M::META.connection))
 }

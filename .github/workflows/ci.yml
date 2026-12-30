@@ -11,7 +11,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # Without the event, the nightly run would cancel the tests of a push to main.
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -98,6 +99,26 @@ jobs:
       - run: >-
           cargo test --package laravel-waxjack --all-features --locked --no-fail-fast --
           --include-ignored --skip mistakes_do_not_compile
+
+  # An application takes the newest versions that `Cargo.toml` allows, and not those of our lock file. With a newer Rust
+  # than ours, that includes versions that need one.
+  newest:
+    name: Tests with the newest dependencies
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      # A new release can deprecate something without breaking anybody's build.
+      RUSTFLAGS: ""
+      # This comes before `rust-toolchain.toml`.
+      RUSTUP_TOOLCHAIN: stable
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable
+      - run: cargo update --ignore-rust-version
+      - run: cargo test --workspace --all-features -- --skip mistakes_do_not_compile
 
   features:
     name: Builds with ${{ matrix.driver }} only

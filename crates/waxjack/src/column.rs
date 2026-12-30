@@ -1,4 +1,5 @@
 use std::fmt;
+use std::sync::Arc;
 
 use laravel::ErrorContext;
 use laravel::db::{self, Decode, Row};
@@ -7,11 +8,11 @@ use thiserror::Error;
 use zeroize::Zeroize;
 
 use crate::bound::{Binds, Tie};
-use crate::engine::{Binding, OpenError, Place};
+use crate::engine::{Binding, KeyRing, OpenError, Place};
 use crate::index::Bytes;
 use crate::json::{ClosedKey, JsonMap, Unencrypted};
 use crate::reader::{Context, Form, Reader};
-use crate::{Plaintext, key_ring, plaintext, tenant};
+use crate::{Plaintext, active_tenant, key_ring, plaintext, tenant};
 
 /// One encrypted column of a model. `#[derive(Waxjack)]` declares a type for each, such as `UserEmail`.
 pub trait ColumnSpec: Send + Sync + 'static {
@@ -178,8 +179,9 @@ pub(crate) enum Read<T> {
     /// It isn't encrypted yet, at least not all of it, and `WAXJACK_PLAINTEXT_COLUMNS` lists the column.
     Plaintext {
         value: T,
-        /// The stored value, encrypted now.
+        /// The stored value, encrypted now with the keys of `ring`.
         ciphertext: String,
+        ring: Arc<KeyRing>,
         tie: Tie,
     },
 }
@@ -310,8 +312,24 @@ impl Field {
     }
 
     /// Encrypts the value of a ciphertext again, for the row that `to` belongs to.
-    pub(crate) fn seal_again(&self, ciphertext: &str, from: &[u8], to: &[u8]) -> laravel::Result<String> {
-        let (content, _) = self.decrypt(&Reader::of(&*key_ring()?, &[self.context(from)]), ciphertext, || false)?;
+    /// `ring` has the keys of the ciphertext.
+    pub(crate) fn seal_again(
+        &self,
+        ring: &KeyRing,
+        ciphertext: &str,
+        from: &[u8],
+        to: &[u8],
+    ) -> laravel::Result<String> {
+        // Somebody has read it, so only the keys can be others now.
+        let (content, _) = self
+            .decrypt(&Reader::of(ring, &[self.context(from)]), ciphertext, || false)
+            .with_context(|| {
+                let active = active_tenant().map_or_else(|| "in use".to_owned(), |tenant| format!("of tenant `{tenant}`"));
+                format!(
+                    "can't save a copy in {}: it was encrypted with other keys than those {active}. Give the plain value",
+                    self.name(),
+                )
+            })?;
 
         self.seal_content(content, to)
             .with_context(|| format!("can't save {}", self.name()))
@@ -361,7 +379,12 @@ impl Field {
         };
         text.zeroize();
 
-        Ok(Read::Plaintext { value, ciphertext, tie })
+        Ok(Read::Plaintext {
+            value,
+            ciphertext,
+            ring: key_ring()?,
+            tie,
+        })
     }
 
     pub(crate) fn text(&self, row: &Row, index: usize) -> laravel::Result<String> {
@@ -386,8 +409,8 @@ impl Field {
         })
     }
 
-    pub(crate) fn open<T: Plaintext>(&self, text: &str, aad: &[u8]) -> laravel::Result<Opened<T>> {
-        self.open_with(text, aad).map_err(|error| self.explain(error))
+    pub(crate) fn open<T: Plaintext>(&self, ring: &KeyRing, text: &str, aad: &[u8]) -> laravel::Result<Opened<T>> {
+        self.open_with(ring, text, aad).map_err(|error| self.explain(error))
     }
 
     fn explain(&self, error: laravel::Error) -> laravel::Error {
@@ -458,10 +481,9 @@ impl Field {
         }
     }
 
-    fn open_with<T: Plaintext>(&self, text: &str, aad: &[u8]) -> laravel::Result<Opened<T>> {
-        let ring = key_ring()?;
+    fn open_with<T: Plaintext>(&self, ring: &KeyRing, text: &str, aad: &[u8]) -> laravel::Result<Opened<T>> {
         let is_plaintext_allowed = || plaintext::is_allowed(self);
-        let opened = self.decrypt(&Reader::of(&ring, &[self.context(aad)]), text, is_plaintext_allowed);
+        let opened = self.decrypt(&Reader::of(ring, &[self.context(aad)]), text, is_plaintext_allowed);
         let (content, form) = opened.map_err(|error| {
             let is_plaintext = self.json.is_none() && error.downcast_ref() == Some(&OpenError::NotCiphertext);
             if is_plaintext && is_plaintext_allowed() {

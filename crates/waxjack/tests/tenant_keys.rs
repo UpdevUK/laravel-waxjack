@@ -10,7 +10,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use laravel::Application;
 use laravel::config::database::ConnectionConfig;
-use laravel::db::{self, col};
+use laravel::db::{self, Values, col, values};
+use laravel::foundation::ApplicationBuilder;
 use laravel::model::{create, model, update};
 use laravel::task;
 use laravel_waxjack::engine::{
@@ -18,7 +19,8 @@ use laravel_waxjack::engine::{
     SealError, SlowCost, Suite,
 };
 use laravel_waxjack::{
-    Ciphered, Sealed, TenantKeyProvider, Waxjack, WaxjackConfig, blind_indexes, for_tenant, key_ring, secret, sync,
+    Ciphered, Sealed, TenantKeyProvider, Waxjack, WaxjackConfig, active_tenant, blind_indexes, for_tenant, key_ring,
+    secret, sync,
 };
 
 use zeroize::Zeroizing;
@@ -63,6 +65,9 @@ impl TenantKeyProvider for Clinics {
             "south with shared indexes" => {
                 KeyRing::new(boring("2")?, []).with_index_keys_of(&KeyRing::new(boring("9")?, []))
             }
+            "north after the move" => {
+                KeyRing::new(boring("1")?, []).with_index_keys_of(&KeyRing::new(boring("9")?, [boring("1")?]))
+            }
             "own backend" => KeyRing::new(Suite::new(Arc::new(Own::CORRECT), key("6")?), []),
             "careless backend" => KeyRing::new(boring("7")?, [Suite::new(Arc::new(Own::CARELESS), key("6")?)]),
             _ => return Err(laravel::Error::msg("the vault knows no such clinic")),
@@ -71,12 +76,15 @@ impl TenantKeyProvider for Clinics {
 }
 
 fn app(connection: ConnectionConfig) -> Application {
+    configure(connection).create()
+}
+
+fn configure(connection: ConnectionConfig) -> ApplicationBuilder {
     support::configure(connection)
         .with_env("WAXJACK_RETIRED_PREFIXES", "kms1:")
         .with_config(|config, _| {
             config.section_mut::<WaxjackConfig>().use_tenant_provider(Clinics);
         })
-        .create()
 }
 
 async fn create_tables() -> laravel::Result<()> {
@@ -138,6 +146,7 @@ on_each_database! {
     two_tenants_at_the_same_time_do_not_mix
     a_value_of_one_tenant_is_not_saved_for_another
     all_tenants_can_be_searched_with_shared_index_keys
+    old_index_keys_belong_in_the_shared_ring
 }
 
 async fn each_tenant_has_its_own_keys() -> laravel::Result<()> {
@@ -259,9 +268,20 @@ async fn a_value_of_one_tenant_is_not_saved_for_another() -> laravel::Result<()>
         }),
     )
     .await;
-    assert!(is_unauthentic(&error.unwrap_err()));
+    let refused = |error: laravel::Error| {
+        assert!(is_unauthentic(&error));
+        assert!(
+            text(&error).contains(
+                "can't save a copy in `Patient.name`: it was encrypted with other keys than those of tenant `south`. Give \
+                 the plain value"
+            ),
+            "{}",
+            text(&error)
+        );
+    };
+    refused(error.unwrap_err());
     let error = for_tenant("south", update!(bob { name: ann.name.clone() })).await;
-    assert!(is_unauthentic(&error.unwrap_err()));
+    refused(error.unwrap_err());
 
     assert_eq!((stored().await?, index_rows().await?), before);
     // The plain value can go there.
@@ -321,6 +341,85 @@ async fn all_tenants_can_be_searched_with_shared_index_keys() -> laravel::Result
     assert_eq!(ann.len(), 1);
     assert_eq!(ann[0].id, ids[1]);
     Ok(())
+}
+
+/// The row is moved to keys of its tenant, and on the way the indexes to keys that all tenants share.
+async fn old_index_keys_belong_in_the_shared_ring() -> laravel::Result<()> {
+    create_tables().await?;
+    let ann = add("north", "Ann").await?;
+
+    let search = async |tenant| {
+        let found = for_tenant(tenant, Patient::name_index.first(Patient::query(), "ann")).await?;
+        Ok::<_, laravel::Error>(found.map(|found| found.id))
+    };
+    // The values can be read either way.
+    for tenant in ["north with shared indexes", "north after the move"] {
+        assert_eq!(*for_tenant(tenant, Patient::find_or_fail(ann.id)).await?.name, "Ann");
+    }
+    assert_eq!(search("north with shared indexes").await?, None);
+    assert_eq!(search("north after the move").await?, Some(ann.id));
+    Ok(())
+}
+
+/// Whose keys are active while the rows are read doesn't matter, also if a column isn't encrypted yet.
+#[tokio::test]
+async fn a_list_of_all_tenants_opens_plaintext_too() -> laravel::Result<()> {
+    #[derive(db::FromRow)]
+    struct Listed {
+        clinic: String,
+        name: Sealed<String, PatientName>,
+    }
+
+    configure(support::sqlite())
+        .with_env("WAXJACK_PLAINTEXT_COLUMNS", "patients.name,patients.note")
+        .create()
+        .scope(async || {
+            create_tables().await?;
+            add("north", "Ann").await?;
+            let bob: Values = values! { clinic: "south", name: "Bob", note: "calm" };
+            db::table("patients").insert(bob).await?;
+
+            let all: Vec<Listed> = for_tenant("north", db::table("patients").order_by(col("id")).get()).await?;
+            let mut names = Vec::new();
+            for Listed { clinic, name } in all {
+                names.push(for_tenant(clinic, async { name.open() }).await?);
+            }
+            assert_eq!(names, ["Ann", "Bob"]);
+
+            // A copy gets the keys of the tenant that saves it.
+            let bob = for_tenant("north", Patient::find_or_fail(2)).await?;
+            let copy = for_tenant(
+                "south",
+                create!(Patient {
+                    clinic: "south",
+                    name: bob.name.clone(),
+                    note: bob.note.clone()
+                }),
+            )
+            .await?;
+            for_tenant("south", async {
+                let copy = Patient::find_or_fail(copy.id).await?;
+                assert_eq!((&**copy.name, &*copy.note.unwrap().open()?), ("Bob", "calm"));
+                Ok(())
+            })
+            .await?;
+            assert!(stored().await?[2].1.starts_with("brng:"));
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
+async fn code_can_ask_for_the_active_tenant() -> laravel::Result<()> {
+    app(support::sqlite())
+        .scope(async || {
+            assert_eq!(active_tenant(), None);
+            let tenant = for_tenant("north", async { Ok(active_tenant()) }).await?;
+            assert_eq!(tenant.as_deref(), Some("north"));
+            assert_eq!(active_tenant(), None);
+            Ok(())
+        })
+        .await
 }
 
 const EMAIL: Place<'_> = Place {

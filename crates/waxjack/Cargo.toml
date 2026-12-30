@@ -113,6 +113,10 @@ name = "tenant_keys"
 required-features = ["database-sqlite"]
 
 [[test]]
+name = "tenant_tasks"
+required-features = ["database-sqlite"]
+
+[[test]]
 name = "tenants"
 required-features = ["database-sqlite"]
 

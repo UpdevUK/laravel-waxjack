@@ -1,13 +1,26 @@
 use std::borrow::Cow;
 use std::marker::PhantomData;
 use std::ops::Deref;
+use std::sync::Arc;
 use std::{fmt, mem};
 
 use laravel::db::{Decode, Nullable, Row, Value};
 
 use crate::bound::{Tie, Unsealed};
 use crate::column::{Opened, Read};
-use crate::{ColumnSpec, Plaintext};
+use crate::engine::KeyRing;
+use crate::{ColumnSpec, Plaintext, key_ring};
+
+/// The keys that have encrypted a value while its row was read, because the database still holds the plaintext. They can
+/// be those of another tenant than the one whose keys are active when it's opened.
+type PlaintextRing = Option<Arc<KeyRing>>;
+
+/// The keys that open a value.
+fn ring_of(plaintext_ring: &PlaintextRing) -> laravel::Result<Arc<KeyRing>> {
+    plaintext_ring
+        .as_ref()
+        .map_or_else(key_ring, |ring| Ok(Arc::clone(ring)))
+}
 
 /// The value of an encrypted column. It is decrypted when its row is read, and encrypted when it's set.
 ///
@@ -29,7 +42,7 @@ pub struct Ciphered<T: Plaintext, S> {
     value: T,
     ciphertext: String,
     is_current: bool,
-    is_plaintext: bool,
+    plaintext_ring: PlaintextRing,
     tie: Tie,
     column: PhantomData<fn() -> S>,
 }
@@ -54,7 +67,7 @@ impl<T: Plaintext, S: ColumnSpec<Value = T>> Ciphered<T, S> {
             value,
             ciphertext: String::new(),
             is_current: true,
-            is_plaintext: false,
+            plaintext_ring: None,
             tie,
             column: PhantomData,
         };
@@ -63,14 +76,15 @@ impl<T: Plaintext, S: ColumnSpec<Value = T>> Ciphered<T, S> {
         Ok(ciphered)
     }
 
-    pub(crate) fn open(ciphertext: String, tie: Tie) -> laravel::Result<Self> {
-        let Opened { value, is_current } = S::FIELD.open(&ciphertext, tie.aad())?;
+    fn open(ciphertext: String, plaintext_ring: PlaintextRing, tie: Tie) -> laravel::Result<Self> {
+        let ring = ring_of(&plaintext_ring)?;
+        let Opened { value, is_current } = S::FIELD.open(&ring, &ciphertext, tie.aad())?;
 
         Ok(Self {
             value,
             ciphertext,
-            is_current,
-            is_plaintext: false,
+            is_current: is_current && plaintext_ring.is_none(),
+            plaintext_ring,
             tie,
             column: PhantomData,
         })
@@ -82,7 +96,7 @@ impl<T: Plaintext, S: ColumnSpec<Value = T>> Ciphered<T, S> {
             value,
             ciphertext,
             is_current: true,
-            is_plaintext: false,
+            plaintext_ring: None,
             tie,
             column: PhantomData,
         }
@@ -90,7 +104,8 @@ impl<T: Plaintext, S: ColumnSpec<Value = T>> Ciphered<T, S> {
 
     /// The same value for another row.
     pub(crate) fn seal_again(&self, tie: Tie) -> laravel::Result<Self> {
-        let ciphertext = S::FIELD.seal_again(&self.ciphertext, self.tie.aad(), tie.aad())?;
+        let ring = ring_of(&self.plaintext_ring)?;
+        let ciphertext = S::FIELD.seal_again(&ring, &self.ciphertext, self.tie.aad(), tie.aad())?;
 
         Ok(Self::opened(self.value.clone(), ciphertext, tie))
     }
@@ -105,7 +120,7 @@ impl<T: Plaintext, S: ColumnSpec<Value = T>> Ciphered<T, S> {
 
     /// Whether the database still holds the plaintext. Then the ciphertext is one that isn't stored.
     pub(crate) const fn is_plaintext(&self) -> bool {
-        self.is_plaintext
+        self.plaintext_ring.is_some()
     }
 
     /// Whether the stored value isn't encrypted with the current key and backend: a previous key made it, or the column
@@ -136,13 +151,18 @@ impl<T: Plaintext, S: ColumnSpec<Value = T>> Ciphered<T, S> {
 impl<T: Plaintext, S: ColumnSpec<Value = T>> Decode for Ciphered<T, S> {
     fn decode(row: &Row, index: usize) -> laravel::Result<Self> {
         match S::FIELD.read(row, index)? {
-            Read::Ciphertext(ciphertext, tie) => Self::open(ciphertext, tie),
+            Read::Ciphertext(ciphertext, tie) => Self::open(ciphertext, None, tie),
             // It's encrypted here, so that a copy of the value can't bring the plaintext to another row.
-            Read::Plaintext { value, ciphertext, tie } => Ok(Self {
+            Read::Plaintext {
+                value,
+                ciphertext,
+                ring,
+                tie,
+            } => Ok(Self {
                 value,
                 ciphertext,
                 is_current: false,
-                is_plaintext: true,
+                plaintext_ring: Some(ring),
                 tie,
                 column: PhantomData,
             }),
@@ -170,7 +190,7 @@ impl<T: Plaintext, S> Clone for Ciphered<T, S> {
             value: self.value.clone(),
             ciphertext: self.ciphertext.clone(),
             is_current: self.is_current,
-            is_plaintext: self.is_plaintext,
+            plaintext_ring: self.plaintext_ring.clone(),
             tie: self.tie.clone(),
             column: PhantomData,
         }
@@ -222,7 +242,7 @@ impl<T: Plaintext, S> Drop for Ciphered<T, S> {
 /// ```
 pub struct Sealed<T, S> {
     ciphertext: String,
-    is_plaintext: bool,
+    plaintext_ring: PlaintextRing,
     tie: Tie,
     column: PhantomData<fn() -> (T, S)>,
 }
@@ -243,7 +263,7 @@ impl<T: Plaintext, S: ColumnSpec<Value = T>> Sealed<T, S> {
 
         Ok(Self {
             ciphertext: ciphertext?,
-            is_plaintext: false,
+            plaintext_ring: None,
             tie,
             column: PhantomData,
         })
@@ -259,15 +279,11 @@ impl<T: Plaintext, S: ColumnSpec<Value = T>> Sealed<T, S> {
 
     /// As in [`Ciphered`].
     pub(crate) const fn is_plaintext(&self) -> bool {
-        self.is_plaintext
+        self.plaintext_ring.is_some()
     }
 
     pub(crate) fn to_ciphered(&self) -> laravel::Result<Ciphered<T, S>> {
-        let mut ciphered = Ciphered::open(self.ciphertext.clone(), self.tie.clone())?;
-        ciphered.is_current &= !self.is_plaintext;
-        ciphered.is_plaintext = self.is_plaintext;
-
-        Ok(ciphered)
+        Ciphered::open(self.ciphertext.clone(), self.plaintext_ring.clone(), self.tie.clone())
     }
 
     /// Decrypts the value.
@@ -278,7 +294,7 @@ impl<T: Plaintext, S: ColumnSpec<Value = T>> Sealed<T, S> {
     /// chain has the reason.
     pub fn open(&self) -> laravel::Result<T> {
         S::FIELD
-            .open(&self.ciphertext, self.tie.aad())
+            .open(&*ring_of(&self.plaintext_ring)?, &self.ciphertext, self.tie.aad())
             .map(|opened| opened.value)
     }
 }
@@ -287,7 +303,7 @@ impl<T: Plaintext, S> From<Ciphered<T, S>> for Sealed<T, S> {
     fn from(mut ciphered: Ciphered<T, S>) -> Self {
         Self {
             ciphertext: mem::take(&mut ciphered.ciphertext),
-            is_plaintext: ciphered.is_plaintext,
+            plaintext_ring: ciphered.plaintext_ring.take(),
             tie: ciphered.tie.clone(),
             column: PhantomData,
         }
@@ -299,7 +315,7 @@ impl<T: Plaintext, S: ColumnSpec<Value = T>> Decode for Sealed<T, S> {
         Ok(match S::FIELD.read::<T>(row, index)? {
             Read::Ciphertext(ciphertext, tie) => Self {
                 ciphertext,
-                is_plaintext: false,
+                plaintext_ring: None,
                 tie,
                 column: PhantomData,
             },
@@ -307,13 +323,14 @@ impl<T: Plaintext, S: ColumnSpec<Value = T>> Decode for Sealed<T, S> {
             Read::Plaintext {
                 mut value,
                 ciphertext,
+                ring,
                 tie,
             } => {
                 value.wipe();
 
                 Self {
                     ciphertext,
-                    is_plaintext: true,
+                    plaintext_ring: Some(ring),
                     tie,
                     column: PhantomData,
                 }
@@ -326,7 +343,7 @@ impl<T, S> Clone for Sealed<T, S> {
     fn clone(&self) -> Self {
         Self {
             ciphertext: self.ciphertext.clone(),
-            is_plaintext: self.is_plaintext,
+            plaintext_ring: self.plaintext_ring.clone(),
             tie: self.tie.clone(),
             column: PhantomData,
         }

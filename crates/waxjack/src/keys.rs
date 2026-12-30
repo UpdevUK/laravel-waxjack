@@ -83,10 +83,10 @@ impl Keys {
         } else {
             Loaded::ForAll(match config.load_key_ring(app).await {
                 Ok(ring) => Ok(Arc::new(ring)),
+                // The key that a file or a provider doesn't have yet can come from this command.
+                Err(error) if is_making_a_key() => Err(error),
                 Err(error) if error.downcast_ref().is_some_and(SetupError::can_wait) => {
-                    if !is_making_a_key() {
-                        laravel::report(error.clone());
-                    }
+                    laravel::report(error.clone());
                     Err(error)
                 }
                 Err(error) => return Err(error),
@@ -680,12 +680,16 @@ fn is_column(text: &str) -> bool {
     text.contains('.') && text.split('.').all(is_name)
 }
 
-/// Whether a path is really a key, alone or behind the name of a backend, so that an error can't show it.
+/// Whether a path is really a key, alone or behind the name of a backend, so that an error can't show it. The key can
+/// have colons itself.
 fn looks_like_a_key(path: &Path) -> bool {
     let text = path.to_string_lossy();
-    let key = text.rsplit_once(':').map_or(&*text, |(_, key)| key);
+    let after_colons = text.match_indices(':').map(|(colon, _)| &text[colon + 1..]);
 
-    RootKey::parse(key).is_ok()
+    [&*text]
+        .into_iter()
+        .chain(after_colons)
+        .any(|key| RootKey::parse(key).is_ok())
 }
 
 /// Splits `fips:rest` if the part before the colon is the name of a backend.

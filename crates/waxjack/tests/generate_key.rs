@@ -316,6 +316,21 @@ fn show_changes_nothing() {
     }
     // It works wherever the key comes from.
     directory.run_with("--show", 0, RANDOM);
+    // The file can need the key that this makes. `> key` creates it before the command starts.
+    directory.write("empty", "");
+    let empty = directory.0.join("empty");
+    let missing = directory.0.join("missing");
+    let provider = ("WAXJACK_PROVIDER", "file");
+    for variables in [
+        &[provider, ("WAXJACK_FILE_PATH", missing.to_str().unwrap())][..],
+        &[provider, ("WAXJACK_FILE_PATH", empty.to_str().unwrap())],
+        &[provider],
+        &[("WAXJACK_FILE_PATH", missing.to_str().unwrap())],
+    ] {
+        let output = directory.run_with("--show", 0, variables);
+        assert!(output.lines().any(is_hex), "{output}");
+    }
+    fs::remove_file(empty).unwrap();
     assert_eq!(directory.text(), before);
     assert_eq!(directory.files(), [".env"]);
 }
@@ -382,6 +397,14 @@ fn a_file_that_leaves_doubt_is_refused() {
     }
     directory.run("--force", 0);
     assert!(is_hex(&directory.value(KEY)));
+
+    let previous = format!("WAXJACK_KEY={OLD_KEY}\nWAXJACK_PREVIOUS_KEYS={OLDER_KEY},too-short\n");
+    let directory = Directory::with("malformed_previous", &previous);
+    // The current key is right, so nobody should replace it with `--force`.
+    directory.refuses(
+        "--rotate",
+        "key 2 in `WAXJACK_PREVIOUS_KEYS` can't be used: the key isn't 64 hex digits",
+    );
 
     let copy = format!("WAXJACK_KEY={OLD_KEY}\nCOPY=${{WAXJACK_KEY}}\n");
     let directory = Directory::with("copy", &copy);

@@ -21,6 +21,8 @@ use zeroize::Zeroizing;
 const KEY: &str = "4e1c44f87b4cdf21808762970b356891db180a9dd9850e7baf2a79ff3ab8a2fc";
 const OLD_KEY: &str = "1111111111111111111111111111111111111111111111111111111111111111";
 const OLDER_KEY: &str = "2222222222222222222222222222222222222222222222222222222222222222";
+/// 32 characters of text.
+const COLON_KEY: &str = "FAKE-KEY:NOT-FOR-PRODUCTION-0001";
 const EMAIL: Place<'_> = Place {
     table: "users",
     column: "email",
@@ -363,13 +365,19 @@ async fn a_key_in_the_place_of_a_path_is_not_shown() {
         previous(OLD_KEY.to_owned()),
         previous(format!("fips:{OLD_KEY}")),
         previous(format!("modern:{OLD_KEY}")),
+        previous(COLON_KEY.to_owned()),
+        previous(format!("fips:{COLON_KEY}")),
+        previous(format!("modern:{COLON_KEY}")),
     ] {
         let message = refusal(application).await;
         assert!(
             message.contains(variable) && message.contains("looks like a key"),
             "{message}"
         );
-        assert!(!message.contains(OLD_KEY), "{message}");
+        assert!(
+            !message.contains(OLD_KEY) && !message.contains("NOT-FOR-PRODUCTION"),
+            "{message}"
+        );
     }
 
     let (application, _) = previous("FIPS:/run/secrets/old".to_owned());

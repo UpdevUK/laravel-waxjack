@@ -6,8 +6,10 @@ use laravel::model::{Changes, Draft, Model};
 use thiserror::Error;
 
 use crate::bound::{BoundColumn, Patch};
+use crate::column::Source;
 use crate::commands::{AnyColumn, Table, TableOf};
 use crate::index::Index;
+use crate::tenant::TenantColumn;
 use crate::upkeep;
 
 /// A model with encrypted columns. [`derive@crate::Waxjack`] implements it.
@@ -30,6 +32,10 @@ pub trait Waxjack: Model {
     #[doc(hidden)]
     const SHARED_WITH_PHP: bool;
 
+    /// The column that says which tenant a row belongs to.
+    #[doc(hidden)]
+    const TENANT: Option<TenantColumn<Self>>;
+
     /// The model's own `query`, for code that doesn't know the model.
     #[doc(hidden)]
     fn __query() -> Builder<Self>;
@@ -37,8 +43,9 @@ pub trait Waxjack: Model {
     #[doc(hidden)]
     fn __seal_again(draft: &mut Draft<Self>) -> laravel::Result<()>;
 
+    /// Decides what an update writes to the encrypted columns, and returns whether it writes any.
     #[doc(hidden)]
-    fn __settle(&mut self, changes: &Changes<Self>) -> laravel::Result<()>;
+    fn __settle(&mut self, changes: &Changes<Self>) -> laravel::Result<bool>;
 
     /// Reads the bound columns that a query selects, and those that they are bound to.
     #[doc(hidden)]
@@ -56,6 +63,8 @@ pub struct Registration {
     index_table: &'static str,
     is_indexed: bool,
     pub(crate) is_shared_with_php: bool,
+    /// The column that says which tenant a row belongs to.
+    pub(crate) tenant: Option<Source>,
     listen: fn(&mut Dispatcher),
     pub(crate) operations: &'static dyn Table,
 }
@@ -71,9 +80,22 @@ impl Registration {
             index_table: M::INDEX_TABLE,
             is_indexed: !M::INDEXES.is_empty(),
             is_shared_with_php: M::SHARED_WITH_PHP,
+            tenant: match &M::TENANT {
+                Some(tenant) => Some(tenant.source),
+                None => None,
+            },
             listen: upkeep::listen::<M>,
             operations: const { &TableOf::<M>::new() },
         }
+    }
+
+    /// The model of the same table whose column says which tenant a row belongs to, if this one doesn't name it.
+    pub(crate) fn knows_tenant_of_rows(&self, default_connection: &str) -> Option<(&'static str, Source)> {
+        let connection = |model: &Self| model.connection.unwrap_or(default_connection);
+        let is_other = |other: &&Self| self.table == other.table && connection(self) == connection(other);
+        let mut others = inventory::iter::<Self>.into_iter().filter(is_other);
+
+        others.find_map(|other| Some((other.model, other.tenant?)))
     }
 
     /// Whether the index rows of the two models can't be told apart if they are in the same database. MySQL doesn't tell
@@ -176,6 +198,23 @@ struct SharedIndexRows(&'static Registration, &'static Registration);
 )]
 struct DifferentIndexes(&'static Registration, &'static Registration, &'static str);
 
+/// A model has rows of several tenants, and all of them would get the same key.
+#[derive(Debug, Error)]
+#[error(
+    "`#[waxjack(tenant = ..)]` on `{0}` says that its rows have the keys of their tenant, but the keys don't depend on \
+     the tenant: pass a provider for them to `WaxjackConfig::use_tenant_provider`"
+)]
+struct SameKeysForAll(&'static str);
+
+/// Checks that no model expects keys that depend on the tenant, for an application without such keys.
+pub(crate) fn check_without_tenants() -> laravel::Result<()> {
+    let mut models = inventory::iter::<Registration>.into_iter();
+
+    models
+        .find(|model| model.tenant.is_some())
+        .map_or(Ok(()), |model| Err(SameKeysForAll(model.model).into()))
+}
+
 /// Checks the models of the application against each other.
 pub(crate) fn check_models(default_connection: &str) -> laravel::Result<()> {
     let models = || inventory::iter::<Registration>.into_iter();
@@ -238,6 +277,7 @@ mod tests {
         index_table: "blind_indexes",
         is_indexed: true,
         is_shared_with_php: false,
+        tenant: None,
         listen: |_| {},
         operations: &Nothing,
     };

@@ -17,7 +17,9 @@ use laravel::str::{Ulid, Uuid};
 use laravel_waxjack::engine::{
     Backend, Binding, Boring, FipsAlgorithms, JsonKey, JsonPath, KeyRing, Nacl, Place, RootKey, Suite,
 };
-use laravel_waxjack::{Ciphered, KeyType, Sealed, Waxjack, blind_indexes, is_ciphertext, secret};
+use laravel_waxjack::{
+    Ciphered, KeyProvider, KeyType, Sealed, Waxjack, WaxjackConfig, blind_indexes, is_ciphertext, secret,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use support::commands::{run, run_until, set_app};
@@ -2030,6 +2032,23 @@ async fn a_key_is_no_argument() -> laravel::Result<()> {
     .await
 }
 
+#[tokio::test]
+async fn a_key_for_all_tenants_needs_no_tenant() -> laravel::Result<()> {
+    on_sqlite(async || {
+        create_users(&db::default_connection()?).await?;
+        db::table("users").insert(values! { email: "rob@example.com" }).await?;
+        for command in ["encrypt", "check"] {
+            for option in ["", " --whole-table"] {
+                let text = run(&format!("{command} User --tenant=north{option}"), 2).await;
+                assert!(text.contains("the keys don't depend on the tenant"), "{text}");
+            }
+        }
+        assert_eq!(raw_users().await?[0].email, "rob@example.com");
+        Ok(())
+    })
+    .await
+}
+
 /// Without an argument it's all of them, and one that isn't ready keeps the others from being changed.
 #[tokio::test]
 async fn all_models_are_encrypted_by_default() -> laravel::Result<()> {
@@ -2113,6 +2132,50 @@ async fn a_random_key_encrypts_no_table() -> laravel::Result<()> {
             let text = run("encrypt User", exit_code).await;
             assert_eq!(text.contains("the key is lost when this command ends"), exit_code == 1);
             assert_eq!(raw_users().await?[0].email == "rob@example.com", exit_code == 1);
+            Ok::<_, laravel::Error>(())
+        })
+        .await?;
+    }
+    Ok(())
+}
+
+/// The setting for previous keys has no effect on the application's own provider.
+#[tokio::test]
+async fn a_wrong_key_is_explained_for_each_provider() -> laravel::Result<()> {
+    struct Vault;
+
+    impl KeyProvider for Vault {
+        async fn load(&self) -> laravel::Result<KeyRing> {
+            Ok(ring(Arc::new(Boring), KEY))
+        }
+    }
+
+    for (is_own, hint) in [
+        (false, "add the old one to `WAXJACK_PREVIOUS_KEYS`"),
+        (true, "let the `KeyProvider` return the old one as a previous key"),
+    ] {
+        let app = support::configure(support::sqlite())
+            .with_env("WAXJACK_PREVIOUS_KEYS", "")
+            .with_config(move |config, _| {
+                if is_own {
+                    config.section_mut::<WaxjackConfig>().use_provider(Vault);
+                }
+            })
+            .create();
+        set_app(&app);
+
+        app.scope(async || {
+            create_users(&db::default_connection()?).await?;
+            let old = ring(Arc::new(Boring), PREVIOUS_KEY);
+            let email = seal_with(&old, "users", "email", b"rob@example.com");
+            db::table("users").insert(values! { email: email }).await?;
+
+            let text = run("encrypt User", 1).await;
+            assert!(
+                text.contains("no configured key opens any of the encrypted values"),
+                "{text}"
+            );
+            assert!(text.contains(hint), "{text}");
             Ok::<_, laravel::Error>(())
         })
         .await?;

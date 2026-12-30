@@ -63,6 +63,8 @@ impl fmt::Debug for Opened {
 pub struct KeyRing {
     current: Suite,
     previous: Vec<Suite>,
+    /// The ring with the suites of the blind indexes, if they aren't those of the values.
+    indexes: Option<Arc<Self>>,
     retired_prefixes: Vec<String>,
 }
 
@@ -72,8 +74,23 @@ impl KeyRing {
         Self {
             current,
             previous: previous.into_iter().collect(),
+            indexes: None,
             retired_prefixes: Vec::new(),
         }
+    }
+
+    /// Makes blind indexes with the keys and backends of another ring. The values keep those of this one.
+    ///
+    /// This is for tenants with keys of their own. If all their rings take the index keys from one ring, a single search
+    /// finds the rows of every tenant. But then equal values of two tenants have equal hashes, so whoever can read the
+    /// database sees that they are equal.
+    ///
+    /// The previous keys of this ring don't count for searches any more, only those of the other one. So if there are
+    /// index rows already, the other ring needs the key that they were made with as a previous one.
+    #[must_use]
+    pub fn with_index_keys_of(mut self, other: &Self) -> Self {
+        self.indexes = Some(Arc::new(other.index_ring().clone()));
+        self
     }
 
     /// Names the prefixes of custom backends that are no longer configured, such as `kms1:`, so that their values are
@@ -99,15 +116,21 @@ impl KeyRing {
     ///
     /// The first requirement that one of them doesn't meet.
     pub fn check_backends(&self) -> Result<(), BackendFault> {
-        let mut checked: Vec<&Arc<dyn Backend>> = Vec::new();
-        for Suite { backend, .. } in self.suites() {
-            if !is_built_in(&**backend) && !checked.iter().any(|other| Arc::ptr_eq(other, backend)) {
-                check_backend(&**backend)?;
-                checked.push(backend);
+        self.custom_backends()
+            .into_iter()
+            .try_for_each(|backend| check_backend(&**backend))
+    }
+
+    /// The backends that aren't this crate's, each of them once.
+    pub fn custom_backends(&self) -> Vec<&Arc<dyn Backend>> {
+        let mut backends: Vec<&Arc<dyn Backend>> = Vec::new();
+        for Suite { backend, .. } in self.suites().chain(self.index_ring().suites()) {
+            if !is_built_in(&**backend) && !backends.iter().any(|other| Arc::ptr_eq(other, backend)) {
+                backends.push(backend);
             }
         }
 
-        Ok(())
+        backends
     }
 
     /// The suite that new values are written with.
@@ -210,7 +233,7 @@ impl KeyRing {
     ///
     /// If the size or cost isn't possible.
     pub fn index(&self, place: Place<'_>, spec: IndexSpec<'_>, input: &[u8]) -> Result<String, IndexError> {
-        Self::index_with(&self.current, place, spec, input)
+        Self::index_with(&self.index_ring().current, place, spec, input)
     }
 
     /// Computes the values that a search has to look for: one per suite, without duplicates. So a search also finds
@@ -226,7 +249,7 @@ impl KeyRing {
         input: &[u8],
     ) -> Result<Vec<String>, IndexError> {
         let mut candidates = Vec::new();
-        for suite in self.suites() {
+        for suite in self.index_ring().suites() {
             let candidate = Self::index_with(suite, place, spec, input)?;
             if !candidates.contains(&candidate) {
                 candidates.push(candidate);
@@ -236,7 +259,7 @@ impl KeyRing {
         Ok(candidates)
     }
 
-    /// Says how the current suite makes an index, in 16 hex digits: [`RootKey::id`], then 8 for the backend and the
+    /// Says how the current suite of the indexes makes one, in 16 hex digits: [`RootKey::id`], then 8 for the backend and the
     /// definition of the index. An index with another label has to be made again.
     ///
     /// `columns` has the name and the transformations of each column. `functions` has the names of the functions in
@@ -261,8 +284,9 @@ impl KeyRing {
             .flat_map(|(name, transforms)| [(*name).to_owned(), format!("{transforms:?}")])
             .collect();
         let bits = spec.bits.to_string();
+        let suite = &self.index_ring().current;
         let mut parts = vec![
-            self.current.backend.prefix().as_bytes(),
+            suite.backend.prefix().as_bytes(),
             place.table.as_bytes(),
             place.column.as_bytes(),
             spec.name.as_bytes(),
@@ -273,11 +297,7 @@ impl KeyRing {
         parts.extend(functions.iter().map(|name| name.as_bytes()));
         let definition = Sha384::digest(pack(&parts));
 
-        format!(
-            "{}{}",
-            self.current.key.id(),
-            base16ct::lower::encode_string(&definition[..4])
-        )
+        format!("{}{}", suite.key.id(), base16ct::lower::encode_string(&definition[..4]))
     }
 
     fn index_with(suite: &Suite, place: Place<'_>, spec: IndexSpec<'_>, input: &[u8]) -> Result<String, IndexError> {
@@ -295,6 +315,11 @@ impl KeyRing {
 
     fn suites(&self) -> impl Iterator<Item = &Suite> {
         std::iter::once(&self.current).chain(&self.previous)
+    }
+
+    /// The ring whose suites make the blind indexes.
+    fn index_ring(&self) -> &Self {
+        self.indexes.as_deref().unwrap_or(self)
     }
 
     fn retired(&self) -> impl Iterator<Item = &str> {

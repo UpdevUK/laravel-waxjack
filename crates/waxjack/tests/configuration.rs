@@ -13,7 +13,8 @@ use laravel_waxjack::engine::{
     SealError, SlowCost, Suite,
 };
 use laravel_waxjack::{
-    BackendName, KeyFileFormat, KeyProvider, ProviderName, WaxjackConfig, WaxjackServiceProvider, key_ring,
+    BackendName, KeyFileFormat, KeyProvider, ProviderName, TenantKeyProvider, WaxjackConfig, WaxjackServiceProvider,
+    key_ring,
 };
 use zeroize::Zeroizing;
 
@@ -595,6 +596,9 @@ async fn malformed_lists_stop_the_application() {
         let applications = [
             configure([(variable, value)]),
             with_vault(configure([(variable, value)]), Ok(KEY)),
+            configure([(variable, value)]).with_config(|config, _| {
+                config.section_mut::<WaxjackConfig>().use_tenant_provider(NoTenants);
+            }),
         ];
         for application in applications {
             let message = refusal(application).await;
@@ -623,6 +627,14 @@ async fn nothing_that_can_be_printed_shows_a_key() -> laravel::Result<()> {
         "{printed}"
     );
     Ok(())
+}
+
+struct NoTenants;
+
+impl TenantKeyProvider for NoTenants {
+    async fn load(&self, tenant: &str) -> laravel::Result<KeyRing> {
+        Err(laravel::Error::msg(format!("there is no tenant `{tenant}`")))
+    }
 }
 
 struct Early;

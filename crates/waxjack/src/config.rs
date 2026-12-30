@@ -5,9 +5,9 @@ use std::sync::Arc;
 
 use laravel::config::Section;
 
-use crate::KeyProvider;
 use crate::engine::Backend;
 use crate::keys::CustomProvider;
+use crate::{KeyProvider, TenantKeyProvider};
 
 /// The settings of this package.
 ///
@@ -137,7 +137,15 @@ impl WaxjackConfig {
     /// Takes the keys from a provider of the application's own, and sets [`Self::provider`] to
     /// [`ProviderName::Custom`].
     pub fn use_provider(&mut self, provider: impl KeyProvider) -> &mut Self {
-        self.custom_provider = Some(CustomProvider::new(provider));
+        self.custom_provider = Some(CustomProvider::for_all(provider));
+        self.provider = ProviderName::Custom;
+        self
+    }
+
+    /// Takes the keys of each tenant from a provider of the application's own, and sets [`Self::provider`] to
+    /// [`ProviderName::Custom`]. Then encrypted columns can only be used inside [`for_tenant`](crate::for_tenant).
+    pub fn use_tenant_provider(&mut self, provider: impl TenantKeyProvider) -> &mut Self {
+        self.custom_provider = Some(CustomProvider::for_each_tenant(provider));
         self.provider = ProviderName::Custom;
         self
     }
@@ -232,7 +240,7 @@ setting! {
         /// A new key each time the application starts, for tests. Nothing it encrypts can be read after that, so it's
         /// refused in production.
         Random = "random",
-        /// The provider given to [`WaxjackConfig::use_provider`].
+        /// The provider given to [`WaxjackConfig::use_provider`] or [`WaxjackConfig::use_tenant_provider`].
         Custom = "custom",
     }
 }

@@ -15,6 +15,7 @@ use crate::Waxjack;
 use crate::column::ColumnName;
 use crate::index::{Entry, Input};
 use crate::reader::Form;
+use crate::tenant;
 use crate::upkeep::{self, Leftovers};
 
 /// How many rows are read at once.
@@ -207,7 +208,7 @@ pub(super) async fn run<M: Waxjack>(
     let mut last: Option<RowKey<M::Key>> = None;
     loop {
         let key = col(M::META.key.name());
-        let mut rows = rows::<M>(connection).limit(PAGE);
+        let mut rows = rows::<M>(connection)?.limit(PAGE);
         if let Some(last) = last.take() {
             let key = key.clone();
             rows = rows.filter(if options.desc { key.lt(last) } else { key.gt(last) });
@@ -273,7 +274,7 @@ async fn judge_again<M: Waxjack>(
             break;
         }
 
-        let rows = rows::<M>(connection).filter(col(M::META.key.name()).is_in(open.clone()));
+        let rows = rows::<M>(connection)?.filter(col(M::META.key.name()).is_in(open.clone()));
         let judged = judge_all::<M>(connection, options, rows).await?;
         let mut again: HashMap<_, _> = judged.into_iter().map(|judged| (judged.key.clone(), judged)).collect();
         page = page
@@ -296,13 +297,15 @@ async fn judge_again<M: Waxjack>(
     Ok(page)
 }
 
-/// The rows of the model's table, whatever its scopes say.
-fn rows<M: Waxjack>(connection: &Connection) -> Builder {
-    connection
+/// The rows of the model's table, whatever its scopes say. If they belong to tenants, these are the active one's.
+fn rows<M: Waxjack>(connection: &Connection) -> laravel::Result<Builder> {
+    let rows = connection
         .table(M::META.table)
         // A read replica may not have all rows yet.
         .use_write_connection()
-        .select(Line::<M>::columns())
+        .select(Line::<M>::columns());
+
+    tenant::own_rows::<M>(rows)
 }
 
 async fn judge_all<M: Waxjack>(
@@ -519,7 +522,7 @@ async fn write_locked<M: Waxjack>(
     // Both reads lock the row. After a query without a lock, MariaDB would refuse to write index rows that somebody else is
     // changing.
     let read = async || {
-        let row = rows::<M>(connection).filter(col(M::META.key.name()).eq(key.clone()));
+        let row = rows::<M>(connection)?.filter(col(M::META.key.name()).eq(key.clone()));
         let row = row.lock_for_no_key_update().into_query().select_one().await?;
         row.map(|row| Line::<M>::read(&row, repairs)).transpose()
     };

@@ -1,17 +1,18 @@
 use std::fmt;
+use std::sync::Arc;
 
 use laravel::ErrorContext;
-use laravel::db::{Decode, Row};
+use laravel::db::{self, Decode, Row};
 use serde_json::Value;
 use thiserror::Error;
 use zeroize::Zeroize;
 
 use crate::bound::{Binds, Tie};
-use crate::engine::{Binding, OpenError, Place};
+use crate::engine::{Binding, KeyRing, OpenError, Place};
 use crate::index::Bytes;
 use crate::json::{ClosedKey, JsonMap, Unencrypted};
 use crate::reader::{Context, Form, Reader};
-use crate::{Plaintext, key_ring, plaintext};
+use crate::{Plaintext, active_tenant, key_ring, plaintext, tenant};
 
 /// One encrypted column of a model. `#[derive(Waxjack)]` declares a type for each, such as `UserEmail`.
 pub trait ColumnSpec: Send + Sync + 'static {
@@ -65,6 +66,8 @@ pub struct Source {
     pub(crate) read: fn(&Row, &str) -> laravel::Result<SourceValue>,
     /// See [`Binds::source_of_text`].
     pub(crate) of_text: fn(&str) -> Option<String>,
+    /// See [`Binds::values_of_text`].
+    pub(crate) values: fn(&str) -> Vec<db::Value<'static>>,
 }
 
 impl Source {
@@ -74,6 +77,7 @@ impl Source {
             column,
             read: |row, name| row.try_get::<C>(name)?.source(),
             of_text: C::source_of_text,
+            values: C::values_of_text,
         }
     }
 }
@@ -87,22 +91,25 @@ pub type SourceValue = Option<String>;
 /// It's private, because the framework's own error around it hides its type when a model is read. Its source can be found
 /// in the error's chain either way.
 #[derive(Debug, Error)]
-#[error("can't read {name}")]
+#[error("can't read {name}{whose_keys}")]
 struct Unreadable<E: std::error::Error + 'static> {
     name: ColumnName,
+    /// See [`tenant::whose_keys`].
+    whose_keys: String,
     source: E,
 }
 
 /// A value that is bound to other columns doesn't open with the values that these have.
 #[derive(Debug, Error)]
 #[error(
-    "can't read {name}. It opens only with the {} that it was saved with, so look for an update with a query that has \
-     changed that, and for another column of the same name in this query. If the value is older than its binding or the \
-     name of the table, it doesn't open either. `waxjack:encrypt --help` says how to repair such values",
+    "can't read {name}{whose_keys}. It opens only with the {} that it was saved with, so look for an update with a query \
+     that has changed that, and for another column of the same name in this query. If the value is older than its binding \
+     or the name of the table, it doesn't open either. `waxjack:encrypt --help` says how to repair such values",
     names(.others)
 )]
 struct Elsewhere {
     name: ColumnName,
+    whose_keys: String,
     others: &'static [Source],
     source: OpenError,
 }
@@ -110,14 +117,15 @@ struct Elsewhere {
 /// The same for a key of a JSON document. That one is tied to its place in the document too.
 #[derive(Debug, Error)]
 #[error(
-    "can't read {name}, because its key `{key}` opens only at its own place in the document and with the {} that it was \
-     saved with. So look for an update with a query that has moved the value or changed the other column, and for \
-     another column of the same name in this query. If the value is older than its binding or the name of the table, it \
-     doesn't open either. `waxjack:encrypt --help` says how to repair such values",
+    "can't read {name}{whose_keys}, because its key `{key}` opens only at its own place in the document and with the {} \
+     that it was saved with. So look for an update with a query that has moved the value or changed the other column, and \
+     for another column of the same name in this query. If the value is older than its binding or the name of the table, \
+     it doesn't open either. `waxjack:encrypt --help` says how to repair such values",
     names(.others)
 )]
 struct KeyElsewhere {
     name: ColumnName,
+    whose_keys: String,
     key: String,
     others: &'static [Source],
     source: OpenError,
@@ -171,8 +179,9 @@ pub(crate) enum Read<T> {
     /// It isn't encrypted yet, at least not all of it, and `WAXJACK_PLAINTEXT_COLUMNS` lists the column.
     Plaintext {
         value: T,
-        /// The stored value, encrypted now.
+        /// The stored value, encrypted now with the keys of `ring`.
         ciphertext: String,
+        ring: Arc<KeyRing>,
         tie: Tie,
     },
 }
@@ -303,8 +312,24 @@ impl Field {
     }
 
     /// Encrypts the value of a ciphertext again, for the row that `to` belongs to.
-    pub(crate) fn seal_again(&self, ciphertext: &str, from: &[u8], to: &[u8]) -> laravel::Result<String> {
-        let (content, _) = self.decrypt(&Reader::of(&*key_ring()?, &[self.context(from)]), ciphertext, || false)?;
+    /// `ring` has the keys of the ciphertext.
+    pub(crate) fn seal_again(
+        &self,
+        ring: &KeyRing,
+        ciphertext: &str,
+        from: &[u8],
+        to: &[u8],
+    ) -> laravel::Result<String> {
+        // Somebody has read it, so only the keys can be others now.
+        let (content, _) = self
+            .decrypt(&Reader::of(ring, &[self.context(from)]), ciphertext, || false)
+            .with_context(|| {
+                let active = active_tenant().map_or_else(|| "in use".to_owned(), |tenant| format!("of tenant `{tenant}`"));
+                format!(
+                    "can't save a copy in {}: it was encrypted with other keys than those {active}. Give the plain value",
+                    self.name(),
+                )
+            })?;
 
         self.seal_content(content, to)
             .with_context(|| format!("can't save {}", self.name()))
@@ -354,7 +379,12 @@ impl Field {
         };
         text.zeroize();
 
-        Ok(Read::Plaintext { value, ciphertext, tie })
+        Ok(Read::Plaintext {
+            value,
+            ciphertext,
+            ring: key_ring()?,
+            tie,
+        })
     }
 
     pub(crate) fn text(&self, row: &Row, index: usize) -> laravel::Result<String> {
@@ -379,8 +409,8 @@ impl Field {
         })
     }
 
-    pub(crate) fn open<T: Plaintext>(&self, text: &str, aad: &[u8]) -> laravel::Result<Opened<T>> {
-        self.open_with(text, aad).map_err(|error| self.explain(error))
+    pub(crate) fn open<T: Plaintext>(&self, ring: &KeyRing, text: &str, aad: &[u8]) -> laravel::Result<Opened<T>> {
+        self.open_with(ring, text, aad).map_err(|error| self.explain(error))
     }
 
     fn explain(&self, error: laravel::Error) -> laravel::Error {
@@ -451,10 +481,9 @@ impl Field {
         }
     }
 
-    fn open_with<T: Plaintext>(&self, text: &str, aad: &[u8]) -> laravel::Result<Opened<T>> {
-        let ring = key_ring()?;
+    fn open_with<T: Plaintext>(&self, ring: &KeyRing, text: &str, aad: &[u8]) -> laravel::Result<Opened<T>> {
         let is_plaintext_allowed = || plaintext::is_allowed(self);
-        let opened = self.decrypt(&Reader::of(&ring, &[self.context(aad)]), text, is_plaintext_allowed);
+        let opened = self.decrypt(&Reader::of(ring, &[self.context(aad)]), text, is_plaintext_allowed);
         let (content, form) = opened.map_err(|error| {
             let is_plaintext = self.json.is_none() && error.downcast_ref() == Some(&OpenError::NotCiphertext);
             if is_plaintext && is_plaintext_allowed() {
@@ -473,22 +502,31 @@ impl Field {
     /// The error for a value that isn't where it was saved.
     fn elsewhere(&self, key: Option<&ClosedKey>) -> laravel::Error {
         let (name, others, source) = (self.name(), self.sources, OpenError::NotAuthentic);
+        let whose_keys = tenant::whose_keys();
 
         match key {
             Some(ClosedKey { key, .. }) => KeyElsewhere {
                 name,
+                whose_keys,
                 key: key.clone(),
                 others,
                 source,
             }
             .into(),
-            None => Elsewhere { name, others, source }.into(),
+            None => Elsewhere {
+                name,
+                whose_keys,
+                others,
+                source,
+            }
+            .into(),
         }
     }
 
     fn unreadable(&self, source: impl std::error::Error + Send + Sync + 'static) -> laravel::Error {
         Unreadable {
             name: self.name(),
+            whose_keys: tenant::whose_keys(),
             source,
         }
         .into()

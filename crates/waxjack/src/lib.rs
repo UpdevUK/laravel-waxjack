@@ -21,6 +21,7 @@ mod slow;
 mod source;
 mod stored;
 mod sync;
+mod tenant;
 mod transaction;
 mod upkeep;
 mod value;
@@ -131,9 +132,10 @@ pub use laravel_waxjack_engine as engine;
 /// looked like when it was made. What a function in `with` or `pack` does isn't a part of that, unless the function gets
 /// another name.
 ///
-/// The index rows follow `create!`, `update!` and `delete` of a model. Other writes leave the index as it is: `insert`, `upsert`, `update_values`, an update or a delete with a query, and everything that is saved
-/// `quietly`, `without_events` or while events are faked, as seeders and tests often do. [`sync()`] brings the index up to
-/// date, and says what to do about rows that are gone.
+/// The index rows follow `create!`, `update!` and `delete` of a model. Other writes leave the index as it is: `insert`,
+/// `upsert`, `update_values`, an update or a delete with a query, and everything that is saved `quietly`,
+/// `without_events` or while events are faked, as seeders and tests often do. [`sync()`] brings the index up to date, and
+/// says what to do about rows that are gone.
 ///
 /// A create or an update of an indexed value must be inside a transaction:
 ///
@@ -431,6 +433,8 @@ pub use laravel_waxjack_engine as engine;
 /// | `--prune` | Deletes the index rows of indexes that no model has any more, and of rows that are gone |
 /// | `--prune-index=email_index` | Deletes the rows of one such index. With `shared_with_php` it's the only way, because the other indexes can be PHP's |
 /// | `--prune-morph=user` | Deletes the index rows that the model had under another morph name. The command makes new ones under the present name first. If it leaves a row unchanged, the old ones stay |
+/// | `--tenant=north` | Does the rows of one [tenant](for_tenant). It's needed if each tenant has keys of its own |
+/// | `--whole-table` | Takes models without `#[waxjack(tenant = "..")]` too, and gives all their rows the keys of this tenant. It's for tenants with a database of their own |
 ///
 /// `--prune` knows only the models of this application. If another one has index rows in the same table under the same
 /// morph names, its indexes count as unused. Delete yours with `--prune-index` then.
@@ -438,7 +442,7 @@ pub use laravel_waxjack_engine as engine;
 /// `laravel waxjack:check User` tells what the command would do, and changes nothing. It succeeds only if nothing is
 /// left to do. Run it before you add a check constraint with [`is_ciphertext`], and without a name before you remove a
 /// previous key. By then, no instance may write with that key any more. Don't change the keys of rows while it runs,
-/// because it could miss one that moves.
+/// because it could miss one that moves. It takes `--tenant` and `--whole-table` too.
 ///
 /// - On MySQL and MariaDB, a `text` column holds a value of up to 49,000 bytes, because the ciphertext is longer. Use
 ///   `table.medium_text(..)` for more.
@@ -479,6 +483,8 @@ pub use laravel_waxjack_engine as engine;
 ///   `blind_indexes`. Models with another type of key need another table.
 /// - `#[waxjack(shared_with_php)]`: PHP writes to the same tables. The index table then has no `source` column, so
 ///   the database can't tell when an index row is out of date, and `matches` isn't available. See below.
+/// - `#[waxjack(tenant = "clinic")]`: the field that names the [tenant](for_tenant) whose keys the row has. Rows of
+///   other tenants can't be created or updated then, and no row can go from one tenant to another.
 /// - `#[waxjack(own_hooks)]`: the model implements `Hooks` itself, and calls [`before_create`] and
 ///   [`before_update`] there.
 ///
@@ -504,7 +510,7 @@ pub use column::ColumnSpec;
 pub use config::{BackendName, KeyFileFormat, ProviderName, UnknownName, WaxjackConfig};
 pub use covered::IndexedEnum;
 pub use fill::{IntoPlain, Secret, SecretForRow, secret};
-pub use keys::{KeyProvider, key_ring};
+pub use keys::{KeyProvider, TenantKeyProvider, key_ring};
 pub use model::Waxjack;
 pub use plaintext::Plaintext;
 pub use provider::WaxjackServiceProvider;
@@ -512,6 +518,7 @@ pub use rules::{EncryptedExists, EncryptedUnique};
 pub use schema::{KeyType, add_source, blind_indexes, is_ciphertext, is_ciphertext_of};
 pub use search::{BlindCondition, BlindIndex, Checked, Exact, IndexKind, SearchValue};
 pub use sync::{IntoSync, sync};
+pub use tenant::{active_tenant, for_tenant};
 pub use upkeep::{before_create, before_update};
 pub use value::{Ciphered, Sealed};
 
@@ -528,4 +535,5 @@ pub mod __private {
     pub use crate::json::{JsonMap, Kind, Listed, Step, has_index, has_keys};
     pub use crate::model::{NotEncrypted, Probe, Registration};
     pub use crate::stored::{Stored, seal_again, settle};
+    pub use crate::tenant::{TenantColumn, of_new as tenant_of_new};
 }

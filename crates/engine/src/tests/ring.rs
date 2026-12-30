@@ -4,7 +4,8 @@ use std::sync::Arc;
 use super::backends::{Faulty, Mistake};
 use super::{EMAIL, assert_every_byte_varies, backends, ring};
 use crate::{
-    BackendFault, Binding, Boring, FipsAlgorithms, JsonKey, JsonPath, KeyRing, Nacl, OpenError, Place, RootKey, Suite,
+    BackendFault, Binding, Boring, FipsAlgorithms, IndexHash, IndexSpec, JsonKey, JsonPath, KeyRing, Nacl, OpenError,
+    Place, RootKey, Suite,
 };
 
 #[test]
@@ -356,4 +357,35 @@ fn a_ring_commits_to_its_keys_only_if_every_suite_does() {
     assert!(!ring(Arc::new(Nacl)).commits_to_keys());
     assert!(KeyRing::new(suite(Arc::new(Boring)), [suite(Arc::new(FipsAlgorithms))]).commits_to_keys());
     assert!(!KeyRing::new(suite(Arc::new(Boring)), [suite(Arc::new(Nacl))]).commits_to_keys());
+}
+
+#[test]
+fn a_ring_can_make_indexes_with_the_keys_of_another_one() {
+    let suite = |backend, byte| Suite::new(backend, RootKey::from_file(vec![byte; 32]).unwrap());
+    let shared = KeyRing::new(suite(Arc::new(Nacl), 1), [suite(Arc::new(Boring), 2)]);
+    let own = KeyRing::new(suite(Arc::new(Boring), 3), []);
+    let ring = own.clone().with_index_keys_of(&shared);
+
+    let spec = IndexSpec {
+        name: "email_index",
+        bits: 64,
+        hash: IndexHash::Fast,
+    };
+    let index = |ring: &KeyRing| ring.index(EMAIL, spec, b"rob").unwrap();
+    let candidates = |ring: &KeyRing| ring.index_candidates(EMAIL, spec, b"rob").unwrap();
+    let label = |ring: &KeyRing| ring.index_label(EMAIL, spec, &[], &[]);
+    assert_eq!(index(&ring), index(&shared));
+    assert_ne!(index(&ring), index(&own));
+    assert_eq!(candidates(&ring), candidates(&shared));
+    assert_eq!(candidates(&ring).len(), 2);
+    assert_eq!(label(&ring), label(&shared));
+    assert_ne!(label(&ring), label(&own));
+    // One that takes them from this ring gets the same.
+    assert_eq!(index(&own.clone().with_index_keys_of(&ring)), index(&shared));
+
+    let sealed = ring.seal(EMAIL, b"", b"rob").unwrap();
+    assert!(own.open(EMAIL, b"", &sealed).unwrap().current);
+    assert!(shared.open(EMAIL, b"", &sealed).is_err());
+    assert_eq!(ring.current().key().id(), own.current().key().id());
+    assert!(ring.commits_to_keys());
 }

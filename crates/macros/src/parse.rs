@@ -10,7 +10,7 @@ use syn::{
     Token, Type, Visibility,
 };
 
-use crate::bind::{self, Binding};
+use crate::bind::{self, Binding, is_same, set_field};
 use crate::index::Index;
 use crate::leaves::{self, Keys};
 
@@ -31,6 +31,8 @@ pub(crate) struct ModelOptions {
     pub(crate) own_hooks: bool,
     /// Whether PHP writes to the index table too.
     pub(crate) shared_with_php: bool,
+    /// The field that says which tenant a row belongs to.
+    pub(crate) tenant: Option<Ident>,
 }
 
 /// An encrypted column: `Ciphered<T, Marker>` or `Sealed<T, Marker>`, alone or in an `Option`.
@@ -105,6 +107,7 @@ impl<'a> Model<'a> {
         model.check_index_names(&mut errors);
         model.check_compound_indexes(&mut errors);
         model.check_bindings(&mut errors);
+        model.check_tenant(&mut errors);
 
         errors.finish(model)
     }
@@ -171,23 +174,42 @@ impl Model<'_> {
     fn check_bindings(&mut self, errors: &mut Errors) {
         for position in 0..self.columns.len() {
             for bound in 0..self.columns[position].options.binding.columns.len() {
-                let source = &self.columns[position].options.binding.columns[bound];
-                let span = source.column.span();
-                if self.columns.iter().any(|column| source.is(column.ident)) {
-                    let message = "a value can't be bound to an encrypted column, because its row holds no plain value \
-                                   to check";
-                    errors.push(Error::new(span, message));
-                    continue;
+                let message = "a value can't be bound to an encrypted column, because its row holds no plain value to \
+                               check";
+                match self.plain_field(&self.columns[position].options.binding.columns[bound].column, message) {
+                    Ok(field) => self.columns[position].options.binding.columns[bound].column = field,
+                    Err(error) => errors.push(error),
                 }
-                let fields = self.others.iter().filter_map(|field| field.ident.as_ref());
-                let Some(mut field) = fields.into_iter().find(|field| source.is(field)).cloned() else {
-                    errors.push(Error::new(span, "the model has no such column"));
-                    continue;
-                };
-                field.set_span(span);
-                self.columns[position].options.binding.columns[bound].column = field;
             }
         }
+    }
+
+    /// Checks the column that names the tenant, and gives it the name of its field.
+    fn check_tenant(&mut self, errors: &mut Errors) {
+        let Some(tenant) = &self.options.tenant else {
+            return;
+        };
+        let message = "this column can't be encrypted, because it says whose keys the row has";
+        match self.plain_field(tenant, message) {
+            Ok(field) => self.options.tenant = Some(field),
+            Err(error) => errors.push(error),
+        }
+    }
+
+    /// The field that an attribute names, with the place of that name. `if_encrypted` says why it can't be an encrypted
+    /// one.
+    fn plain_field(&self, name: &Ident, if_encrypted: &str) -> Result<Ident> {
+        if self.columns.iter().any(|column| is_same(name, column.ident)) {
+            return Err(Error::new(name.span(), if_encrypted));
+        }
+        let mut fields = self.others.iter().filter_map(|field| field.ident.as_ref());
+        let field = fields.find(|field| is_same(name, field));
+        let mut field = field
+            .cloned()
+            .ok_or_else(|| Error::new(name.span(), "the model has no such column"))?;
+        field.set_span(name.span());
+
+        Ok(field)
     }
 
     /// The type of a field that the model has.
@@ -226,8 +248,13 @@ impl ModelOptions {
             } else if meta.path.is_ident("shared_with_php") {
                 options.shared_with_php = true;
                 Ok(())
+            } else if meta.path.is_ident("tenant") {
+                set_field(&mut options.tenant, &meta, "expected the name of a field")
             } else {
-                Err(meta.error("expected `table = \"..\"`, `blind_indexes = \"..\"`, `own_hooks` or `shared_with_php`"))
+                Err(meta.error(
+                    "expected `table = \"..\"`, `blind_indexes = \"..\"`, `tenant = \"..\"`, `own_hooks` or \
+                     `shared_with_php`",
+                ))
             }
         })?;
 

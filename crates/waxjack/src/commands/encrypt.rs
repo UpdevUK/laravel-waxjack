@@ -16,9 +16,10 @@ use thiserror::Error;
 use self::pass::{End, Options, Report};
 use self::prune::Pruned;
 use self::repairs::{Mistake, Repairs};
+use crate::column::Source;
 use crate::engine::{KeyRing, RootKey};
 use crate::model::Registration;
-use crate::{ProviderName, WaxjackConfig, key_ring};
+use crate::{ProviderName, WaxjackConfig, active_tenant, for_tenant, key_ring};
 
 pub use self::row::AnyColumn;
 #[cfg(test)]
@@ -70,28 +71,51 @@ async fn encrypt(
     /// Plaintext can start with this, such as `user:`, although it looks like the prefix of a ciphertext.
     #[arg(long, value_name = "PREFIX")]
     plaintext_prefix: Vec<String>,
+    /// The tenant whose rows are encrypted, if each tenant has keys of its own.
+    #[arg(long, value_name = "TENANT")]
+    tenant: Option<String>,
+    /// Also take a table whose model has no column that says which tenant a row belongs to. All of its rows get the keys
+    /// of this tenant, so this is for tenants with a database of their own.
+    #[arg(long, requires = "tenant")]
+    whole_table: bool,
     console: &mut Console,
 ) -> laravel::Result<u8> {
-    let is_all = models.is_empty();
-    let models = match select(&models) {
-        Ok(models) => models,
+    let scope = match Scope::new(&models, tenant, whole_table) {
+        Ok(scope) => scope,
         Err(misuse) => return Ok(misuse.report(console)),
     };
-    let mut prunes = Prunes {
+    let prunes = Prunes {
         unused: prune,
         indexes: prune_index,
         morph: prune_morph,
     };
-    if let Err(misuse) = prunes.check(&models) {
+    if let Err(misuse) = prunes.check(&scope.models) {
         return Ok(misuse.report(console));
     }
-    let repairs = Repairs::new(from_table, from_unbound, &from_binding, plaintext_prefix);
-    let ring = key_ring()?;
-    let repairs = repairs.map_err(Misuse::from);
-    let repairs = match repairs.and_then(|repairs| check_repairs(repairs, &models, &ring)) {
+    let repairs = match Repairs::new(from_table, from_unbound, &from_binding, plaintext_prefix) {
         Ok(repairs) => repairs,
-        Err(misuse) => return Ok(misuse.report(console)),
+        Err(mistake) => return Ok(Misuse::from(mistake).report(console)),
     };
+    let options = Options {
+        writes: true,
+        desc,
+        rebuild_indexes,
+        repairs: &repairs,
+    };
+
+    scope.with_keys(encrypt_rows(&scope, options, prunes, console)).await
+}
+
+async fn encrypt_rows(
+    scope: &Scope,
+    options: Options<'_>,
+    mut prunes: Prunes,
+    console: &mut Console,
+) -> laravel::Result<u8> {
+    let Scope { models, .. } = scope;
+    if let Err(misuse) = check_repairs(options.repairs, models, &*key_ring()?) {
+        return Ok(misuse.report(console));
+    }
     if is_key_lost() {
         console.error(
             "With `WAXJACK_PROVIDER=random` the key is lost when this command ends, and nothing could read the values \
@@ -100,19 +124,13 @@ async fn encrypt(
         return Ok(1);
     }
     // Every model, before the first one is changed.
-    if !is_ready(&models, &repairs, console).await? {
+    if !is_ready(models, options.repairs, console).await? {
         console.error("Nothing was changed.");
         return Ok(1);
     }
 
-    let options = Options {
-        writes: true,
-        desc,
-        rebuild_indexes,
-        repairs: &repairs,
-    };
     let shutdown = console.trap_shutdown()?;
-    let is_clean = match run(&models, options, &shutdown, console).await? {
+    let is_clean = match run(models, options, &shutdown, console).await? {
         Outcome::Stopped => return Ok(STOPPED),
         Outcome::Clean => true,
         Outcome::Unreadable => false,
@@ -122,14 +140,14 @@ async fn encrypt(
             "The index rows of `{morph}` were kept, because the rows that were left unchanged can have no other ones"
         ));
     }
-    prunes.run(&models, &shutdown, console).await?;
+    prunes.run(models, &shutdown, console).await?;
     if shutdown.is_requested() {
         console.info("Stopped. Run the command again to do the rest.");
         return Ok(STOPPED);
     }
 
     if is_clean {
-        console.success(format!("{} with the current key.", encrypted(&models, is_all)));
+        console.success(format!("{} with the current key.", scope.encrypted()));
         Ok(0)
     } else {
         console.error(
@@ -148,15 +166,25 @@ async fn encrypt(
 async fn check(
     /// The names of the models, such as `User`, or of their tables. Without one, all models are checked.
     models: Vec<String>,
+    /// The tenant whose rows are checked, if each tenant has keys of its own.
+    #[arg(long, value_name = "TENANT")]
+    tenant: Option<String>,
+    /// Also take a table whose model has no column that says which tenant a row belongs to. All of its rows get the keys
+    /// of this tenant, so this is for tenants with a database of their own.
+    #[arg(long, requires = "tenant")]
+    whole_table: bool,
     console: &mut Console,
 ) -> laravel::Result<u8> {
-    let is_all = models.is_empty();
-    let models = match select(&models) {
-        Ok(models) => models,
-        Err(misuse) => return Ok(misuse.report(console)),
-    };
+    match Scope::new(&models, tenant, whole_table) {
+        Ok(scope) => scope.with_keys(check_rows(&scope, console)).await,
+        Err(misuse) => Ok(misuse.report(console)),
+    }
+}
+
+async fn check_rows(scope: &Scope, console: &mut Console) -> laravel::Result<u8> {
+    let Scope { models, .. } = scope;
     let repairs = Repairs::default();
-    if !is_ready(&models, &repairs, console).await? {
+    if !is_ready(models, &repairs, console).await? {
         return Ok(1);
     }
 
@@ -167,8 +195,8 @@ async fn check(
         repairs: &repairs,
     };
     let shutdown = console.trap_shutdown()?;
-    let outcome = run(&models, options, &shutdown, console).await?;
-    for model in &models {
+    let outcome = run(models, options, &shutdown, console).await?;
+    for model in models {
         notice_signals().await;
         if shutdown.is_requested() {
             return Ok(STOPPED);
@@ -191,10 +219,7 @@ async fn check(
     Ok(match outcome {
         Outcome::Clean => {
             let key = key_ring()?.current().key().id();
-            console.success(format!(
-                "{} with the current key (`{key}`).",
-                encrypted(&models, is_all)
-            ));
+            console.success(format!("{} with the current key (`{key}`).", scope.encrypted()));
             0
         }
         Outcome::Unreadable => {
@@ -214,17 +239,86 @@ fn is_key_lost() -> bool {
     config.section::<WaxjackConfig>().provider == ProviderName::Random && config.app.env != Environment::Testing
 }
 
-/// What can be said after a run without a problem.
-fn encrypted(models: &[Model], is_all: bool) -> String {
-    if is_all {
-        return "Everything is encrypted".to_owned();
-    }
-    let names: Vec<_> = models.iter().map(|model| format!("`{}`", model.model)).collect();
+/// What a command is about.
+struct Scope {
+    models: Vec<Model>,
+    /// Whether these are all models that there are.
+    is_all: bool,
+    /// The tenant whose rows they are, if the keys depend on it.
+    tenant: Option<String>,
+}
 
-    match &names[..] {
-        [name] => format!("{name} is encrypted"),
-        names => format!("{} are encrypted", names.join(" and ")),
+impl Scope {
+    /// Fails unless it's clear which rows the arguments mean and which keys these have.
+    fn new(names: &[String], tenant: Option<String>, has_whole_tables: bool) -> Result<Self, Misuse> {
+        let models = select(names)?;
+        match (&tenant, laravel::config().section::<WaxjackConfig>().has_tenants()) {
+            (Some(tenant), true) => models
+                .iter()
+                .try_for_each(|model| check_tenant(tenant, model, has_whole_tables))?,
+            (Some(_), false) => return Err(Misuse::SameForAllTenants),
+            (None, true) => return Err(Misuse::NoTenant),
+            (None, false) => {}
+        }
+
+        Ok(Self {
+            models,
+            is_all: names.is_empty(),
+            tenant,
+        })
     }
+
+    /// Does the work of the command with the keys that the rows have.
+    async fn with_keys<T>(&self, work: impl Future<Output = laravel::Result<T>>) -> laravel::Result<T> {
+        match &self.tenant {
+            Some(tenant) => for_tenant(tenant, work).await,
+            None => work.await,
+        }
+    }
+
+    /// What can be said after a run without a problem.
+    fn encrypted(&self) -> String {
+        let names: Vec<_> = self.models.iter().map(|model| format!("`{}`", model.model)).collect();
+        let what = match &names[..] {
+            _ if self.is_all => "everything is encrypted".to_owned(),
+            [name] => format!("{name} is encrypted"),
+            names => format!("{} are encrypted", names.join(" and ")),
+        };
+
+        match &self.tenant {
+            Some(tenant) => format!("Tenant `{tenant}`: {what}"),
+            None if self.is_all => what.replacen('e', "E", 1),
+            None => what,
+        }
+    }
+}
+
+/// Fails if nothing says which rows of a model belong to the tenant, or if none can.
+fn check_tenant(tenant: &str, model: Model, has_whole_tables: bool) -> Result<(), Misuse> {
+    let Some(column) = model.tenant else {
+        let default_connection = &laravel::config().database.default;
+        return match model.knows_tenant_of_rows(default_connection) {
+            Some((other, Source { column, .. })) => Err(Misuse::NoTenantColumn {
+                model: model.model,
+                table: model.table,
+                other,
+                column,
+            }),
+            None if has_whole_tables => Ok(()),
+            None => Err(Misuse::WhoseRows(model.model)),
+        };
+    };
+    let written = (column.of_text)(tenant);
+    if written.as_deref() == Some(tenant) {
+        return Ok(());
+    }
+
+    Err(Misuse::NotATenant {
+        tenant: tenant.to_owned(),
+        model: model.model,
+        column: column.column,
+        written: written.map_or_else(String::new, |written| format!(". There it would be `{written}`")),
+    })
 }
 
 /// Arguments that can't be followed.
@@ -250,6 +344,35 @@ enum Misuse {
     MorphInUse(&'static str, String),
     #[error("`--from-table`, `--from-binding` and `--prune-morph` are about one model, so name it")]
     ManyModels,
+    #[error("each tenant has keys of its own, so say whose rows this is about, with `--tenant`")]
+    NoTenant,
+    #[error("the keys don't depend on the tenant, so leave out `--tenant`")]
+    SameForAllTenants,
+    #[error(
+        "nothing says which rows of `{0}` belong to this tenant. If a column does, name it on the model with \
+         `#[waxjack(tenant = \"..\")]`. If all rows do, add `--whole-table`. Otherwise name the models that this is about"
+    )]
+    WhoseRows(&'static str),
+    #[error(
+        "`{other}` says that the column `{column}` of `{table}` names the tenant of a row, and `{model}` has the same table. \
+         So put `#[waxjack(tenant = \"{column}\")]` on `{model}` too, or rows of other tenants would get the keys of \
+         this one"
+    )]
+    NoTenantColumn {
+        model: &'static str,
+        table: &'static str,
+        other: &'static str,
+        column: &'static str,
+    },
+    #[error(
+        "no row of `{model}` can belong to `{tenant}`, because its column `{column}` can't have this value{written}"
+    )]
+    NotATenant {
+        tenant: String,
+        model: &'static str,
+        column: &'static str,
+        written: String,
+    },
     #[error(transparent)]
     Repair(#[from] Mistake),
 }
@@ -334,14 +457,37 @@ fn is_key(argument: &str) -> bool {
 }
 
 /// Refuses repairs that can't have an effect on the models.
-fn check_repairs(repairs: Repairs, models: &[Model], ring: &KeyRing) -> Result<Repairs, Misuse> {
+fn check_repairs(repairs: &Repairs, models: &[Model], ring: &KeyRing) -> Result<(), Misuse> {
     if repairs.needs_one_model() && models.len() != 1 {
         return Err(Misuse::ManyModels);
     }
     let fields: Vec<_> = models.iter().flat_map(|model| model.operations.fields()).collect();
-    repairs.check(models[0].model, &fields, &ring.prefixes())?;
 
-    Ok(repairs)
+    Ok(repairs.check(models[0].model, &fields, &ring.prefixes())?)
+}
+
+/// What to do if no key fits.
+fn wrong_key() -> String {
+    let config = laravel::config();
+    let (whose, add_old_one) = match active_tenant() {
+        Some(tenant) => (
+            format!(" of tenant `{tenant}`"),
+            "let the `TenantKeyProvider` return the old one as a previous key of this tenant. If the rows belong to \
+             another tenant, because a query has given them to this one or because the whole table does, they need the \
+             keys of that one",
+        ),
+        None if config.section::<WaxjackConfig>().provider == ProviderName::Custom => (
+            String::new(),
+            "let the `KeyProvider` return the old one as a previous key",
+        ),
+        None => (String::new(), "add the old one to `WAXJACK_PREVIOUS_KEYS`"),
+    };
+
+    format!(
+        "no configured key{whose} opens any of the encrypted values that were tried, so the key is probably wrong. If it \
+         was replaced, {add_old_one}. If the table had another name, if its values weren't bound to their rows, or if a \
+         query has changed a column that they are bound to, see `waxjack:encrypt --help`"
+    )
 }
 
 /// Whether nothing stands in the way of a run. If something does, it says what.
@@ -351,18 +497,13 @@ async fn is_ready(models: &[Model], repairs: &Repairs, console: &mut Console) ->
         let mut obstacles = model.operations.obstacles().await?;
         // Without the columns there is nothing to try the key on.
         if obstacles.is_empty() && model.operations.has_wrong_key(repairs).await? {
-            obstacles.push(
-                if repairs.has_contexts() {
-                    "no configured key opens any of the encrypted values, also not in the way that the options say. Look \
+            obstacles.push(if repairs.has_contexts() {
+                "no configured key opens any of the encrypted values, also not in the way that the options say. Look \
                      for a mistake in them, and in the keys"
-                } else {
-                    "no configured key opens any of the encrypted values that were tried, so the key is probably wrong. \
-                     If it was replaced, add the old one to `WAXJACK_PREVIOUS_KEYS`. If the table had another name, \
-                     if its values weren't bound to their rows, or if a query has changed a column that they are bound \
-                     to, see `waxjack:encrypt --help`"
-                }
-                .to_owned(),
-            );
+                    .to_owned()
+            } else {
+                wrong_key()
+            });
         }
         for obstacle in obstacles {
             console.error(format!("`{}`: {obstacle}.", model.model));
@@ -430,6 +571,15 @@ async fn run(
             End::Done => {}
         }
         if !report.is_clean() || (!options.writes && !report.is_current()) {
+            outcome = Outcome::Unreadable;
+        }
+        let rows = model.operations.without_tenant().await?;
+        if rows > 0 {
+            console.warn(format!(
+                "`{}`: left out {} of no tenant, because the column for it is NULL or empty there",
+                model.model,
+                count(rows, "row")
+            ));
             outcome = Outcome::Unreadable;
         }
     }

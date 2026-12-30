@@ -89,15 +89,13 @@ impl Options {
                 Ok(())
             })?;
         } else {
-            let mut text = None;
-            set_text(&mut text, meta)?;
-            let text: LitStr = text.expect("it was just set");
-            let Ok(mut column) = Ident::parse_any.parse_str(&text.value()) else {
-                let message = "expected the name of a field; for several, write `bind(clinic, id)`";
-                return Err(Error::new(text.span(), message));
-            };
-            column.set_span(text.span());
-            columns.push(BoundTo { column, name: None });
+            let mut column = None;
+            set_field(
+                &mut column,
+                meta,
+                "expected the name of a field; for several, write `bind(clinic, id)`",
+            )?;
+            columns.extend(column.map(|column| BoundTo { column, name: None }));
         }
         self.columns = Some(columns);
 
@@ -153,8 +151,21 @@ impl Binding {
     }
 }
 
-impl BoundTo {
-    pub(crate) fn is(&self, field: &Ident) -> bool {
-        self.column.unraw() == field.unraw()
-    }
+/// Reads an option that names a field, as in `tenant = "clinic"`.
+pub(crate) fn set_field(option: &mut Option<Ident>, meta: &ParseNestedMeta<'_>, message: &str) -> Result<()> {
+    let mut text = option.as_ref().map(|field| LitStr::new("", field.span()));
+    set_text(&mut text, meta)?;
+    let text = text.expect("it was just set");
+    let mut field = Ident::parse_any
+        .parse_str(&text.value())
+        .map_err(|_| Error::new(text.span(), message))?;
+    field.set_span(text.span());
+    *option = Some(field);
+
+    Ok(())
+}
+
+/// Whether two names are the same, whether or not one is written as `r#type`.
+pub(crate) fn is_same(one: &Ident, other: &Ident) -> bool {
+    one.unraw() == other.unraw()
 }

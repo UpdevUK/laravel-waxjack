@@ -1,5 +1,7 @@
 //! Values that are bound to other columns of their row, so that they don't open after they are copied to another one.
 
+use std::fmt;
+
 use laravel::ErrorContext;
 use laravel::db::{Connection, Decode, FromRow, Row, Value, col};
 use laravel::model::{Changes, Column, Draft, KeySource, ModelKey};
@@ -11,7 +13,7 @@ use crate::column::{ColumnName, Field, NoSource, SourceValue};
 use crate::engine::Binding;
 use crate::stored::{self, Stored};
 use crate::transaction::{self, NoTransaction};
-use crate::{ColumnSpec, IndexedEnum, IntoPlain, Waxjack};
+use crate::{ColumnSpec, IndexedEnum, IntoPlain, Waxjack, tenant};
 
 /// What ties a ciphertext to its row.
 #[doc(hidden)]
@@ -178,7 +180,7 @@ tuples! {
 /// A column that another one can be bound to.
 #[doc(hidden)]
 #[diagnostic::on_unimplemented(
-    message = "an encrypted column can't be bound to a `{Self}`",
+    message = "a `{Self}` can't say which row or tenant an encrypted value belongs to",
     label = "expected a `String`, an integer, a `bool`, a `Date`, a `Uuid` or a `Ulid`",
     note = "for an enum, write `impl laravel_waxjack::IndexedEnum for ..`"
 )]
@@ -188,10 +190,14 @@ pub trait Binds {
 
     /// The same for a value that somebody has typed. It's `None` if it's no value of this type.
     fn source_of_text(text: &str) -> Option<String>;
+
+    /// The ways in which a database can hold such a value, for a query that looks for it. There is none if it's no value of
+    /// this type.
+    fn values_of_text(text: &str) -> Vec<Value<'static>>;
 }
 
 macro_rules! binds {
-    ($($type:ty)+) => {$(
+    ($values:ident: $($type:ty)+) => {$(
         impl Binds for $type {
             fn source(&self) -> laravel::Result<SourceValue> {
                 Ok(Some(self.to_string()))
@@ -200,11 +206,28 @@ macro_rules! binds {
             fn source_of_text(text: &str) -> Option<String> {
                 text.parse::<Self>().ok().map(|value| value.to_string())
             }
+
+            fn values_of_text(text: &str) -> Vec<Value<'static>> {
+                text.parse::<Self>().map_or_else(|_| Vec::new(), $values)
+            }
         }
     )+};
 }
 
-binds!(String i8 i16 i32 i64 u8 u16 u32 u64 usize Date Uuid Ulid);
+binds!(as_it_is: String i8 i16 i32 i64 u8 u16 u32 u64 usize Date);
+binds!(in_either_case: Uuid Ulid);
+
+fn as_it_is(value: impl Into<Value<'static>>) -> Vec<Value<'static>> {
+    vec![value.into()]
+}
+
+/// An id is the same one in capital letters, and the types read both, but a text column tells them apart. PostgreSQL's
+/// `uuid` takes texts too.
+fn in_either_case(id: impl fmt::Display) -> Vec<Value<'static>> {
+    let id = id.to_string();
+
+    vec![id.to_uppercase().into(), id.into()]
+}
 
 impl Binds for bool {
     /// As PHP gets it from MySQL and SQLite.
@@ -224,6 +247,12 @@ impl Binds for bool {
             None
         }
     }
+
+    fn values_of_text(text: &str) -> Vec<Value<'static>> {
+        let value = Self::source_of_text(text);
+
+        value.map(|value| (value == "1").into()).into_iter().collect()
+    }
 }
 
 impl<C: Binds> Binds for Option<C> {
@@ -233,6 +262,10 @@ impl<C: Binds> Binds for Option<C> {
 
     fn source_of_text(text: &str) -> Option<String> {
         C::source_of_text(text)
+    }
+
+    fn values_of_text(text: &str) -> Vec<Value<'static>> {
+        C::values_of_text(text)
     }
 }
 
@@ -251,6 +284,10 @@ where
 
     fn source_of_text(text: &str) -> Option<String> {
         Some(text.to_owned())
+    }
+
+    fn values_of_text(text: &str) -> Vec<Value<'static>> {
+        vec![text.to_owned().into()]
     }
 }
 
@@ -452,22 +489,26 @@ pub(crate) fn make_key<M: Waxjack>(draft: &mut Draft<M>) {
 /// The model can be out of date. If another update has moved the row to another clinic since, a value that is sealed for
 /// the old clinic could never be read again. And if this update moves the row, the value that has to move with it is the
 /// one in the database.
+///
+/// Returns whether it had to, and then the row belongs to the active tenant.
 pub(crate) async fn catch_up<M: Waxjack>(
     model: &mut M,
     changes: &Changes<M>,
     connection: &Connection,
-) -> laravel::Result<()> {
+) -> laravel::Result<bool> {
     let key = M::META.key;
     let Some(unknown) = M::BOUND
         .iter()
         .find(|bound| !bound.is_known(model, changes, key.name()))
     else {
-        return Ok(());
+        return Ok(false);
     };
     // Whatever the setting says, because it's about indexes. Here, another update in between would cost the value.
     if transaction::is_checked() && !connection.in_transaction() {
         return Err(NoTransaction::on_bound_update::<M>(unknown.column, connection).into());
     }
+    // Before a value that another tenant's keys can't open is read.
+    tenant::check_stored(changes, connection).await?;
 
     // All of them, because two values can be bound to the same column. If only one of them were read with it, the update
     // would take the other one from the model and undo what somebody else has saved. The values that this update sets
@@ -486,7 +527,7 @@ pub(crate) async fn catch_up<M: Waxjack>(
         .await?;
     // Without a row, the update won't find it either.
     let Some(Current(patches)) = current else {
-        return Ok(());
+        return Ok(true);
     };
     let changed = changed(model, changes);
     for (column, patch) in patches {
@@ -495,7 +536,7 @@ pub(crate) async fn catch_up<M: Waxjack>(
         }
     }
 
-    Ok(())
+    Ok(true)
 }
 
 /// The bound columns that an update changes, and those that they are bound to.

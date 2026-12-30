@@ -10,7 +10,7 @@ use super::preflight;
 use super::prune::{self, Pruned};
 use super::repairs::Repairs;
 use crate::column::Field;
-use crate::{Waxjack, upkeep};
+use crate::{Waxjack, tenant, upkeep};
 
 type Work<'a, T> = Pin<Box<dyn Future<Output = laravel::Result<T>> + Send + 'a>>;
 
@@ -34,7 +34,11 @@ pub(crate) trait Table: fmt::Debug + Sync {
     /// See [`preflight::has_wrong_key`].
     fn has_wrong_key<'a>(&'a self, repairs: &'a Repairs) -> Work<'a, bool>;
 
+    /// How many rows a run goes through.
     fn count(&self) -> Work<'_, u64>;
+
+    /// How many rows belong to no tenant, if a column should say to which.
+    fn without_tenant(&self) -> Work<'_, u64>;
 
     /// See [`pass::run`].
     fn run<'a>(&'a self, options: Options<'a>, goes_on: &'a mut (dyn FnMut() -> bool + Send)) -> Work<'a, Report>;
@@ -98,7 +102,19 @@ impl<M: Waxjack> Table for TableOf<M> {
     fn count(&self) -> Work<'_, u64> {
         Box::pin(async {
             let connection = upkeep::connection(M::META.connection)?;
-            connection.table(M::META.table).use_write_connection().count().await
+            let rows = connection.table(M::META.table).use_write_connection();
+            tenant::own_rows::<M>(rows)?.count().await
+        })
+    }
+
+    fn without_tenant(&self) -> Work<'_, u64> {
+        Box::pin(async {
+            let Some(of_nobody) = tenant::of_nobody::<M>() else {
+                return Ok(0);
+            };
+            let connection = upkeep::connection(M::META.connection)?;
+            let rows = connection.table(M::META.table).use_write_connection();
+            rows.filter(of_nobody).count().await
         })
     }
 
@@ -158,6 +174,10 @@ impl Table for Nothing {
     }
 
     fn count(&self) -> Work<'_, u64> {
+        unreachable!()
+    }
+
+    fn without_tenant(&self) -> Work<'_, u64> {
         unreachable!()
     }
 

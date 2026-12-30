@@ -237,7 +237,21 @@ fn a_ring_checks_the_backends_of_all_its_suites() {
     let bad = || suite(Arc::new(Faulty(Mistake::IgnoresKey)));
 
     assert_eq!(KeyRing::new(suite(Arc::new(Boring)), [good()]).check_backends(), Ok(()));
-    for ring in [KeyRing::new(bad(), [good()]), KeyRing::new(good(), [good(), bad()])] {
+    for ring in [
+        KeyRing::new(bad(), [good()]),
+        KeyRing::new(good(), [good(), bad()]),
+        KeyRing::new(good(), []).with_index_keys_of(&KeyRing::new(good(), [bad()])),
+    ] {
         assert_eq!(ring.check_backends(), Err(BackendFault::OtherKey));
     }
+}
+
+#[test]
+fn a_ring_names_each_custom_backend_once() {
+    let suite = |backend| Suite::new(backend, RootKey::generate().unwrap());
+    let backend: Arc<dyn Backend> = Arc::new(Faulty(Mistake::Prefix("good:")));
+    let ring = KeyRing::new(suite(Arc::new(Boring)), [suite(Arc::clone(&backend)), suite(backend)]);
+
+    assert_eq!(ring.custom_backends().len(), 1);
+    assert_eq!(ring.clone().with_index_keys_of(&ring).custom_backends().len(), 1);
 }

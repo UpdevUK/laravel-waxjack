@@ -110,6 +110,7 @@ impl<'a> Model<'a> {
                 errors.push(Error::new_spanned(&column.marker, message));
             }
         }
+        model.name_fields_of_indexes();
         model.check_index_names(&mut errors);
         model.check_compound_indexes(&mut errors);
         model.check_bindings(&mut errors);
@@ -120,6 +121,20 @@ impl<'a> Model<'a> {
 }
 
 impl Model<'_> {
+    /// Gives the columns of the compound indexes the names of their fields, so that `type` finds `r#type`.
+    fn name_fields_of_indexes(&mut self) {
+        let columns = self.columns.iter().map(|column| column.ident);
+        let others = self.others.iter().filter_map(|field| field.ident.as_ref());
+        let fields: Vec<_> = columns.chain(others).chain(self.mistaken.iter().copied()).collect();
+        for part in self.compound_indexes.iter_mut().flat_map(Index::parts_mut) {
+            if let Some(field) = fields.iter().find(|field| is_same(&part.column, field)) {
+                let span = part.column.span();
+                part.column = (*field).clone();
+                part.column.set_span(span);
+            }
+        }
+    }
+
     fn check_index_names(&self, errors: &mut Errors) {
         let mut names: Vec<String> = Vec::new();
         let indexes = self.columns.iter().flat_map(|column| &column.indexes);

@@ -1,0 +1,6 @@
+{
+    "The :attribute has already been taken.": "El campo :attribute ya ha sido registrado.",
+    "The selected :attribute is invalid.": "El campo :attribute seleccionado no es válido.",
+    "The :attribute field is invalid.": "El formato del campo :attribute no es válido.",
+    "email address": "correo electrónico"
+}

@@ -63,6 +63,10 @@ name = "plaintext"
 required-features = ["database-sqlite"]
 
 [[test]]
+name = "rules"
+required-features = ["database-sqlite"]
+
+[[test]]
 name = "schema"
 required-features = ["database-sqlite"]
 

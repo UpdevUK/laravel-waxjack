@@ -14,7 +14,7 @@ use crate::engine::{IndexHash, OpenError, Piece};
 use crate::index::{Bytes, Index};
 use crate::lookup::{EncryptedColumn, Lookup};
 use crate::plaintext::Closed;
-use crate::{IntoPlain, Plaintext, Waxjack, key_ring, slow, upkeep};
+use crate::{IntoPlain, Plaintext, Waxjack, bound, key_ring, slow, upkeep};
 
 /// A blind index of the model `M`, to search with. The derive declares one for each `#[blind_index(..)]`, such as
 /// `User::email_index`.
@@ -319,10 +319,12 @@ impl<M: Waxjack, V: 'static, K: IndexKind> BlindIndex<M, V, K> {
                         Err(error) => (key, error),
                     }
                 }
-                Candidate::Unreadable { key, error, values } => {
-                    let found = values.into_iter().find(|(name, _)| *name == self.index.spec.name);
+                Candidate::Unreadable {
+                    row: Indexed { key, values },
+                    error,
+                } => {
                     // If another column is the unreadable one, the row can still turn out to have another value.
-                    if matches!(found, Some((_, Ok(found))) if found.as_ref() != value) {
+                    if matches!(self.value_in(values), Some(Ok(found)) if found.as_ref() != value) {
                         continue;
                     }
 
@@ -336,6 +338,50 @@ impl<M: Waxjack, V: 'static, K: IndexKind> BlindIndex<M, V, K> {
         }
 
         Ok(keys)
+    }
+
+    /// Looks for a row of a query with a value. It reads the columns of the index only.
+    pub(crate) fn find(
+        self,
+        query: Builder<M>,
+        value: impl SearchValue<V>,
+    ) -> impl Future<Output = laravel::Result<Found<M>>> + Send + 'static {
+        let pieces = value.into_pieces();
+
+        async move {
+            let pieces = pieces?;
+            let value = self.index.value(pieces.clone());
+            let columns = self.columns().into_iter().chain([M::META.key.name()]);
+            let columns = bound::with_sources::<M>(columns).into_iter().map(in_table::<M>);
+            let mut candidates = query
+                .filter(self.condition(pieces).await?)
+                .select_column(M::META.key)
+                .select(columns.collect::<Vec<_>>())
+                .cursor::<Indexed<M>>();
+
+            let mut unreadable = Vec::new();
+            while let Some(Indexed { key, values }) = candidates.try_next().await? {
+                match self.value_in(values) {
+                    Some(Ok(found)) if found == value => return Ok(Found::Match),
+                    Some(Err(error)) if is_unreadable(&error) => unreadable.push((key, error)),
+                    Some(Err(error)) => return Err(error),
+                    _ => {}
+                }
+            }
+
+            Ok(Found::Nothing { unreadable })
+        }
+    }
+
+    /// The names of the columns of the index.
+    pub(crate) fn columns(self) -> Vec<&'static str> {
+        self.index.columns.iter().map(|column| column.column).collect()
+    }
+
+    fn value_in(self, values: Values) -> Option<laravel::Result<Option<Bytes>>> {
+        let mut values = values.into_iter();
+
+        values.find_map(|(name, value)| (name == self.index.spec.name).then_some(value))
     }
 
     fn are_matches(self, models: &[M], value: Option<&Bytes>) -> bool {
@@ -438,15 +484,27 @@ fn number_in<M>(query: &Builder<M>, set: fn(Builder<M>, u64) -> Builder<M>) -> l
     Ok(number.and_then(|number| number.parse().ok()))
 }
 
+/// What [`BlindIndex::find`] says.
+pub(crate) enum Found<M: Waxjack> {
+    /// A row has the value.
+    Match,
+    /// No row that can be read has it. The others have the same hash.
+    Nothing { unreadable: Vec<(M::Key, laravel::Error)> },
+}
+
 /// A row that a search finds, before its value is compared.
 enum Candidate<M: Waxjack> {
     Read(M),
-    Unreadable {
-        key: M::Key,
-        error: laravel::Error,
-        /// The value of each index, by its name.
-        values: Vec<(&'static str, laravel::Result<Option<Bytes>>)>,
-    },
+    Unreadable { row: Indexed<M>, error: laravel::Error },
+}
+
+/// The value of each index in a row, by the name of the index.
+type Values = Vec<(&'static str, laravel::Result<Option<Bytes>>)>;
+
+/// What a row has in the indexes whose columns a query selects.
+struct Indexed<M: Waxjack> {
+    key: M::Key,
+    values: Values,
 }
 
 impl<M: Waxjack> FromRow for Candidate<M> {
@@ -454,15 +512,26 @@ impl<M: Waxjack> FromRow for Candidate<M> {
         match M::from_row(row) {
             Ok(model) => Ok(Self::Read(model)),
             Err(error) if is_unreadable(&error) => Ok(Self::Unreadable {
-                key: row.try_get(M::META.key.name())?,
+                row: Indexed::from_row(row)?,
                 error,
-                values: M::INDEXES
-                    .iter()
-                    .map(|index| (index.spec.name, index.value_of(|column| (column.read)(row))))
-                    .collect(),
             }),
             Err(error) => Err(error),
         }
+    }
+}
+
+impl<M: Waxjack> FromRow for Indexed<M> {
+    fn from_row(row: &Row) -> laravel::Result<Self> {
+        let selected = row.column_names();
+        let values = M::INDEXES
+            .iter()
+            .filter(|index| index.columns.iter().all(|column| selected.contains(&column.column)))
+            .map(|index| (index.spec.name, index.value_of(|column| (column.read)(row))));
+
+        Ok(Self {
+            key: row.try_get(M::META.key.name())?,
+            values: values.collect(),
+        })
     }
 }
 
@@ -487,7 +556,7 @@ fn is_unreadable(error: &laravel::Error) -> bool {
         .any(|cause| cause.is::<OpenError>() || cause.is::<NoSource>())
 }
 
-fn report<M: Waxjack>(key: &M::Key, error: laravel::Error) {
+pub(crate) fn report<M: Waxjack>(key: &M::Key, error: laravel::Error) {
     laravel::report(error.context(format!(
         "`{}` {key} can match a search, but can't be read, so the search left it out",
         M::META.name

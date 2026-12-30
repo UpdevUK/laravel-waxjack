@@ -1,5 +1,6 @@
 //! What the commands do with a model whose type they don't know.
 
+use std::any::type_name;
 use std::fmt;
 use std::marker::PhantomData;
 use std::pin::Pin;
@@ -15,6 +16,9 @@ type Work<'a, T> = Pin<Box<dyn Future<Output = laravel::Result<T>> + Send + 'a>>
 
 /// The table of a model.
 pub(crate) trait Table: fmt::Debug + Sync {
+    /// The model's name with its module.
+    fn path(&self) -> &'static str;
+
     /// The model's encrypted columns.
     fn fields(&self) -> Vec<Field>;
 
@@ -65,6 +69,10 @@ impl<M: Waxjack> fmt::Debug for TableOf<M> {
 }
 
 impl<M: Waxjack> Table for TableOf<M> {
+    fn path(&self) -> &'static str {
+        type_name::<M>()
+    }
+
     fn fields(&self) -> Vec<Field> {
         M::COLUMNS.iter().map(|column| (column.field)()).collect()
     }
@@ -125,6 +133,10 @@ pub(crate) struct Nothing;
 
 #[cfg(test)]
 impl Table for Nothing {
+    fn path(&self) -> &'static str {
+        unreachable!()
+    }
+
     fn fields(&self) -> Vec<Field> {
         Vec::new()
     }

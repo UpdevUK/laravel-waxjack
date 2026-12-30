@@ -27,6 +27,7 @@ support::on_each_database! {
     every_value_that_a_column_had_can_be_named
     old_values_can_be_written_in_different_ways
     a_repair_can_be_for_the_rows_in_the_middle
+    models_of_the_same_name_are_told_apart_by_their_module
     a_plaintext_prefix_is_no_mark_of_a_ciphertext
     index_rows_of_an_old_morph_name_are_pruned
     index_rows_of_an_old_morph_name_stay_if_a_row_does
@@ -76,6 +77,30 @@ pub struct Visit {
     #[serde(skip)]
     #[encrypted(bind(is_open, day, owner))]
     pub note: Ciphered<String, VisitNote>,
+}
+
+pub mod billing {
+    use super::*;
+
+    #[model(hooks)]
+    #[derive(Waxjack)]
+    pub struct Account {
+        pub id: i64,
+        #[serde(skip)]
+        pub iban: Ciphered<String, AccountIban>,
+    }
+}
+
+pub mod login {
+    use super::*;
+
+    #[model(hooks)]
+    #[derive(Waxjack)]
+    pub struct Account {
+        pub id: i64,
+        #[serde(skip)]
+        pub secret: Ciphered<String, AccountSecret>,
+    }
 }
 
 fn application(connection: ConnectionConfig) -> Application {
@@ -536,6 +561,39 @@ async fn a_repair_can_be_for_the_rows_in_the_middle() -> laravel::Result<()> {
     );
     run("encrypt Member --from-table=customers", 0).await;
     run("check Member", 0).await;
+    Ok(())
+}
+
+async fn models_of_the_same_name_are_told_apart_by_their_module() -> laravel::Result<()> {
+    db::default_connection()?
+        .schema()
+        .create("accounts", |table| {
+            table.id();
+            table.text("iban");
+            table.text("secret");
+        })
+        .await?;
+    let iban = seal(&current(), "users", "iban", b"", "GB33");
+    let secret = seal(&current(), "users", "secret", b"", "1234");
+    db::table("accounts")
+        .insert(values! { iban: iban, secret: secret })
+        .await?;
+
+    for name in ["Account", "accounts", "ing::Account", "::Account"] {
+        let text = run(&format!("encrypt {name} --from-table=users"), 2).await;
+        for path in [
+            "`repairs::billing::Account` (table `accounts`)",
+            "`repairs::login::Account` (table",
+        ] {
+            assert!(text.contains(path), "{text}");
+        }
+        assert!(text.contains("`Member` (table `members`)"), "{text}");
+    }
+    run("encrypt billing::Account --from-table=users", 0).await;
+    assert_eq!(*billing::Account::find(1).await?.unwrap().iban, "GB33");
+    assert!(login::Account::find(1).await.is_err());
+    run("encrypt repairs::login::Account --from-table=users", 0).await;
+    assert_eq!(*login::Account::find(1).await?.unwrap().secret, "1234");
     Ok(())
 }
 

@@ -267,9 +267,15 @@ struct Names(Vec<Model>);
 
 impl fmt::Display for Names {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let names = self.0.iter();
-        let names: Vec<_> = names
-            .map(|model| format!("`{}` (table `{}`)", model.model, model.table))
+        let names: Vec<_> = self
+            .0
+            .iter()
+            .map(|model| {
+                let has_name = |other: &&Model| other.model == model.model && other.table == model.table;
+                let is_alone = self.0.iter().filter(has_name).count() == 1;
+                let name = if is_alone { model.model } else { model.operations.path() };
+                format!("`{name}` (table `{}`)", model.table)
+            })
             .collect();
 
         f.write_str(&names.join(", "))
@@ -295,6 +301,11 @@ fn select(names: &[String]) -> Result<Vec<Model>, Misuse> {
         let mut found = find(|model| model.model);
         if found.is_empty() {
             found = find(|model| model.table);
+        }
+        if found.is_empty() {
+            // Two modules can have a model of the same name.
+            let is_it = |model: &Model| format!("::{}", model.operations.path()).ends_with(&format!("::{name}"));
+            found = all.iter().copied().filter(is_it).collect();
         }
         match found[..] {
             [model] => {

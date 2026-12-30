@@ -459,7 +459,8 @@ pub use laravel_waxjack_engine as engine;
 /// | A plain text such as `user:` with 40 or more letters or digits looks like a ciphertext | `--plaintext-prefix=user:` |
 ///
 /// The options can be combined, and `--from-binding` and `--plaintext-prefix` can be there several times. `--from-table`
-/// and `--from-binding` are about one model, so name it.
+/// and `--from-binding` are about one model, so name it. If there are two of the same name, add the module:
+/// `billing::Account`.
 ///
 /// A binding keeps a value from being used in another row. With `--from-unbound` and `--from-binding` the command takes
 /// your word for it that the values are in the right rows, so use them only right after such a change, and not to

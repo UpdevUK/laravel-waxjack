@@ -8,10 +8,10 @@ It does for Laravel for Rust what [spatie/laravel-ciphersweet](https://github.co
 
 ## Quick start
 
-Until the first release, add the package from its repository, and register it in `src/app.rs`:
+Add the package, and register it in `src/app.rs`:
 
 ```sh
-cargo add laravel-waxjack --git https://github.com/UpdevUK/laravel-waxjack
+cargo add laravel-waxjack
 ```
 
 ```rust

@@ -53,7 +53,8 @@ use crate::{IntoPlain, Plaintext, Waxjack, bound, key_ring, slow, upkeep};
 /// # }
 /// ```
 ///
-/// A value goes through the same steps as the column, so with `lowercase` the case of the searched text doesn't matter.
+/// A value goes through the same steps as the column, so with `lowercase` it doesn't matter whether the letters A
+/// to Z of the searched text are capitals.
 /// NULL can only be searched for in an index over several columns, and there it's written with a type, as in
 /// `("Lane", None::<&str>)`. For a single column, use the condition `User::age.is_null()`.
 ///
@@ -68,7 +69,7 @@ use crate::{IntoPlain, Plaintext, Waxjack, bound, key_ring, slow, upkeep};
 ///
 /// [`matches`](Self::matches) relies on the hashes. It needs an index with 64 bits or more, over encrypted columns
 /// alone, in a table that isn't shared with PHP, and it doesn't compile for others. Those are [`Checked`]: some rows that
-/// they find can have another value.
+/// they find can have another value. For bytes under the `fips` backend, see [`Exact`].
 ///
 /// # When the index has missed a change
 ///
@@ -85,6 +86,9 @@ pub struct BlindIndex<M: 'static, V, K> {
 
 /// A blind index that only finds rows with the searched value, if its [rows are up to
 /// date](BlindIndex#when-the-index-has-missed-a-change).
+///
+/// With the `fips` backend, two values that differ only by zero bytes at the end have the same hash, as in PHP. If the
+/// column holds bytes of different lengths, use [`first`](BlindIndex::first) or [`get`](BlindIndex::get).
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct Exact;

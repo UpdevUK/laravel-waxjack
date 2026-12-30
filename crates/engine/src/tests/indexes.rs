@@ -68,6 +68,19 @@ fn an_index_depends_on_the_value_the_key_and_every_name() {
     }
 }
 
+/// PBKDF2 fills a short value with zero bytes. PHP has the same hashes, so the documentation of `Exact` warns of it.
+#[test]
+fn only_the_fips_backend_ignores_zero_bytes_at_the_end() {
+    for backend in backends() {
+        let is_fips = backend.prefix() == FipsAlgorithms.prefix();
+        let ring = ring(backend);
+        let index = |value: &[u8]| ring.index(EMAIL, FAST, value).unwrap();
+
+        assert_eq!(index(b"rob") == index(b"rob\0"), is_fips);
+        assert_ne!(index(b"rob"), index(b"\0rob"));
+    }
+}
+
 #[test]
 fn an_impossible_size_or_cost_is_an_error() {
     let ring = ring(Arc::new(Nacl));

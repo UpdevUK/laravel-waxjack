@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use laravel::db::{self, FromRow, col};
 use laravel::model::{Faker, Fill, IntoCreate, create, factory, model, row, update};
+use laravel::validation::Sometimes;
 use laravel_waxjack::engine::{Boring, KeyRing, OpenError, Place, RootKey, Suite};
 use laravel_waxjack::{Ciphered, Sealed, Waxjack, key_ring, secret};
 
@@ -19,6 +20,7 @@ support::on_each_database! {
     a_nullable_column_takes_a_secret
     every_way_to_write_encrypts
     a_value_that_looks_like_a_ciphertext_is_encrypted
+    a_partial_update_keeps_what_the_form_leaves_out
     an_untyped_condition_can_not_store_plaintext
     a_condition_can_store_null
     an_unreadable_column_is_named
@@ -331,6 +333,40 @@ async fn a_value_that_looks_like_a_ciphertext_is_encrypted() -> laravel::Result<
 
     assert_eq!(opened(user.id, "email").await?, stored.as_bytes());
     assert_eq!(*User::find_or_fail(user.id).await?.email, stored);
+    Ok(())
+}
+
+/// As the documentation of `secret` has it.
+async fn a_partial_update_keeps_what_the_form_leaves_out() -> laravel::Result<()> {
+    #[derive(Fill)]
+    #[fills(User)]
+    struct Form {
+        name: Sometimes<String>,
+        #[fill(skip)]
+        note: Sometimes<Option<String>>,
+    }
+
+    create_users().await?;
+    let mut user = User::factory().create().await?;
+    for (note, expected) in [
+        (Sometimes::Present(Some("calm".to_owned())), Some("calm")),
+        (Sometimes::Missing, Some("calm")),
+        (Sometimes::Present(None), None),
+    ] {
+        let form = Form {
+            name: Sometimes::Missing,
+            note,
+        };
+        let mut update = user.update().fill(&form);
+        if let Some(note) = form.note.present() {
+            update = update.note(secret(note));
+        }
+        update.await?;
+
+        user.refresh().await?;
+        let note = user.note.as_ref().map(|note| note.open()).transpose()?;
+        assert_eq!(note.as_deref(), expected);
+    }
     Ok(())
 }
 

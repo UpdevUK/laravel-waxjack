@@ -179,10 +179,17 @@ pub use laravel_waxjack_engine as engine;
 ///
 /// The index rows follow `create!`, `update!` and `delete` of a model. Other writes leave the index as it is: `insert`,
 /// `upsert`, `update_values`, an update or a delete with a query, and everything that is saved `quietly`,
-/// `without_events` or while events are faked, as seeders and tests often do. [`sync()`] brings the index up to date, and
-/// says what to do about rows that are gone.
+/// `without_events` or while events are faked, as seeders and tests often do. The database itself also deletes rows,
+/// through a foreign key with `cascade_on_delete`. [`sync()`] brings the index up to date, and says what to do about rows
+/// that are gone.
 ///
-/// A create or an update of an indexed value must be inside a transaction:
+/// Two models can have the same table. A save or a delete through one of them only changes its own index rows. They are
+/// those of the other one too if both have the same morph name and declare the same indexes, as in
+/// `#[model(table = "users", morph = "user", hooks)]`. The morph name is also what polymorphic relations store, so change
+/// it there too if a model gets another one. `waxjack:encrypt` deletes the index rows under the old name with
+/// `--prune-morph`.
+///
+/// A create, an update of an indexed value and a delete must be inside a transaction:
 ///
 /// ```no_run
 /// # use laravel::model::{create, model};

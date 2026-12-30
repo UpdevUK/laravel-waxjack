@@ -114,7 +114,8 @@ use crate::{BlindIndex, IndexKind, IndexedEnum, Plaintext, SearchValue, Waxjack}
 /// - The index is [`Exact`](crate::Exact). With fewer bits, different values can have the same hash.
 /// - All rows are indexed under the current key. While a key is being replaced, a value has two hashes.
 /// - Index rows can be out of date after writes that the index doesn't follow, and then block a value that is free until
-///   [`sync()`](crate::sync()) has run. After a delete with a query, that takes the models, read before the delete.
+///   [`sync()`](crate::sync()) has run. After a delete with a query or through a foreign key, that takes the models, read
+///   before the delete.
 ///
 /// # Rows that can't be read
 ///

@@ -23,6 +23,7 @@ support::on_each_database! {
     a_list_syncs_its_rows_as_they_are_now
     a_model_syncs_its_row_as_it_is_now
     a_row_that_is_gone_loses_its_index
+    rows_that_a_foreign_key_deletes_need_a_sync
     a_sync_uses_the_connection_of_the_rows
     an_unreadable_row_stops_the_sync
     a_sync_can_join_a_transaction
@@ -53,6 +54,17 @@ pub struct Member {
     #[serde(skip)]
     #[blind_index(phone_index(digits_only, fast))]
     pub phone: Option<Sealed<String, MemberPhone>>,
+}
+
+/// The database deletes it together with its member.
+#[model(hooks)]
+#[derive(Waxjack)]
+pub struct Letter {
+    pub id: i64,
+    pub member_id: i64,
+    #[serde(skip)]
+    #[blind_index(text_index(fast))]
+    pub text: Ciphered<String, LetterText>,
 }
 
 /// It has an encrypted column, but no blind index and no index table.
@@ -255,6 +267,50 @@ async fn a_row_that_is_gone_loses_its_index() -> laravel::Result<()> {
     let rows = index_rows().await?;
     assert_eq!(rows.len(), 2);
     assert!(rows.iter().all(|row| row.indexable_id == other.id));
+    Ok(())
+}
+
+async fn rows_that_a_foreign_key_deletes_need_a_sync() -> laravel::Result<()> {
+    let connection = db::default_connection()?;
+    create_tables(&connection).await?;
+    connection
+        .schema()
+        .create("members", |table| {
+            table.id();
+            table.text("phone").nullable();
+        })
+        .await?;
+    connection
+        .schema()
+        .create("letters", |table| {
+            table.id();
+            table.foreign_id("member_id").constrained().cascade_on_delete();
+            table.text("text");
+        })
+        .await?;
+    for id in [1, 2] {
+        create!(Member { id }).await?;
+        create!(Letter {
+            member_id: id,
+            text: "Hello"
+        })
+        .await?;
+    }
+
+    // As the documentation has it.
+    db::transaction(async |_| {
+        let member = Member::find_or_fail(1).await?;
+        let letters = Letter::query().filter(Letter::member_id.eq(member.id)).get().await?;
+        member.delete().await?;
+        assert_eq!(index_rows().await?.len(), 2);
+        sync(&letters).await
+    })
+    .await?;
+
+    let left = Letter::text_index.get(Letter::query(), "Hello").await?;
+    let left: Vec<_> = left.iter().map(|letter| letter.id).collect();
+    let indexed: Vec<_> = index_rows().await?.iter().map(|row| row.indexable_id).collect();
+    assert_eq!((left.len(), left), (1, indexed));
     Ok(())
 }
 

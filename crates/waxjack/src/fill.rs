@@ -59,6 +59,39 @@ use crate::{BoundSpec, Ciphered, ColumnSpec, IndexedEnum, Plaintext, RowValue, S
 /// # Ok(())
 /// # }
 /// ```
+///
+/// If a request sends only the fields that change, the field is a `Sometimes`, which tells a field that is missing from an
+/// empty one:
+///
+/// ```
+/// # use laravel::model::{Fill, model};
+/// # use laravel_waxjack::{Ciphered, Waxjack, secret};
+/// # #[model(hooks)]
+/// # #[derive(Waxjack)]
+/// # pub struct User {
+/// #     pub id: i64,
+/// #     #[serde(skip)] pub email: Ciphered<String, UserEmail>,
+/// #     #[serde(skip)] pub phone: Option<Ciphered<String, UserPhone>>,
+/// # }
+/// use laravel::validation::Sometimes;
+///
+/// #[derive(Fill)]
+/// #[fills(User)]
+/// struct ChangeUser {
+///     email: Sometimes<String>,
+///     #[fill(skip)]
+///     phone: Sometimes<Option<String>>,
+/// }
+///
+/// # async fn change(mut user: User, input: ChangeUser) -> laravel::Result<()> {
+/// let mut update = user.update().fill(&input);
+/// if let Some(phone) = input.phone.present() {
+///     update = update.phone(secret(phone));
+/// }
+/// update.await?;
+/// # Ok(())
+/// # }
+/// ```
 pub fn secret<V>(value: V) -> Secret<V> {
     Secret(value)
 }

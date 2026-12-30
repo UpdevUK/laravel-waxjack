@@ -67,6 +67,7 @@ use crate::{KeyProvider, TenantKeyProvider};
 ///   random keys for an unknown provider.
 /// - `WAXJACK_PROVIDER=random` makes one key when the application starts. PHP makes a new one each time it needs a
 ///   key, so it can't read what it has just written.
+/// - A `WAXJACK_FILE_PATH` without `WAXJACK_PROVIDER=file` stops the application. PHP ignores it.
 /// - A current key file needs at least 32 bytes. To read what a shorter one encrypted, make a new key and put the old
 ///   file in `WAXJACK_PREVIOUS_FILE_PATHS`.
 /// - `waxjack:generate-key` doesn't replace a key without `--rotate` or `--force`. In PHP it asks in production, and
@@ -227,6 +228,7 @@ setting! {
         /// XChaCha20 with BLAKE2b.
         Boring = "boring",
         /// AES-256-CTR with HMAC-SHA384. These are algorithms that FIPS 140 allows. This package isn't certified.
+        /// [`Exact`](crate::Exact) says what its indexes do with zero bytes.
         Fips = "fips",
         /// The backend given to [`WaxjackConfig::use_backend`].
         Custom = "custom",

@@ -231,25 +231,42 @@ pub trait KeyProvider: Send + Sync + 'static {
 /// can make a ciphertext that both of them can open, with a different value for each. So a ring with such a key is
 /// refused, also with a previous one.
 ///
+/// A backend of your own is checked when a tenant uses it for the first time, but only once for each type and prefix. So
+/// if two values of one type encrypt differently, they need different prefixes.
+///
 /// # From one key to many
 ///
 /// An application that had one key for all tenants can move to this one step at a time:
 ///
 /// 1. If its backend is `nacl`, run `laravel waxjack:generate-key --rotate`, set `WAXJACK_BACKEND=boring`, and run
 ///    `laravel waxjack:encrypt`.
-/// 2. Add the provider. It gives each tenant a new key, and the old one as a previous key.
-/// 3. Run `laravel waxjack:encrypt --tenant=..` for each tenant. Then take the old key out of the provider.
+/// 2. In one release, add the provider, name the [tenant column](crate::for_tenant#rows-of-several-tenants-in-one-table)
+///    on each model whose table has rows of several tenants, and open a scope wherever encrypted columns are used. The
+///    provider gives each tenant a new key, and the old one as a previous key.
+/// 3. Run `laravel waxjack:encrypt --tenant=..` and `laravel waxjack:check --tenant=..` for every tenant that the
+///    tables have rows of. When all of them succeed, take the old key out of the provider, and keep it with the backups
+///    that need it.
+///
+/// Until then, the old key opens the rows of all tenants, as it did before. So a query without a filter for the tenant
+/// can return those of others.
+///
+/// If several instances of the application run at the same time, one without the release can't read what a new key has
+/// encrypted. So let the provider return the old key as the current one at first, and the new one as a previous key. When
+/// all instances have the release, swap the two.
 ///
 /// # Searching all tenants at once
 ///
-/// The blind indexes depend on the keys too, so a search finds the rows of the active tenant only. If all tenants log in
-/// on the same page, that is no use, because the email address has to tell which tenant it is. Then let all of them have
-/// the index keys of one ring, with [`KeyRing::with_index_keys_of`]. In PHP this is the static tenant of a
-/// `StaticBlindIndexKeyProviderInterface`:
+/// The blind indexes depend on the keys too, so a search finds the rows of the active tenant only. An index with less than
+/// 64 bits can also find one of another tenant by chance, which can't be decrypted. So give its searches and rules a filter
+/// for the tenant.
+///
+/// If all tenants log in on the same page, a search has to find any of them, because the email address tells which tenant
+/// it is. Then let all of them have the index keys of one ring, with [`KeyRing::with_index_keys_of`]. In PHP this is the
+/// static tenant of a `StaticBlindIndexKeyProviderInterface`:
 ///
 /// ```
 /// # use std::sync::Arc;
-/// # use laravel::db::{self, FromRow};
+/// # use laravel::db;
 /// # use laravel::model::model;
 /// # use laravel_waxjack::engine::{Boring, KeyRing, RootKey, Suite};
 /// # use laravel_waxjack::{Ciphered, TenantKeyProvider, Waxjack, for_tenant};
@@ -274,25 +291,41 @@ pub trait KeyProvider: Send + Sync + 'static {
 ///     }
 /// }
 ///
-/// #[derive(FromRow)]
-/// struct Found {
-///     clinic: String,
-/// }
-///
-/// # async fn log_in(email: &str) -> laravel::Result<()> {
-/// // This has no `email`, so it can be read whatever tenant the row belongs to.
-/// let found: Option<Found> = for_tenant("indexes", async {
+/// # async fn find(email: &str) -> laravel::Result<Option<User>> {
+/// // This doesn't read the address, so it doesn't matter which tenant the row belongs to.
+/// let clinic: Option<String> = for_tenant("indexes", async {
 ///     let is_it = User::email_index.matches(email).await?;
-///     db::table("users").select(["clinic"]).filter(is_it).first().await
+///     db::table("users").filter(is_it).value("clinic").await
 /// })
 /// .await?;
-/// # Ok(())
+/// let Some(clinic) = clinic else {
+///     return Ok(None);
+/// };
+///
+/// for_tenant(&clinic, async {
+///     let users = User::query().filter(User::clinic.eq(&clinic));
+///     User::email_index.first(users, email).await
+/// })
+/// .await
 /// # }
 /// ```
 ///
-/// Then equal values of two tenants have equal hashes, and whoever can read the database can see that they are equal. And
-/// `first`, `get` and the validation rules find rows of other tenants too, which they can't decrypt. So give their query a
-/// filter for the tenant.
+/// Call `auth.login(&user)` in such a scope too, and then put the clinic into the session, where the
+/// [middleware](crate::for_tenant) finds it.
+///
+/// Shared index keys have consequences:
+///
+/// - Equal values of two tenants have equal hashes, and whoever can read the database can see that they are equal.
+/// - `first`, `get` and the validation rules find rows of other tenants too, which they can't decrypt. So give their query
+///   a filter for the tenant, as above.
+/// - An address has to be unique over all tenants, or the first one that has it wins.
+///   [`EncryptedUnique`](crate::EncryptedUnique) can't tell, because it would have to decrypt the rows of the others. So
+///   look with `matches` as above, and let the unique index in the
+///   [documentation of that rule](crate::EncryptedUnique#a-check-not-a-guarantee) close the gap between two requests. It
+///   covers all tenants here.
+/// - Searches use the keys of that ring alone, and not the previous keys of the tenant. So if the rows have indexes
+///   already, it needs the key that they were made with: `KeyRing::new(indexes, [old])`. Without it, searches miss these
+///   rows until `laravel waxjack:encrypt` has run for their tenant.
 pub trait TenantKeyProvider: Send + Sync + 'static {
     /// Returns the current key of a tenant and the previous ones. It fails if there is no such tenant.
     ///

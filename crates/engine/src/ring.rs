@@ -84,6 +84,9 @@ impl KeyRing {
     /// This is for tenants with keys of their own. If all their rings take the index keys from one ring, a single search
     /// finds the rows of every tenant. But then equal values of two tenants have equal hashes, so whoever can read the
     /// database sees that they are equal.
+    ///
+    /// The previous keys of this ring don't count for searches any more, only those of the other one. So if there are
+    /// index rows already, the other ring needs the key that they were made with as a previous one.
     #[must_use]
     pub fn with_index_keys_of(mut self, other: &Self) -> Self {
         self.indexes = Some(Arc::new(other.index_ring().clone()));

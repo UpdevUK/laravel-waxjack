@@ -434,7 +434,7 @@ pub use laravel_waxjack_engine as engine;
 /// | `--prune-index=email_index` | Deletes the rows of one such index. With `shared_with_php` it's the only way, because the other indexes can be PHP's |
 /// | `--prune-morph=user` | Deletes the index rows that the model had under another morph name. The command makes new ones under the present name first. If it leaves a row unchanged, the old ones stay |
 /// | `--tenant=north` | Does the rows of one [tenant](for_tenant). It's needed if each tenant has keys of its own |
-/// | `--whole-table` | Says that all rows of a table belong to this tenant, for models without `#[waxjack(tenant = "..")]` |
+/// | `--whole-table` | Takes models without `#[waxjack(tenant = "..")]` too, and gives all their rows the keys of this tenant. It's for tenants with a database of their own |
 ///
 /// `--prune` knows only the models of this application. If another one has index rows in the same table under the same
 /// morph names, its indexes count as unused. Delete yours with `--prune-index` then.

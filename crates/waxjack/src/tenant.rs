@@ -44,29 +44,72 @@ struct Active {
 /// # }
 /// ```
 ///
-/// A middleware can do it for a whole request. Take the tenant from the user who has logged in, and not from something
-/// that the browser can choose:
+/// A middleware can do it for a whole request. Take the tenant from something that the browser can't choose. If the user
+/// model has encrypted columns, that can't be the user, because loading one takes the keys already. So put the tenant into
+/// the session when somebody logs in, and read it from there. How to find out whose user that is, if all tenants log in on
+/// the same page, is [here](crate::TenantKeyProvider#searching-all-tenants-at-once).
 ///
 /// ```
 /// use laravel::http::{Next, Request, Response, middleware};
+/// use laravel::session::Session;
 /// use laravel_waxjack::for_tenant;
 ///
-/// # async fn clinic_of(request: &Request) -> laravel::Result<String> { Ok("north".to_owned()) }
 /// #[middleware]
-/// pub async fn use_keys_of_clinic(request: Request, next: Next) -> laravel::Result<Response> {
-///     let clinic = clinic_of(&request).await?;
-///
-///     for_tenant(clinic, async { Ok(next.run(request).await) }).await
+/// pub async fn use_keys_of_clinic(session: Session, request: Request, next: Next) -> laravel::Result<Response> {
+///     match session.get::<String>("clinic") {
+///         Some(clinic) => for_tenant(clinic, async { Ok(next.run(request).await) }).await,
+///         None => Ok(next.run(request).await),
+///     }
 /// }
 /// ```
 ///
-/// The scope belongs to the task that runs it. Another scope inside it takes its place until that one ends, and two of
-/// them can run at the same time, also in one `join!`. What runs elsewhere or later needs a scope of its own:
+/// It has to come before everything that asks for the user, as in
+/// `route.middleware((use_keys_of_clinic, Authenticate))`.
 ///
-/// - A queued job. Give it the tenant as one of its fields, and open the scope in `handle`.
+/// # What needs a scope of its own
+///
+/// The scope belongs to the task that runs it. Another scope inside it takes its place until that one ends, and two of
+/// them can run at the same time, also in one `join!`. What runs elsewhere or later is outside:
+///
 /// - What `task::spawn` starts.
-/// - A stream in a response, and the lazy and deferred props of an Inertia page. They are read when the handler has
-///   returned already. A middleware that comes before Inertia's covers the props.
+/// - The listeners of an event, and what `db::after_commit` gets, if there is a transaction. They run after it, in a task
+///   of their own. An error there comes too late to undo what was saved. Only a listener that runs at dispatch is inside.
+/// - Queued jobs and queued listeners. A worker loads the models that they hold before it calls `handle`, and can't
+///   decrypt them. So give them the key and the tenant, and load the model inside the scope, as below. The `sync` queue
+///   hides such a mistake, because it runs the job inside the scope that dispatches it. `app.job(..)` finds it in a test.
+/// - A stream in a response. `Streamed::channel(async |sender| for_tenant(clinic, async { .. }).await)` can open a scope,
+///   but a `cursor` that a handler returns can't.
+/// - The lazy and deferred props of an Inertia page. A middleware that comes before Inertia's covers them.
+///
+/// ```
+/// # use laravel::model::model;
+/// # use laravel_waxjack::{Ciphered, Waxjack, for_tenant};
+/// use laravel::queue::{Queueable, job};
+///
+/// # #[model(hooks)]
+/// # #[derive(Waxjack)]
+/// # pub struct Patient { pub id: i64, pub clinic: String, #[serde(skip)] pub name: Ciphered<String, PatientName> }
+/// #[derive(Queueable)]
+/// pub struct Remind {
+///     clinic: String,
+///     patient: i64,
+/// }
+///
+/// #[job]
+/// impl Remind {
+///     async fn handle(self) -> laravel::Result<()> {
+///         for_tenant(self.clinic, async {
+///             let patient = Patient::find_or_fail(self.patient).await?;
+///             // ...
+///             Ok(())
+///         })
+///         .await
+///     }
+/// }
+/// ```
+///
+/// A function with `#[laravel::once]` keeps its first result for the whole request or command, whatever scope it's called
+/// in. So it needs the tenant as an argument if the result depends on it.
 ///
 /// # Rows of several tenants in one table
 ///
@@ -89,13 +132,14 @@ struct Active {
 /// ```
 ///
 /// - A row can only be created and updated inside the scope of its own tenant. Otherwise nothing is saved, because that
-///   tenant couldn't read the row. The text of the column has to be the one that `for_tenant` gets, also in its case.
+///   tenant couldn't read the row. The text of the column has to be the one that `for_tenant` gets, also in its case. A
+///   `bool` counts as `1` or `0`.
 /// - A row can't go to another tenant. Create it anew in that one's scope, with the plain values, and delete the old one.
 ///   A delete needs no keys.
-/// - `insert`, `upsert`, updates with a query and what is saved `quietly` aren't checked. A query that changes the column
-///   leaves values behind that nobody can read, unless you change it back.
-/// - This is no filter for queries. One that finds a row of another tenant fails, because the row can't be decrypted. So
-///   filter by the column.
+/// - `insert`, `upsert` and updates with a query aren't checked. A query that changes the column leaves values behind that
+///   nobody can read, unless you change it back.
+/// - This is no filter for queries, so filter by the column. A query that finds a row of another tenant fails, because the
+///   row can't be decrypted. If the two tenants have a key in common, such as a previous one, it doesn't even fail.
 ///
 /// For a list of all tenants, read the encrypted columns as [`Sealed`](crate::Sealed), which decrypts nothing until it's
 /// asked to:
@@ -155,11 +199,13 @@ struct Active {
 ///
 /// Get the list from the table itself, because nothing tells you about the rows of a tenant that isn't in it. Only rows
 /// without a tenant are reported. If all rows of a database belong to the tenant, the command is
-/// `DB_CONNECTION=north laravel waxjack:encrypt --tenant=north --whole-table`.
+/// `DB_CONNECTION=north laravel waxjack:encrypt --tenant=north --whole-table`. A model whose rows belong to several
+/// tenants needs the attribute instead.
 ///
 /// # For users of the PHP package
 ///
-/// Spatie's package has one key for the whole application. The library below it can have tenants:
+/// Spatie's package has one key for the whole application, unless its `custom` provider returns a `MultiTenantProvider` of
+/// the library below it. What that has encrypted with `boring` or `fips` can be read here with the same keys.
 ///
 /// | In PHP | Here |
 /// | --- | --- |
@@ -245,9 +291,9 @@ pub(crate) fn whose_keys() -> String {
 
 #[derive(Debug, Error)]
 #[error(
-    "the keys depend on the tenant, and none is active here. Run this inside `laravel_waxjack::for_tenant`. A job, a \
-     task that this one has started, and a stream that is read after the response has been returned need a scope of their \
-     own"
+    "the keys depend on the tenant, and none is active here. Run this inside `laravel_waxjack::for_tenant`. What runs \
+     later or in another task needs a scope of its own: a job, a listener or callback after a transaction, a stream. If a \
+     job holds a model, that is loaded before the job can open a scope, so give it the key of the model and the tenant"
 )]
 struct NoTenant;
 

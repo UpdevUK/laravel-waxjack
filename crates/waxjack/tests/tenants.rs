@@ -238,6 +238,16 @@ async fn a_row_is_created_for_its_own_tenant_only() -> laravel::Result<()> {
     );
     let missing = for_tenant(2, create!(Patient { name: secret("Eve") })).await;
     assert_error(missing, &["so a new row needs a value for it. Nothing was saved"]);
+    let quiet = for_tenant(
+        2,
+        create!(Patient {
+            account_id: 1,
+            name: secret("Eve")
+        })
+        .quietly(),
+    )
+    .await;
+    assert_error(quiet, &["keys of tenant `2` are active", "Nothing was saved"]);
     // Also without an encrypted value.
     assert_error(
         for_tenant(

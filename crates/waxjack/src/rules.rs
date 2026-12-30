@@ -100,6 +100,10 @@ use crate::{BlindIndex, IndexKind, IndexedEnum, Plaintext, SearchValue, Waxjack}
 /// If no row has the value, but one with the same hash can't be decrypted, the rule fails with a server error. The row
 /// might have the value, and "free" would be a guess.
 ///
+/// If each [tenant](crate::for_tenant) has keys of its own, the rows of the others can't be decrypted. An index with less
+/// than 64 bits finds them by chance, and one whose keys all tenants share finds each of them. So add a filter for the
+/// tenant then.
+///
 /// # Indexes over several columns
 ///
 /// The field holds a list with a value for each column, in the order of `columns(..)`, or an object with the names that the

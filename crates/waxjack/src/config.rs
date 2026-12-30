@@ -63,8 +63,10 @@ use crate::{KeyProvider, TenantKeyProvider};
 ///
 /// - Nothing takes the place of `CIPHERSWEET_PERMIT_EMPTY`. In PHP it decides whether a query may leave out an encrypted
 ///   column of a model. Here a query that selects some columns gives another type than the model.
-/// - A backend or provider that doesn't exist stops the application. PHP takes the default one instead.
-/// - `WAXJACK_PROVIDER=random` makes one key when the application starts. PHP makes a new one for each request.
+/// - A backend or provider that doesn't exist stops the application. PHP takes `nacl` for an unknown backend, and
+///   random keys for an unknown provider.
+/// - `WAXJACK_PROVIDER=random` makes one key when the application starts. PHP makes a new one each time it needs a
+///   key, so it can't read what it has just written.
 /// - A current key file needs at least 32 bytes. To read what a shorter one encrypted, make a new key and put the old
 ///   file in `WAXJACK_PREVIOUS_FILE_PATHS`.
 /// - `waxjack:generate-key` doesn't replace a key without `--rotate` or `--force`. In PHP it asks in production, and

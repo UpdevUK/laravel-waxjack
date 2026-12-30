@@ -87,6 +87,13 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
+      # The runner has PHP and Composer. The tests in `php.rs` run a PHP application on the same tables.
+      - run: composer install --no-interaction --no-progress
+        working-directory: interop/php
+      # Every ciphertext is random, so the engine is compared with what PHP writes now, and not only with the file.
+      - run: php vectors.php ../../crates/engine/testdata/php.json
+        working-directory: interop/php
+      - run: cargo test --package laravel-waxjack-engine --locked
       # The compiler's messages don't depend on a database. The job above checks them, and they need another build.
       - run: >-
           cargo test --package laravel-waxjack --all-features --locked --no-fail-fast --
@@ -119,4 +126,6 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install
       - run: scripts/check-prereleases
+      - run: composer audit --locked
+        working-directory: interop/php
       - uses: EmbarkStudios/cargo-deny-action@v2

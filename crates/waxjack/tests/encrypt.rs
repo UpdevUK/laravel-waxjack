@@ -1693,7 +1693,7 @@ async fn a_null_that_php_encrypted_needs_a_nullable_column() -> laravel::Result<
 
 /// PHP has an index row for a NULL, and writes it with every save.
 async fn the_index_rows_that_php_has_for_null_are_kept() -> laravel::Result<()> {
-    // `EncryptedRow::getBlindIndex` of `paragonie/ciphersweet` 4.10.
+    // `EncryptedRow::getBlindIndex` of `paragonie/ciphersweet` 4.12.
     const PHONE: &str = "127d490229457c76960fcf46d7e787328f7f75136dec2ec259480f803d10b429";
     const IS_MEMBER: &str = "f447303339c1389c8051e6c17d0101af50475db4b6585ac2408158fa23ccff14";
     create_customers().await?;

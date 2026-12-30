@@ -378,7 +378,10 @@ impl CustomProvider {
 enum SetupError {
     #[error("add `WaxjackServiceProvider` to the application's `with_providers`")]
     NoServiceProvider,
-    #[error("the keys aren't loaded yet: a service provider that uses them must come after `WaxjackServiceProvider`")]
+    #[error(
+        "the keys aren't loaded yet: a service provider that uses them must come after `WaxjackServiceProvider`, \
+         and tests must use `seed` instead of `seed_once` for a seeder with encrypted columns"
+    )]
     NotLoaded,
 
     #[error(

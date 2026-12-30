@@ -17,7 +17,7 @@ use crate::{WaxjackConfig, engine};
 /// Only this crate implements it.
 #[diagnostic::on_unimplemented(
     message = "an encrypted column can't hold a `{Self}`",
-    label = "expected `String`, `Vec<u8>`, `f64`, `bool`, `i8` to `i64`, `u8` to `u32` or `Json<..>`"
+    label = "expected `String`, `Vec<u8>`, `f64`, `bool`, `i8` to `i64`, `u8` to `u32` or `laravel::db::Json<..>`"
 )]
 pub trait Plaintext: Clone + PartialEq + Send + Sync + 'static + Closed {
     /// What the type is called in an error.

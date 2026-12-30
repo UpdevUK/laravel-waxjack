@@ -61,6 +61,16 @@ struct BackendVectors {
     typed: Vec<Typed>,
     indexes: Vec<Index>,
     compound_indexes: Vec<CompoundIndex>,
+    tenants: Vec<Tenant>,
+}
+
+/// A value that is encrypted with the key of a tenant. The key of its index is the one of all other vectors.
+#[derive(Deserialize)]
+struct Tenant {
+    key: String,
+    aad: String,
+    ciphertext: String,
+    index: String,
 }
 
 #[derive(Deserialize)]
@@ -509,6 +519,43 @@ fn compound_indexes_equal_phps() {
                 hash: IndexHash::Fast,
             };
             assert_eq!(&ring.index(place, spec, &input).unwrap(), index);
+        }
+    }
+}
+
+/// The library's `StaticBlindIndexKeyProviderInterface` is [`KeyRing::with_index_keys_of`] here.
+#[test]
+fn tenants_can_share_index_keys_as_in_php() {
+    let vectors = vectors();
+    for (backend, php, ..) in each_backend(&vectors) {
+        let ring = |key: &str| KeyRing::new(Suite::new(backend.clone(), RootKey::parse(key).unwrap()), []);
+        let shared = ring(&vectors.root_key);
+        let spec = IndexSpec {
+            name: "ssn_index",
+            bits: 128,
+            hash: IndexHash::Fast,
+        };
+
+        assert_eq!(
+            php.tenants.len(),
+            if ring(&vectors.root_key).commits_to_keys() {
+                2
+            } else {
+                0
+            }
+        );
+        for tenant in &php.tenants {
+            let own = ring(&tenant.key);
+            let aad = from_hex(&tenant.aad);
+            let ring = own.clone().with_index_keys_of(&shared);
+
+            assert_eq!(
+                *ring.open(SSN, &aad, &tenant.ciphertext).unwrap().bytes,
+                *b"123-45-6789"
+            );
+            assert!(shared.open(SSN, &aad, &tenant.ciphertext).is_err());
+            assert_eq!(ring.index(SSN, spec, b"123-45-6789").unwrap(), tenant.index);
+            assert_ne!(own.index(SSN, spec, b"123-45-6789").unwrap(), tenant.index);
         }
     }
 }

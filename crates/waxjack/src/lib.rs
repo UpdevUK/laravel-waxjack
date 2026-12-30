@@ -1,4 +1,49 @@
 //! Searchable encrypted columns for Laravel for Rust models, a Rust alternative to CipherSweet.
+//!
+//! The database holds ciphertexts, your code works with plain values, and a keyed hash beside each value finds rows by
+//! exact match:
+//!
+//! ```
+//! use laravel::db;
+//! use laravel::model::{create, model};
+//! use laravel_waxjack::{Ciphered, Waxjack};
+//!
+//! #[model(hooks)]
+//! #[derive(Waxjack)]
+//! pub struct Customer {
+//!     pub id: i64,
+//!     pub name: String,
+//!     #[serde(skip)]
+//!     #[blind_index(email_index(lowercase))]
+//!     pub email: Ciphered<String, CustomerEmail>,
+//! }
+//!
+//! # async fn example() -> laravel::Result<()> {
+//! db::transaction(async |_| create!(Customer { name: "Ann Lee", email: "ann@example.com" }).await).await?;
+//!
+//! let customer = Customer::email_index.first(Customer::query(), "Ann@example.com").await?;
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! This is the reference. The [guide](https://github.com/UpdevUK/laravel-waxjack/blob/main/docs/guide.md) shows how
+//! to do each thing, and there is a page for those who [come from
+//! PHP](https://github.com/UpdevUK/laravel-waxjack/blob/main/docs/from-php.md).
+//!
+//! | To | see |
+//! |---|---|
+//! | register the package | [`WaxjackServiceProvider`] |
+//! | make or replace a key, and change a setting | [`WaxjackConfig`] |
+//! | create the table for blind indexes | [`blind_indexes`] |
+//! | encrypt columns of a model, and tables that have rows | [`derive@Waxjack`] |
+//! | read values | [`Ciphered`], [`Sealed`] |
+//! | write values that can be NULL | [`secret()`] |
+//! | search | [`BlindIndex`] |
+//! | validate | [`EncryptedUnique`], [`EncryptedExists`] |
+//! | write blind indexes after a query | [`sync()`] |
+//! | have the database refuse plaintext | [`is_ciphertext`] |
+//! | take keys from elsewhere | [`KeyProvider`] |
+//! | give each tenant its own key | [`for_tenant`] |
 
 mod bound;
 mod column;

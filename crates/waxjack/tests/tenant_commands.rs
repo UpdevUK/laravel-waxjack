@@ -468,6 +468,19 @@ async fn a_tenant_is_not_mixed_up_with_one_in_other_case() -> laravel::Result<()
     assert!(!text.contains("Nothing was changed"), "{text}");
     assert_eq!(readable("North").await.is_ok(), !is_same);
     assert!(stored().await?[1].2.starts_with("brng:"));
+
+    // A wrong key is noticed too, however many rows of the first one are around.
+    let place = laravel_waxjack::engine::Place {
+        table: "patients",
+        column: "name",
+    };
+    let closed = for_tenant("south", async { Ok(key_ring()?.seal(place, b"", b"Dan")?) }).await?;
+    db::table("patients").delete().await?;
+    let mut all = [("north", &*rows[0].2); 201];
+    all[130] = ("North", &closed);
+    insert(all).await?;
+    let text = run("encrypt Patient --tenant=North", 1).await;
+    assert!(text.contains("Nothing was changed"), "{text}");
     Ok(())
 }
 
